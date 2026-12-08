@@ -1,13 +1,13 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>HTML report Flow: pull, run, push — fictional preview</title>
+<title>Flows · HTML Reports tab — fictional preview</title>
 <style>
 /* Tokens and builder rules copied from app/static/style.css so this file opens on its own. */
 @font-face{font-family:Outfit;src:url(/static/fonts/outfit-400.ttf)}
 :root{--bg:#f7f6f3;--surface:#fff;--surface-2:#efeee9;--border:#d6d3cb;--text:#1a1814;--text-secondary:#433f38;--text-muted:#6b6660;--green:#0d7c45;--green-bg:rgba(13,124,69,.07);--yellow:#b45309;--yellow-bg:rgba(180,83,9,.07);--red:#c2282a;--red-bg:rgba(194,40,42,.06);--accent:#0d7377;--accent-bg:rgba(13,115,119,.07);--space-xs:.25rem;--space-sm:.5rem;--space-md:.75rem;--space-lg:1rem;--space-xl:1.5rem;--space-2xl:2rem}
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:var(--bg);color:var(--text);font-family:Outfit,system-ui,-apple-system,"Segoe UI",sans-serif;font-size:.86rem;line-height:1.45}
-main{max-width:860px;margin:0 auto;padding:var(--space-2xl) var(--space-lg)}
+main{max-width:1180px;margin:0 auto;padding:var(--space-2xl) var(--space-lg)}
 h1{font-size:1.85rem;font-weight:800}
 h2{font-size:1.05rem;font-weight:700}
 .subtitle{color:var(--text-muted);margin-top:var(--space-xs);max-width:70ch}
@@ -42,147 +42,124 @@ th{color:var(--text-muted);font-size:.72rem;font-weight:600}
 .table-wrap{overflow-x:auto;background:var(--surface);border:1px solid var(--border);border-radius:8px}
 .run-result{margin:var(--space-md) 0;font-size:.84rem}
 @media (max-width:900px){.grid{grid-template-columns:1fr}}
+.tabs{display:flex;gap:var(--space-xs);border-bottom:1px solid var(--border);margin:var(--space-lg) 0}
+.tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--text-muted)}
+.tabs button.active{color:var(--accent);border-bottom-color:var(--accent)}
+.add{display:grid;grid-template-columns:1fr auto;gap:var(--space-sm);align-items:end;margin:var(--space-lg) 0 var(--space-xs)}
+.msg{min-height:1.3rem;font-size:.8rem;margin-bottom:var(--space-md)}
+.who{display:flex;gap:var(--space-sm);align-items:center;justify-content:flex-end;font-size:.78rem;color:var(--text-muted)}
+.who select{width:auto;min-height:30px}
+td .inline{display:flex;flex-wrap:wrap;gap:var(--space-sm);align-items:center}
+td select,td input[type=time]{width:auto;min-height:32px}
+td small{display:block}
+td a{color:var(--accent)}
+.row-actions{display:flex;gap:var(--space-xs);flex-wrap:wrap}
+.row-actions button{min-height:30px;padding:0 var(--space-md);font-size:.78rem}
+button.danger{color:var(--red)}
+button:disabled{opacity:.5;cursor:default}
+.days{display:flex;gap:var(--space-xs)}.days label{font-size:.74rem;display:flex;gap:2px;align-items:center}
+details{margin-top:var(--space-lg)}summary{cursor:pointer;color:var(--text-secondary);font-weight:600}
 </style>
 <main>
-<h1>Create flow · HTML report</h1>
-<p class="subtitle">Fictional preview of the proposed journey. Nothing here is saved or run; every name, link and result is made up.</p>
-<p class="notice"><strong>What changes.</strong> Metronome itself pulls the report's repository, runs the <code>refresh_and_deploy.py</code> it finds there and pushes the result. The separate controller and its settings page go away.</p>
+<div class="who"><span>Preview only · this computer is signed in as</span><select id="me" aria-label="Signed-in person"><option value="1">Rana Haddad · token saved</option><option value="2">Omar Said · no token</option><option value="">Nobody chosen</option></select></div>
+<h1>Flows</h1>
+<p class="subtitle">Fictional preview of the proposed <strong>HTML Reports</strong> tab. Nothing here is saved or run; every name, link and result is made up.</p>
+<div class="tabs" role="tablist"><button type="button" disabled>Flows</button><button type="button" class="active" role="tab" aria-selected="true">HTML Reports</button><button type="button" disabled>Catalog</button><button type="button" disabled>Run history</button><button type="button" disabled>Settings</button></div>
 
-<form id="form" novalidate>
-<div class="section">
-  <h2>1 · HTML report</h2>
-  <div class="grid">
-    <label class="field"><span>Flow name</span><input type="text" id="name" value="Trade-in value dashboard"><small>Also the report's name in Reports.</small></label>
-    <label class="field"><span>Report ID</span><input type="text" id="key" value="smp_trade_in_value_html"><small>Filled in from the repository's name. Letters, digits, _, - and ., no spaces.</small></label>
-    <label class="field span-2"><span>Report repository</span><input type="url" id="repo" value="https://github.example.com/team/smp_trade_in_value_html"><small><strong>Now required.</strong> Metronome pulls from and pushes to this repository's default branch.</small></label>
-    <label class="field span-2"><span>Published site <small>(optional)</small></span><input type="url" id="site" value="https://pages.github.example.com/team/smp_trade_in_value_html/"><small>Where people open the report. After a live run, open it to confirm GitHub Pages has deployed.</small></label>
-    <fieldset class="span-2"><legend>What should a run do?</legend>
-      <label class="check"><input type="radio" name="mode" value="dry" checked><span>Dry run · pull and run the script. Nothing is committed or pushed.</span></label>
-      <label class="check"><input type="radio" name="mode" value="live"><span>Live · pull, run the script, then commit and push what it changed.</span></label>
-    </fieldset>
-    <label class="field"><span>Stop the refresh after (minutes)</span><input type="number" id="timeout" min="1" max="1440" value="60"></label>
-  </div>
-</div>
-
-<div class="section">
-  <h2>2 · What each run does</h2>
-  <ol class="steps" id="steps">
-    <li><span><strong>Pull.</strong> Metronome brings its own copy of the repository on the worker up to date with GitHub, at <code id="path">Flows\HTML\smp_trade_in_value_html\repository</code>. Files left behind by an earlier run are discarded first.</span></li>
-    <li><span><strong>Run.</strong> <code id="command">python refresh_and_deploy.py --dry-run</code> starts in the repository's top folder, in the signed-in BI desktop session. It reads connection settings from Metronome's environment values. A repository without that file stops the run.</span></li>
-    <li id="push-step" class="skipped"><span><strong>Push.</strong> <span id="push-text">Skipped on a dry run: nothing is committed or pushed.</span></span></li>
-  </ol>
-  <p class="help" style="margin-top:var(--space-lg)">The script only extracts data and rebuilds the report's files. It does not need to pull, commit or push, and Metronome decides whether anything is published, so a dry run cannot publish even if the script ignores <code>--dry-run</code>.</p>
-</div>
-
-<div class="section">
-  <h2>3 · Ownership and failure alerts</h2>
-  <div class="grid">
-    <label class="field"><span>Owner</span><select id="owner">
-      <option value="ok">Rana Haddad</option>
-      <option value="none">Omar Said</option>
-      <option value="">Unassigned</option>
-    </select><small>Runs pull and push with this person's GitHub token, saved in Users.</small></label>
-    <div class="field"><span>GitHub sign-in</span><p id="token" class="ok" role="status">Rana Haddad has saved a GitHub token.</p></div>
-    <div class="problem span-2" id="problem" role="alert" hidden></div>
-  </div>
-</div>
-
-<div class="section">
-  <h2>4 · Schedule</h2>
-  <div class="grid">
-    <label class="field"><span>Schedule</span><select><option>Manual</option><option selected>Daily</option><option>Weekly</option><option>Monthly</option></select></label>
-    <label class="field"><span>Run time (Dubai)</span><input type="time" value="08:00"></label>
-  </div>
-  <div class="form-error" id="error" role="alert"></div>
-  <div class="actions"><button type="button" id="cancel">Cancel</button><button type="submit" class="primary">Create flow</button></div>
-</div>
+<form class="add" id="add" novalidate>
+  <label class="field"><span>Add a report: paste its repository link</span><input type="url" id="link" placeholder="https://github.example.com/team/report-name" autocomplete="off"></label>
+  <button type="submit" class="primary">Add report</button>
 </form>
+<p class="msg" id="msg" role="status"><span class="help">You become the report's owner. Every refresh pulls and pushes with the owner's GitHub token.</span></p>
 
-<div class="section">
-  <h2>Try a fictional run</h2>
-  <div class="grid">
-    <label class="field"><span>Outcome to show</span><select id="outcome">
-      <option value="success">Everything works</option>
-      <option value="nochange">The script changed nothing</option>
-      <option value="noscript">The repository has no refresh_and_deploy.py</option>
-      <option value="token">GitHub refuses the owner's token</option>
-      <option value="script">The script fails</option>
-      <option value="race">Someone pushed while the script ran</option>
-    </select></label>
-    <div class="field"><span>&nbsp;</span><button type="button" id="run">Dry run</button></div>
-  </div>
-  <p class="run-result" id="result" role="status">Choose an outcome and start a run.</p>
-  <div class="table-wrap" id="log" hidden><table><thead><tr><th>Stage</th><th>Status</th><th>Elapsed</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="table-wrap"><table>
+  <thead><tr><th>Report</th><th>Owner</th><th>Refresh</th><th>Last refresh</th><th>Actions</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table></div>
+<p class="help" style="margin-top:var(--space-md)">Each refresh: Metronome pulls the repository, runs <code class="script">refresh_and_deploy.py</code> from its top folder, then commits and pushes what the script changed. <strong>Test</strong> does the same without committing or pushing.</p>
+
+<details><summary>Try a fictional failure</summary>
+  <div class="grid" style="margin-top:var(--space-md)"><label class="field"><span>Outcome of the next Run or Test</span><select id="outcome">
+    <option value="ok">Everything works</option><option value="nochange">The script changed nothing</option><option value="noscript">The repository has no refresh script</option><option value="token">GitHub refuses the owner's token</option><option value="script">The script fails</option><option value="race">Someone pushed while the script ran</option>
+  </select></label></div>
+</details>
+
+<div class="section" style="margin-top:var(--space-2xl)">
+  <h2>System &gt; Settings &gt; Flows &gt; HTML reports</h2>
+  <div class="grid"><label class="field"><span>Refresh script in each repository</span><input type="text" id="script" value="refresh_and_deploy.py"><small id="script-msg">One file name for every report, in the repository's top folder. Only the host PC can change it.</small></label></div>
 </div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const mode = () => document.querySelector('input[name=mode]:checked').value;
-let keyTouched = false;
-function repoName(link) {
-  const name = link.trim().replace(/[?#].*$/, "").replace(/\/+$/, "").split("/").pop().replace(/\.git$/i, "");
-  return /^https?:\/\/[^/]+\/.+/i.test(link.trim()) && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name) ? name : "";
+const esc = t => String(t).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const PEOPLE = {1: {name: "Rana Haddad", token: true}, 2: {name: "Omar Said", token: false}};
+const VIEWS = ["mv_trade_in_value", "mv_sales_daily", "mv_stock_cover"];
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+let rows = [
+  {id: 1, link: "https://github.example.com/team/smp_trade_in_value_html", owner: 1, when: "view", time: "08:00", days: ["Mon"], view: "mv_trade_in_value", last: ["ok", "Succeeded · pushed 3 files", "Today 07:42"]},
+  {id: 2, link: "https://github.example.com/team/sales_daily_html", owner: 1, when: "daily", time: "06:30", days: ["Mon"], view: VIEWS[1], last: ["bad", "Failed · the script exited with code 1", "Today 06:31"]},
+  {id: 3, link: "https://github.example.com/team/stock_cover_html", owner: 2, when: "manual", time: "08:00", days: ["Mon"], view: VIEWS[2], last: ["", "Never refreshed", ""]},
+];
+let nextId = 4;
+const repoName = link => { const n = link.trim().replace(/[?#].*$/, "").replace(/\/+$/, "").split("/").pop().replace(/\.git$/i, ""); return /^https?:\/\/[^/@]+\/.+\/.+/i.test(link.trim()) && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(n) ? n : ""; };
+const say = (text, cls = "") => { $("msg").innerHTML = `<span class="${cls}">${esc(text)}</span>`; };
+function render() {
+  const me = $("me").value;
+  $("rows").innerHTML = rows.map(r => {
+    const owner = PEOPLE[r.owner], mine = String(r.owner) === me, off = mine ? "" : "disabled";
+    const extra = r.when === "daily" ? `<input type="time" data-f="time" value="${r.time}" aria-label="Run time, Dubai" ${off}><small>Dubai time</small>`
+      : r.when === "weekly" ? `<span class="days">${DAYS.map(d => `<label><input type="checkbox" data-day="${d}" ${r.days.includes(d) ? "checked" : ""} ${off}>${d}</label>`).join("")}</span><input type="time" data-f="time" value="${r.time}" aria-label="Run time, Dubai" ${off}>`
+      : r.when === "view" ? `<select data-f="view" aria-label="Materialized view" ${off}>${VIEWS.map(v => `<option ${v === r.view ? "selected" : ""}>${v}</option>`).join("")}</select><small>Starts when Metronome finishes refreshing this view.</small>` : "";
+    return `<tr data-id="${r.id}"><td><strong>${esc(repoName(r.link))}</strong><small><a href="#" onclick="return false">${esc(r.link)}</a></small></td>
+      <td>${esc(owner.name)}<small class="${owner.token ? "" : "warn"}">${owner.token ? "GitHub token saved" : "No GitHub token: cannot run"}</small></td>
+      <td><div class="inline"><select data-f="when" aria-label="When to refresh" ${off}>${[["manual", "Manual only"], ["daily", "Daily"], ["weekly", "Weekly"], ["view", "After a view refreshes"]].map(([v, l]) => `<option value="${v}" ${v === r.when ? "selected" : ""}>${l}</option>`).join("")}</select>${extra}</div><small class="ok" data-saved></small></td>
+      <td><span class="${r.last[0]}">${esc(r.last[1])}</span><small>${esc(r.last[2])}</small></td>
+      <td><div class="row-actions"><button type="button" data-a="run" ${owner.token ? "" : "disabled"}>Run</button><button type="button" data-a="test" ${owner.token ? "" : "disabled"}>Test</button><button type="button" data-a="history">Run history</button><button type="button" class="danger" data-a="remove" ${off}>Remove</button></div>${mine ? "" : `<small>Only ${esc(owner.name)} or the host PC can change this line.</small>`}</td></tr>`;
+  }).join("") || `<tr><td colspan="5">No HTML reports yet. Paste a repository link above to add the first one.</td></tr>`;
+  document.querySelectorAll(".script").forEach(el => el.textContent = $("script").value);
 }
-function refresh() {
-  const live = mode() === "live", key = $("key").value.trim() || "<report ID>";
-  $("path").textContent = `Flows\\HTML\\${key}\\repository`;
-  $("command").textContent = "python refresh_and_deploy.py" + (live ? "" : " --dry-run");
-  $("push-step").className = live ? "" : "skipped";
-  $("push-text").textContent = live
-    ? "Metronome commits everything the script changed and pushes it to the default branch. If nothing changed, nothing is pushed and the run still succeeds."
-    : "Skipped on a dry run: nothing is committed or pushed.";
-  $("run").textContent = live ? "Run · publishes" : "Dry run";
-  const owner = $("owner"), who = owner.options[owner.selectedIndex].text, token = $("token"), problem = $("problem");
-  problem.hidden = owner.value === "ok";
-  if (owner.value === "ok") { token.className = "ok"; token.textContent = `${who} has saved a GitHub token.`; }
-  else if (owner.value === "none") {
-    token.className = "warn"; token.textContent = `${who} has not saved a GitHub token.`;
-    problem.innerHTML = `<strong>Not ready to run.</strong> ${who} saves a token in <strong>Users &gt; GitHub token</strong> on their own row. You can still create the Flow; runs stop before pulling until the token is saved. Metronome never uses another person's token.`;
-  } else {
-    token.className = "warn"; token.textContent = "No owner, so no GitHub sign-in.";
-    problem.innerHTML = "<strong>Not ready to run.</strong> Choose an owner. An unassigned HTML report Flow cannot pull or push, and Metronome never uses another person's token.";
-  }
-}
-$("repo").addEventListener("input", e => { if (!keyTouched) $("key").value = repoName(e.target.value); refresh(); });
-$("key").addEventListener("input", e => { keyTouched = !!e.target.value.trim(); refresh(); });
-document.querySelectorAll("input[name=mode]").forEach(r => r.addEventListener("change", refresh));
-$("owner").addEventListener("change", refresh);
-$("cancel").onclick = () => { $("error").textContent = "Cancelled in this preview. Your entries are still here."; };
-$("form").addEventListener("submit", e => {
-  e.preventDefault();
-  const error = $("error");
-  error.style.color = "";
-  if (!$("name").value.trim()) { error.textContent = "Enter the Flow name."; $("name").focus(); return; }
-  if (!repoName($("repo").value)) { error.textContent = "Enter the report repository's link, such as https://github.example.com/team/report-name."; $("repo").focus(); return; }
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test($("key").value.trim())) { error.textContent = "Enter the report ID: letters, digits, _, - or ., with no spaces."; $("key").focus(); return; }
-  error.style.color = "var(--green)";
-  error.textContent = $("owner").value === "ok" ? "Flow created in this preview. Run it as a dry run first." : "Flow created in this preview. It cannot run until its owner has a GitHub token.";
+const rowOf = el => rows.find(r => r.id === Number(el.closest("tr").dataset.id));
+$("rows").addEventListener("change", e => {
+  const r = rowOf(e.target), id = r.id;
+  if (e.target.dataset.day) { const d = e.target.dataset.day; r.days = e.target.checked ? [...r.days, d] : r.days.filter(x => x !== d); if (!r.days.length) { r.days = [d]; } }
+  else r[e.target.dataset.f] = e.target.value;
+  render();
+  const saved = document.querySelector(`tr[data-id="${id}"] [data-saved]`); if (saved) saved.textContent = "Saved";
 });
-const OUTCOMES = {
-  success: live => ({ok: true, rows: [["Pull repository", "Succeeded", "4 s"], ["Extract from meto_cloud", "Succeeded", "42 s"], ["Build report", "Succeeded", "11 s"], live ? ["Commit and push", "Succeeded", "6 s"] : ["Commit and push", "Skipped · dry run", "—"]],
-    text: live ? "Succeeded. Pushed 3 changed files to GitHub. GitHub Pages may still be deploying; open the site to confirm the new version." : "Succeeded. Dry run: 3 files changed, nothing was committed or pushed."}),
-  nochange: live => ({ok: true, rows: [["Pull repository", "Succeeded", "4 s"], ["Extract from meto_cloud", "Succeeded", "40 s"], ["Build report", "Succeeded", "10 s"], ["Commit and push", live ? "Nothing to push" : "Skipped · dry run", "—"]],
-    text: "Succeeded. The script changed no files, so nothing was pushed."}),
-  noscript: () => ({ok: false, rows: [["Pull repository", "Succeeded", "4 s"], ["Run refresh_and_deploy.py", "Failed", "0 s"]],
-    text: "Failed. The repository has no refresh_and_deploy.py in its top folder. Add it to the default branch and run again. Nothing was run or pushed."}),
-  token: () => ({ok: false, rows: [["Pull repository", "Failed", "2 s"]],
-    text: "Failed. GitHub refused Rana Haddad's token for this repository. Check that the token is current and can read and write the repository, then save it again in Users. Nothing was run or pushed."}),
-  script: () => ({ok: false, rows: [["Pull repository", "Succeeded", "4 s"], ["Extract from meto_cloud", "Failed", "17 s"]],
-    text: "Failed. refresh_and_deploy.py exited with code 1. The console below the stages shows its output. Nothing was committed or pushed."}),
-  race: live => live ? ({ok: false, rows: [["Pull repository", "Succeeded", "4 s"], ["Extract from meto_cloud", "Succeeded", "42 s"], ["Build report", "Succeeded", "11 s"], ["Commit and push", "Failed", "3 s"]],
-    text: "Failed. GitHub rejected the push because the repository changed while the script ran. Nothing was overwritten. Run again to refresh on top of the new version."})
-    : OUTCOMES.success(false),
-};
-$("run").onclick = () => {
-  const live = mode() === "live", result = $("result");
-  if ($("owner").value !== "ok") { result.className = "run-result warn"; result.textContent = "Run not queued: the Flow's owner has no saved GitHub token."; $("log").hidden = true; return; }
-  if (live && !confirm(`Run "${$("name").value}" live?\n\nMetronome pulls ${$("key").value}, runs refresh_and_deploy.py, then commits and pushes what it changed. A successful push does not mean GitHub Pages has finished deploying.\n\nSwitch to Dry run to test without publishing.`)) { result.className = "run-result"; result.textContent = "Run cancelled. Nothing was queued."; return; }
-  const outcome = OUTCOMES[$("outcome").value](live);
-  result.className = "run-result " + (outcome.ok ? "ok" : "bad");
-  result.textContent = outcome.text;
-  $("rows").innerHTML = outcome.rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join("");
-  $("log").hidden = false;
-};
-refresh();
+$("rows").addEventListener("click", e => {
+  const a = e.target.dataset.a; if (!a) return;
+  const r = rowOf(e.target), name = repoName(r.link), script = $("script").value, test = a === "test";
+  if (a === "history") return say(`Run history would open, filtered to ${name}.`);
+  if (a === "remove") { if (confirm(`Remove ${name} from HTML Reports?\n\nIts schedule stops. The repository and its run history are kept.`)) { rows = rows.filter(x => x !== r); render(); say(`${name} removed. Its repository was not touched.`); } return; }
+  if (!test && !confirm(`Refresh ${name} now?\n\nMetronome pulls the repository, runs ${script}, then commits and pushes what it changed.\n\nUse Test to run without pushing.`)) return say("Run cancelled. Nothing was queued.");
+  const o = $("outcome").value;
+  r.last = {
+    ok: test ? ["ok", "Test succeeded · 3 files changed, nothing pushed", "Just now"] : ["ok", "Succeeded · pushed 3 files", "Just now"],
+    nochange: ["ok", "Succeeded · the script changed nothing, nothing pushed", "Just now"],
+    noscript: ["bad", `Failed · the repository has no ${script}`, "Just now"],
+    token: ["bad", `Failed · GitHub refused ${PEOPLE[r.owner].name}'s token`, "Just now"],
+    script: ["bad", "Failed · the script exited with code 1", "Just now"],
+    race: test ? ["ok", "Test succeeded · 3 files changed, nothing pushed", "Just now"] : ["bad", "Failed · the repository changed while the script ran; run again", "Just now"],
+  }[o];
+  render(); say(`${test ? "Test" : "Run"} of ${name} finished in this preview. The line shows the result; Run history has the stages and console.`);
+});
+$("add").addEventListener("submit", e => {
+  e.preventDefault();
+  const link = $("link").value.trim(), me = $("me").value, name = repoName(link);
+  if (!me) return say("Choose your name in Metronome first: a report needs an owner.", "bad");
+  if (!PEOPLE[me].token) return say("Save your GitHub token in Users first. Metronome pulls and pushes this report with its owner's token.", "bad");
+  if (!name) return say("Paste the repository's https link, such as https://github.example.com/team/report-name.", "bad");
+  if (rows.some(r => repoName(r.link).toLowerCase() === name.toLowerCase())) return say(`${name} is already in the list.`, "bad");
+  rows.push({id: nextId++, link: link.replace(/\.git$/i, ""), owner: Number(me), when: "manual", time: "08:00", days: ["Mon"], view: VIEWS[0], last: ["", "Never refreshed", ""]});
+  $("link").value = ""; render(); say(`${name} added with you as its owner. Press Test to check it, then choose when it refreshes.`, "ok");
+});
+$("me").addEventListener("change", () => { render(); say("Signed-in person changed in this preview."); });
+$("script").addEventListener("input", e => {
+  const ok = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.py$/.test(e.target.value);
+  $("script-msg").className = ok ? "" : "bad";
+  $("script-msg").textContent = ok ? "Saved. One file name for every report, in the repository's top folder. Only the host PC can change it." : "Enter one .py file name without folders or spaces, such as refresh_and_deploy.py.";
+  if (ok) render();
+});
+render();
 </script>
 </html>
