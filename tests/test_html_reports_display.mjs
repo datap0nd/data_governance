@@ -65,6 +65,7 @@ const appContext = {
     _flowTriggersHtml: () => '',
     _flowStatusBadge: status => `<span class="badge">${status}</span>`,
     timeAgo: () => '5m ago',
+    _flowRowProgressHtml: run => `<progress data-worker="${run.progress?.runners?.[0]?.id || ''}">${run.live?.stage || ''}</progress>`,
 };
 appContext._isHostPc = () => appContext.window._currentUser.is_host !== false;
 appContext._flowCanEdit = flow => appContext._isHostPc() || flow.owner_person_id === appContext.window._currentUser.person_id;
@@ -180,5 +181,28 @@ assert.match(appContext._flowHtmlReportsHtml({...state, flows: []}), /No HTML re
 assert.match(appSource, /id="flow-tab-html"[^>]*data-flow-view="html">HTML Reports</);
 assert.match(appSource, /\$\("#flow-source-html"\)\?\.addEventListener\("click", \(\) => _flowShowView\("html"\)\)/);
 assert.doesNotMatch(appSource, /dry_run=true|_flowHtmlReportBuilderHtml|flow-html-controller/);
+
+// --- Live refreshes at the top of the tab ---------------------------------------
+const liveState = {
+    flows: [{id: 7, name: 'sales_daily_html', html_report: {report_key: 'sales_daily_html'}}, {id: 8, name: 'stock_html', html_report: {report_key: 'stock_html'}},
+        {id: 9, name: 'A portal Flow'}],
+    activity: {workers: {online: 2}, active_runs: [
+        {id: 31, flow_id: 7, status: 'running', live: {stage: 'Run refresh_and_deploy.py'}, progress: {runners: [{id: 'worker-<1>'}]}},
+        {id: 32, flow_id: 9, status: 'running'},                       // not an HTML report
+        {id: 33, flow_id: 8, status: 'succeeded'},                     // finished
+    ]},
+};
+same(appContext._flowHtmlActiveRuns(liveState).map(item => [item.run.id, item.flow.name]), [[31, 'sales_daily_html']]);
+const livePane = appContext._flowHtmlLiveHtml(liveState);
+assert.match(livePane, /<section id="flow-html-live"[^>]*aria-labelledby="flow-html-live-heading" >/);
+assert.match(livePane, /Reports refreshing now<\/h2><span id="flow-html-live-count">1 active<\/span><span id="flow-html-workers">2 online workers/);
+assert.match(livePane, /data-flow-id="7" data-run-id="31"/);
+assert.match(livePane, /<div class="flow-row-progress"><progress data-worker="worker-<1>">Run refresh_and_deploy\.py<\/progress>/);
+assert.match(livePane, /href="\/flow-runs\/31"[^>]*>Live log<\/a><button class="[^"]*flow-stop" type="button" data-id="7"/);
+// Nothing refreshing: the pane is there, hidden, so it can appear without a redraw.
+assert.match(appContext._flowHtmlLiveHtml({flows: liveState.flows, activity: {workers: {online: 0}, active_runs: []}}), /id="flow-html-live"[^>]* hidden>[\s\S]*0 online workers/);
+// The line itself says what the run is doing instead of sending people to the log.
+assert.match(appContext._flowHtmlLastHtml({}, liveState.activity.active_runs[0]), /<small>Run refresh_and_deploy\.py<\/small>/);
+assert.match(appContext._flowHtmlLastHtml({}, {id: 40, status: 'queued'}), /<small>Waiting for a worker<\/small>/);
 
 console.log('HTML report display tests passed');

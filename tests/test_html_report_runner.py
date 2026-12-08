@@ -18,11 +18,13 @@ import pytest
 from app import html_report_runner as runner
 
 SCRIPT = "refresh_and_deploy.py"
-# What a report's script does: rebuild a file, commit it, push it.
+# What a report's script does: rebuild a file, commit it, push it. The number is
+# kept in the file itself: Metronome's copy is shallow, so it cannot be counted from history.
 REFRESH = """\
 import pathlib, subprocess, sys
-count = len(subprocess.run(["git", "log", "--oneline"], capture_output=True, text=True).stdout.splitlines())
-pathlib.Path("index.html").write_text(f"refresh {count}\\n", encoding="utf-8")
+page = pathlib.Path("index.html")
+count = int(page.read_text(encoding="utf-8").split()[1]) + 1 if page.exists() else 1
+page.write_text(f"refresh {count}\\n", encoding="utf-8")
 subprocess.run(["git", "add", "-A"], check=True)
 subprocess.run(["git", "commit", "-q", "-m", f"Refresh {count}"], check=True)
 subprocess.run(["git", "push", "-q"], check=True)
@@ -51,9 +53,9 @@ def origin(tmp_path):
     return bare
 
 
-def _run(origin, folder, *, script=SCRIPT, environment=None):
+def _run(origin, folder, *extra, script=SCRIPT, environment=None):
     command = [sys.executable, str(Path(runner.__file__)), "--repository", str(origin),
-               "--folder", str(folder), "--script", script, "--report", "demo_html"]
+               "--folder", str(folder), "--script", script, "--report", "demo_html", *extra]
     return subprocess.run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL,
                           env={**os.environ, **(environment or {})})
 
@@ -99,7 +101,7 @@ def test_a_later_run_discards_what_an_earlier_run_left_behind(origin, tmp_path):
     done = _run(origin, folder)
     assert done.returncode == 0, done.stderr
     assert not (folder / "leftover.tmp").exists() and (folder / "notes.md").exists()
-    assert _log(origin) == ["Refresh 3", "Colleague", "Refresh 1", "First commit"]
+    assert _log(origin) == ["Refresh 2", "Colleague", "Refresh 1", "First commit"]
 
 
 def test_the_scripts_exit_code_is_the_result(origin, tmp_path):
@@ -175,3 +177,109 @@ def test_the_script_inherits_the_sign_in_and_gets_a_commit_author(origin, tmp_pa
         "GIT_CONFIG_GLOBAL": str(empty / "none"), "GIT_CONFIG_NOSYSTEM": "1"})
     assert done.returncode == 0, done.stderr
     assert "author=Metronome" in done.stdout and "prompt=0" in done.stdout
+
+
+# --- Shallow copies ----------------------------------------------------------------
+
+def test_the_copy_holds_only_the_newest_commit(origin, tmp_path):
+    seed = tmp_path / "seed"
+    for number in range(3):
+        (seed / "history.txt").write_text(f"{number}\n", encoding="utf-8")
+        _git("add", "-A", cwd=seed)
+        _git("commit", "-q", "-m", f"History {number}", cwd=seed)
+    _git("push", "-q", "origin", "main", cwd=seed)
+    folder = tmp_path / "repository"
+    # Git only makes a shallow copy over a transport, as it does from GitHub.
+    first = _run(origin.as_uri(), folder)
+    assert first.returncode == 0, first.stderr
+    assert _git("rev-parse", "--is-shallow-repository", cwd=folder) == "true"
+    # One fetched commit plus the one the script made and pushed.
+    assert _git("rev-list", "--count", "HEAD", cwd=folder) == "2"
+    second = _run(origin.as_uri(), folder)
+    assert second.returncode == 0, second.stderr
+    assert _git("rev-parse", "--is-shallow-repository", cwd=folder) == "true"
+    assert _git("rev-list", "--count", "HEAD", cwd=folder) == "2"
+    assert _log(origin)[:2] == ["Refresh 2", "Refresh 1"]
+
+
+def test_a_renamed_default_branch_is_followed(origin, tmp_path):
+    folder = tmp_path / "repository"
+    assert _run(origin.as_uri(), folder).returncode == 0
+    _git("branch", "-m", "main", "release", cwd=origin)
+    _git("symbolic-ref", "HEAD", "refs/heads/release", cwd=origin)
+    done = _run(origin.as_uri(), folder)
+    assert done.returncode == 0, done.stderr
+    assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=folder) == "release"
+    assert _git("log", "--format=%s", "-1", "release", cwd=origin) == "Refresh 2"
+
+
+# --- A local folder for the copies -------------------------------------------------
+
+def test_a_local_folder_holds_the_copy_and_the_console_names_it(origin, tmp_path):
+    local = tmp_path / "MetronomeHtml"
+    local.mkdir()
+    folder = local / "demo_html"
+    done = _run(origin, folder, "--local-root", str(local))
+    assert done.returncode == 0, done.stderr
+    assert f"Using local copy at {folder}" in done.stdout
+    assert f"Kept the local copy at {folder} for the next run." in done.stdout
+    assert (folder / ".git").exists() and _log(origin)[0] == "Refresh 1"
+    # Without a local folder nothing is said about keeping or deleting.
+    plain = _run(origin, tmp_path / "repository")
+    assert "Using local copy at" in plain.stdout and "Kept the local copy" not in plain.stdout
+
+
+def test_delete_after_removes_only_this_reports_copy_on_success_and_failure(origin, tmp_path):
+    local = tmp_path / "MetronomeHtml"
+    neighbour = local / "other_report"
+    neighbour.mkdir(parents=True)
+    (neighbour / "keep.txt").write_text("another report", encoding="utf-8")
+    folder = local / "demo_html"
+    done = _run(origin, folder, "--local-root", str(local), "--delete-after")
+    assert done.returncode == 0, done.stderr
+    assert f"Deleted the local copy at {folder}." in done.stdout
+    assert not folder.exists() and (neighbour / "keep.txt").exists() and local.exists()
+    assert _log(origin)[0] == "Refresh 1"
+    # A failing script: the exit code is still the script's, and the copy still goes.
+    seed = tmp_path / "seed"
+    _git("pull", "-q", "origin", "main", cwd=seed)
+    (seed / SCRIPT).write_text("raise SystemExit(7)\n", encoding="utf-8")
+    _git("commit", "-q", "-am", "Failing script", cwd=seed)
+    _git("push", "-q", "origin", "main", cwd=seed)
+    failed = _run(origin, folder, "--local-root", str(local), "--delete-after")
+    assert failed.returncode == 7 and not folder.exists() and (neighbour / "keep.txt").exists()
+
+
+def test_nothing_outside_the_local_folder_is_ever_deleted(origin, tmp_path):
+    local = tmp_path / "MetronomeHtml"
+    local.mkdir()
+    # A folder that is not directly inside the local folder is refused before anything runs.
+    elsewhere = tmp_path / "elsewhere" / "demo_html"
+    refused = _run(origin, elsewhere, "--local-root", str(local), "--delete-after")
+    assert refused.returncode == runner.PULL_FAILED and "is not directly inside the local folder" in refused.stderr
+    assert not elsewhere.exists() and _log(origin) == ["First commit"]
+    # The delete itself checks again: a copy elsewhere, the local folder itself and plain folders stay.
+    copy = tmp_path / "copy"
+    _git("clone", "-q", str(origin), str(copy), cwd=tmp_path)
+    plain = local / "notes"
+    plain.mkdir()
+    assert runner.delete_copy(copy, local) is False and (copy / ".git").exists()
+    assert runner.delete_copy(local, local) is False and local.exists()
+    assert runner.delete_copy(plain, local) is False and plain.exists()
+    inside = local / "demo_html"
+    _git("clone", "-q", str(origin), str(inside), cwd=tmp_path)
+    assert runner.delete_copy(inside, local) is True and not inside.exists()
+
+
+def test_two_reports_cannot_share_one_local_folder(origin, tmp_path):
+    local = tmp_path / "MetronomeHtml"
+    local.mkdir()
+    folder = local / "demo_html"
+    assert _run(origin, folder, "--local-root", str(local)).returncode == 0
+    other = tmp_path / "other.git"
+    _git("clone", "-q", "--bare", str(origin), str(other), cwd=tmp_path)
+    done = _run(other, folder, "--local-root", str(local), "--delete-after")
+    assert done.returncode == runner.PULL_FAILED and "holds a copy of another repository" in done.stderr
+    assert "Nothing was run." in done.stderr
+    # The first report's copy is still its own, although deleting was asked for... of this report's folder.
+    assert _git("log", "--format=%s", "-1", "main", cwd=other) == "Refresh 1"

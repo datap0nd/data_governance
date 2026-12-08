@@ -8268,6 +8268,11 @@ body.remote-flow-control-enabled { padding-top: 32px; }
 .flow-html-saved { color:var(--green); font-weight:600; min-height:1rem; }
 .flow-html-warning { color:var(--yellow); font-weight:600; }
 .flow-html-note { margin-top:var(--space-md); }
+.flow-html-live-item { display:grid; grid-template-columns:minmax(180px,1fr) minmax(235px,2fr) auto; gap:var(--space-md); align-items:center; padding:var(--space-sm) var(--space-md); border:1px solid var(--border); border-radius:6px; background:var(--surface); }
+.flow-html-live-item + .flow-html-live-item { margin-top:var(--space-xs); }
+.flow-html-live-name { display:flex; flex-wrap:wrap; gap:var(--space-sm); align-items:center; }
+.flow-html-live-item .flow-row-progress { margin-top:0; max-width:none; }
+@media (max-width: 760px) { .flow-html-live-item { grid-template-columns:1fr; } }
 .flow-html-note a { color:var(--accent); font-weight:600; }
 .flow-log-html-report p { font-size:.85rem; overflow-wrap:anywhere; margin-bottom:var(--space-sm); }
 .flow-log-html-report a { color:var(--accent); }

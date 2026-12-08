@@ -27,8 +27,13 @@ therefore also works by hand, from a clone someone pulled themselves.
   **Manual only**, **Daily** (with a time), **Weekly** (with days and a time) or
   **After a view refreshes** (with a materialized view from the list). Each
   change is saved at once and the line says **Saved**. Times are Dubai time.
+- **Reports refreshing now**, at the top of the tab while anything is queued or
+  running: each report with its status, the worker running it, the steps done
+  and the current stage, updated in place every two seconds as on the Flows
+  list, with **Live log** and **Stop**. Nobody has to open Run history to
+  follow a refresh.
 - **Last refresh**: the latest run's result and when it ended, or the live
-  status and **Open the live log** while a run is queued or running.
+  status and current stage while a run is queued or running.
 - **Run** asks for confirmation and queues a refresh now; **Stop** stops the
   active one; **Run history** has the stages and the console; **Remove** deletes
   the line after typing the report's name. Removing a line does not touch the
@@ -74,6 +79,37 @@ triggered it is never failed by it.
    change it. It is one `.py` file name, never a path.
 4. Whatever the script imports must be installed in the Python the worker uses
    (**Settings > Folders > Default Python for script Flows**).
+5. **When the Flows root is a network path** (`\\server\share\...`), set
+   **Settings > Flows > HTML reports > Local folder for report copies** to a
+   folder on a local disk of the worker PC, for example `D:\MetronomeHtml`.
+   See below.
+
+### Local folder for report copies
+
+By default each report's copy of its repository is `repository` inside its Flow
+folder, under the Flows root. When that root is a network path, a script that
+starts `npm` (or any `.cmd` tool) fails: such tools run through `cmd.exe`, which
+does not accept a network path as its working folder, prints "UNC paths are not
+supported. Defaulting to Windows directory." and runs the tool from
+`C:\Windows`, where there is no `package-lock.json`. Git, Python and Node
+themselves are unaffected, so the pull succeeds and the build then fails.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| **Local folder for report copies** | empty | Empty keeps today's place, `<Flow folder>\repository`. When set, a report's copy is `<local folder>\<report name>`. |
+| **Delete the copy after each run** | off | Only with a local folder. On removes the report's copy when its script finishes, succeeded or failed, so every run pulls a fresh one. |
+
+- The folder must be a full path on a local disk (a drive letter). A network
+  path or a relative path is refused with the reason, and so is a folder
+  Metronome cannot create or write to. Only the host PC can change either
+  setting, and a change applies to runs queued after it.
+- Each report has its own folder, named after the report. A folder there that
+  holds another repository is refused instead of being overwritten.
+- Deleting removes only a repository copy that sits directly inside the local
+  folder. Nothing outside it is ever deleted, and the console says which folder
+  was kept or deleted.
+- Copies already made under the Flow folders are left where they are and are
+  no longer used; a person may delete them.
 
 ## Writing `refresh_and_deploy.py`
 
@@ -161,9 +197,12 @@ Metronome's own runner, `app/html_report_runner.py`. The server builds its
 command when the report is saved and again when each run is queued; the browser
 never supplies a script path or arguments.
 
-1. **Pull repository.** The first run clones into `repository` inside the
-   report's Flow folder. Later runs fetch, check out the default branch at
-   GitHub's commit, reset and remove untracked files. The token is sent as a
+1. **Pull repository.** The console first names the folder ("Using local copy
+   at ..."). The first run clones into it; later runs fetch, check out the
+   default branch at GitHub's commit, reset and remove untracked files. Only
+   the newest commit is fetched (a shallow copy), so a repository with a long
+   or heavy history pulls quickly; a script that needs older commits fetches
+   them itself. The token is sent as a
    header for the repository's host only: it is in no command line, remote URL
    or file, and it is masked in the console.
 2. **Run `refresh_and_deploy.py`** with the worker's Python, in the repository's
@@ -174,7 +213,8 @@ The run's exit code is the script's exit code. When the pull fails, or the
 script is not in the top folder, nothing is run and the run fails with exit
 code 2 and the reason in the console. Only one refresh per report can be queued
 or running at a time. A report whose saved link cannot be used does not run:
-remove it and add it again.
+remove it and add it again. Removing a report keeps its Flow folder, so the
+report added again gets a new folder beside it, named with its Flow number.
 
 ## Stages, history and timings
 
