@@ -130,6 +130,23 @@ browser tests were rerun on that code.
 - Only Python-script Flows receive the token. Transformation scripts of
   portal, Outlook and file Flows are unchanged.
 
+## CI on the first head and the date-dependent test
+
+- On `b1041d1`, run 48000692456 failed in Python shard 0 on
+  `tests/test_log_housekeeping.py::test_anyone_sees_log_usage_but_only_the_host_pc_cleans_up`
+  (`assert (2, 3145728, 0) == (1, 2097152, 1048576)`), so `Merge ready` failed.
+- The same test has failed on `main` in every scheduled run since at least
+  2026-12-03, and fails on an unchanged checkout of `b55c5b1`. It is not
+  caused by this change.
+- Cause: the test stamps its files relative to a fixed 2026-11-11, but the
+  route it calls prunes against the real clock. Since 2026-11-25 the "current"
+  log is older than the 14 kept days, so the prune correctly deletes it too.
+  The application is behaving as designed; the test's dates expired.
+- Fix: that one test now stamps its files relative to the real clock. Its
+  assertions are unchanged. `python tools/check.py verify --test
+  tests/test_log_housekeeping.py`: 16 passed
+  (`.test-runs/20261208T062212019Z-7619-5afbf6ff/result.json`).
+
 ## Merge evidence
 
 Final-head CI is pending at this cutoff. The PR's testing section records the
