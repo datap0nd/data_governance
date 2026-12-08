@@ -142,15 +142,40 @@ def verify(request: dict) -> dict:
             "checksums": {name: _sha256(Path(name)) for name in names}}
 
 
-def _relay(pipe, target) -> None:
+def _held_back(data: bytes, secret: bytes) -> int:
+    """How many bytes at the end of ``data`` could be the start of ``secret``."""
+    for length in range(min(len(secret) - 1, len(data)), 0, -1):
+        if data.endswith(secret[:length]):
+            return length
+    return 0
+
+
+def _relay(pipe, target, secret: bytes = b"") -> None:
+    """Copy a script's output to ``target``, with ``secret`` masked.
+
+    ``secret`` is the GitHub token this launcher handed the script. It is
+    masked here, before the output is written anywhere, so the spool, the
+    worker and every log after it never hold it. A token cut in two by a read
+    is still caught: bytes that could be its start wait for the next read.
+    """
+    held = b""
+
+    def write(data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            view = view[target.write(view):]
+
     try:
         while True:
             chunk = pipe.read(65536)
             if not chunk:
                 break
-            view = memoryview(chunk)
-            while view:
-                view = view[target.write(view):]
+            if secret:
+                chunk = (held + chunk).replace(secret, flow_python.TOKEN_MASK.encode())
+                keep = _held_back(chunk, secret)
+                chunk, held = chunk[:len(chunk) - keep], chunk[len(chunk) - keep:]
+            write(chunk)
+        write(held)
     except (OSError, ValueError):
         pass
     finally:
@@ -261,7 +286,8 @@ def run(directory: Path, request: dict) -> None:
             observer.start(process)
         write_json(directory / STARTED, {"pid": process.pid, "host_pid": os.getpid(),
                                          "started_at": started_at, "checksum": checksum})
-        relays = [threading.Thread(target=_relay, args=(pipe, target), daemon=True)
+        secret = str(environment.get(flow_python.GITHUB_TOKEN_VARIABLE) or "").encode("utf-8")
+        relays = [threading.Thread(target=_relay, args=(pipe, target, secret), daemon=True)
                   for pipe, target in ((process.stdout, outputs[0]), (process.stderr, outputs[1]))]
         for relay in relays:
             relay.start()

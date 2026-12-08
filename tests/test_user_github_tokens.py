@@ -3,8 +3,8 @@
 Synthetic only: a temporary settings file and database, scripts run with the
 test interpreter. No GitHub server is contacted and every token is fictional.
 """
+import hashlib
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -155,9 +155,11 @@ def test_a_step_gets_its_owners_token_and_nobody_elses():
         flow_name="Sync", run_id=1, step=1, steps=1, owner_id=7))
 
 
+# The token is reported as a hash: printed as it is, it would be masked before any test could read it.
 SHOW = (
-    "import json, os\n"
-    "print(json.dumps({'token': os.environ.get('METRONOME_GITHUB_TOKEN'),\n"
+    "import hashlib, json, os\n"
+    "token = os.environ.get('METRONOME_GITHUB_TOKEN')\n"
+    "print(json.dumps({'token': token and hashlib.sha256(token.encode()).hexdigest(),\n"
     "    'others': sorted(k for k in os.environ if k.startswith('DG_USER_GITHUB_TOKEN_'))}))\n"
 )
 
@@ -188,7 +190,7 @@ def test_worker_reads_the_owners_token_at_run_time_and_masks_it(settings_file, t
 
     assert run(maya["id"]) == {"token": None, "others": []}  # Nothing saved: the stale value is not used.
     client.put(f"/api/people/{maya['id']}/github-token", json={"token": TOKEN})
-    assert run(maya["id"]) == {"token": TOKEN, "others": []}  # No worker restart in between.
+    assert run(maya["id"]) == {"token": hashlib.sha256(TOKEN.encode()).hexdigest(), "others": []}  # No worker restart.
     assert run(None) == {"token": None, "others": []}
     client.delete(f"/api/people/{maya['id']}/github-token")
     assert run(maya["id"]) == {"token": None, "others": []}
@@ -200,6 +202,69 @@ def test_worker_reads_the_owners_token_at_run_time_and_masks_it(settings_file, t
                             environment=flow_worker._script_environment(job))
     assert observer._redact(f"token is {TOKEN}") == "token is [redacted]"
     assert flow_worker._redact_secrets(f"failed: {TOKEN}") == "failed: [redacted]"
+
+
+PRINTS = (
+    "import os, sys\n"
+    "token = os.environ['METRONOME_GITHUB_TOKEN']\n"
+    "print('token is', token, flush=True)\n"
+    "sys.stderr.write('could not sign in with ' + token + '\\n')\n"
+    "sys.exit(int(os.environ.get('EXIT', '0')))\n"
+)
+
+
+def test_a_script_that_prints_its_token_leaves_it_in_no_record(settings_file, tmp_path, monkeypatch):
+    """Masked where the output is first read, so a record needs no later redaction.
+
+    The generated run_flow.py writes progress events to a log without the
+    worker's reporting step; they must already be clean.
+    """
+    client = host()
+    maya = person(client)
+    client.put(f"/api/people/{maya['id']}/github-token", json={"token": TOKEN})
+    monkeypatch.setattr(flow_worker, "_redact_secrets", lambda value: value)  # No help from the reporting step.
+    script = tmp_path / "prints.py"
+    script.write_text(PRINTS, encoding="utf-8")
+    events, lines = [], []
+    flow_worker.execute_python_run_job(
+        _run_job(script, maya["id"]), lambda status, detail: events.append(detail), run_id=7,
+        live_observer=None)
+    assert TOKEN not in json.dumps(events) and "token is [redacted]" in json.dumps(events)
+
+    monkeypatch.setenv("EXIT", "3")
+    with pytest.raises(Exception) as failure:
+        flow_worker.execute_python_run_job(
+            _run_job(script, maya["id"]), lambda status, detail: events.append(detail), run_id=8)
+    assert TOKEN not in str(failure.value) and TOKEN not in json.dumps(events)
+    assert "[redacted]" in str(failure.value)
+
+
+def test_the_desktop_launcher_masks_a_token_cut_in_two_by_a_read():
+    from app import flow_desktop_host
+
+    class Pipe:
+        def __init__(self, chunks):
+            self.chunks = list(chunks)
+
+        def read(self, _size):
+            return self.chunks.pop(0) if self.chunks else b""
+
+        def close(self):
+            pass
+
+    import io
+    secret = b"maya-fictional-token"
+    for chunks in ([b"a maya-fic", b"tional-token b\n"], [b"maya-", b"fictional-", b"token"],
+                   [b"x maya-fictional-token y maya-fictional-token"], [b"ends with maya-fic"], [b"plain\n"]):
+        target = io.BytesIO()
+        flow_desktop_host._relay(Pipe(chunks), target, secret)
+        assert target.getvalue() == b"".join(chunks).replace(secret, b"[redacted]"), chunks
+    # Output that cannot be the start of the token is passed on at once, not held for the next read.
+    assert flow_desktop_host._held_back(b"line done\n", secret) == 0
+    assert flow_desktop_host._held_back(b"so far maya-", secret) == 5
+    target = io.BytesIO()
+    flow_desktop_host._relay(Pipe([b"unchanged"]), target)
+    assert target.getvalue() == b"unchanged"
 
 
 def test_file_producing_scripts_get_the_owners_token_too(settings_file, tmp_path):

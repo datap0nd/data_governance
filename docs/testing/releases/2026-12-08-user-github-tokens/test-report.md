@@ -2,7 +2,7 @@
 
 - Plan: [test-plan.md](test-plan.md)
 - Change/PR: link in the PR's testing section
-- Evidence cutoff (UTC): 2026-12-08 06:14
+- Evidence cutoff (UTC): 2026-12-08 06:21
 - Tested code revision: the commit that adds this package, on `main` at
   `b55c5b1` (tested as the working tree before commit)
 - Environment: Linux 6.18 (cloud container), Python 3.13.18 checkout-owned
@@ -36,7 +36,12 @@ where the token is and references it properly.
   signed-in Windows session is told the owner id; the launcher reads the token
   from the settings file itself, so the token is not written into the step
   request on disk.
-- The token is masked in the live run log and in what the worker reports.
+- A token a script prints is replaced with `[redacted]` where the output is
+  first read: in `flow_python.run_process` for a script the worker starts, and
+  in the desktop launcher's relay for one started in the signed-in session.
+  Nothing after that point (live log, step records, failure messages, spool
+  files, a generated `run_flow.py`'s logs) holds it. The live log and worker
+  reports also mask it, as a second layer.
 - `GET /llms.txt` is a short Markdown guide for coding assistants: where the
   token is saved, the variable, an example, the rules (never print, hardcode
   or ask for it in chat) and, from the computer that asks, who is signed in
@@ -49,8 +54,9 @@ where the token is and references it properly.
 
 | Check/case IDs | Command or procedure | Revision/environment | Result/counts/duration | Evidence |
 | --- | --- | --- | --- | --- |
-| G-01 to G-12, G-15 | The `python tools/check.py verify` command in the plan | Working tree on `b55c5b1`, Linux | PASS: 87 passed, 0 failed, 11 skipped, 49.7 s. The 11 skips are every test in `tests/test_users_browser.py` (see the next row). 2 warnings, both deprecation notices from the installed Starlette test client | `.test-runs/20261208T061303971Z-3541-b8d72401/result.json` |
-| G-13, G-14 and the nine existing Users browser tests | `.venv/bin/python -m pytest tests/test_users_browser.py` with a scratch plugin (kept outside the repository) that starts this container's Chromium with `--no-sandbox` | Working tree, Chromium 158, 1440 × 1000 | PASS: 11 passed, 0 skipped, 20.7 s | Console output; three screenshots kept outside the repository |
+| G-01 to G-12, G-15 (first head) | The `python tools/check.py verify` command in the plan, without `app/flow_desktop_host.py` | Working tree on `b55c5b1`, committed as `b1041d1`, Linux | PASS: 87 passed, 0 failed, 11 skipped, 49.7 s | `.test-runs/20261208T061303971Z-3541-b8d72401/result.json` |
+| G-13, G-14 and the nine existing Users browser tests | `.venv/bin/python -m pytest tests/test_users_browser.py` with a scratch plugin (kept outside the repository) that starts this container's Chromium with `--no-sandbox` | Working tree committed as `b1041d1`, Chromium 158, 1440 × 1000. No file the page loads changed afterwards | PASS: 11 passed, 0 skipped, 20.7 s | Console output; three screenshots kept outside the repository |
+| G-01 to G-12, G-15 to G-17 (after the review fix) | The `python tools/check.py verify` command in the plan | Working tree on `b1041d1`, Linux | PASS: 89 passed, 0 failed, 11 skipped, 48.2 s. The 11 skips are every test in `tests/test_users_browser.py` (previous row). 2 warnings, both deprecation notices from the installed Starlette test client | `.test-runs/20261208T061959805Z-6591-837c0672/result.json` |
 
 ## Unperformed or blocked in-scope checks
 
@@ -87,6 +93,20 @@ table was given the teal accent colour instead of the browser default, and the
 browser tests were rerun on that code.
 
 ## Findings, limitations and retests
+
+- The automated review of the first head (`b1041d1`) found two ways a script
+  that prints its token could leave it in a record, and both were real. A
+  generated `run_flow.py` writes progress events, with script output, straight
+  to its log without the worker's reporting-step redaction. And on Windows the
+  launcher rereads the settings file for each step while the worker's
+  redaction knew only the token saved when the run began. The token is now
+  masked where the output is first read (G-16, G-17), which closes both
+  without depending on a later step. One new test first failed because its
+  script printed the token at the end of a 70,000-character line, which the
+  existing 8,000-byte line cap cuts off entirely; the test now prints a short
+  line and passes.
+- A line longer than 8,000 bytes is cut by the existing cap before masking, so
+  a token straddling that cut would leave its first part in the log.
 
 - The Users browser tests are skipped by `tools/check.py` in this container:
   its Chromium starts only without its sandbox, which the shared launch helper

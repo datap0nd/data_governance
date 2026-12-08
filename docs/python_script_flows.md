@@ -257,8 +257,11 @@ headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github
 - A Flow without an owner, or whose owner saved no token, gets no variable.
   `os.environ[...]` then raises and the run fails with that message; Metronome
   never substitutes another token.
-- The token is masked as `[redacted]` in the live run log and in what the
-  worker reports, but a script should still never print it.
+- A script should never print its token. If one does, the token is replaced
+  with `[redacted]` where the output is first read, by the process that
+  handed it over, so the live run log, step records, failure messages, the
+  desktop launcher's files and the logs of a generated `run_flow.py` do not
+  hold it.
 - Metronome does not store the GitHub Enterprise address; the script names it.
 
 ### For coding assistants

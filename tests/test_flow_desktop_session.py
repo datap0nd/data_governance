@@ -155,6 +155,11 @@ def test_session_script_gets_the_flow_owners_github_token_read_from_the_settings
         "    'others': sorted(k for k in os.environ if k.startswith('DG_USER_GITHUB_TOKEN_'))}))\n",
         encoding="utf-8",
     )
+    # What the script sees is checked by a hash, because the launcher masks the token in its output.
+    script.write_text(script.read_text(encoding="utf-8").replace(
+        "os.environ.get('METRONOME_GITHUB_TOKEN')",
+        "(lambda t: t and __import__('hashlib').sha256(t.encode()).hexdigest())(os.environ.get('METRONOME_GITHUB_TOKEN'))"
+    ) + "print('raw', os.environ.get('METRONOME_GITHUB_TOKEN'))\n", encoding="utf-8")
 
     def run(owner_id):
         job = {"flow": {"name": "Repo sync", "owner_person_id": owner_id}, "python_source": {
@@ -168,11 +173,13 @@ def test_session_script_gets_the_flow_owners_github_token_read_from_the_settings
             desktop_session_factory=lambda: DesktopSession(scheduler.spool, start=scheduler, env_file=env_file),
         )
         # The step request on disk names the owner; the launcher reads the token itself.
-        return json.loads(events[3]["stdout"])
+        first, raw = events[3]["stdout"].splitlines()
+        return json.loads(first), raw
 
-    assert run(7) == {"token": "maya-fictional-token", "owner": "7", "others": []}
-    assert run(None) == {"token": None, "owner": None, "others": []}
-    assert run(11) == {"token": None, "owner": "11", "others": []}
+    assert run(7) == ({"token": hashlib.sha256(b"maya-fictional-token").hexdigest(), "owner": "7", "others": []},
+                      "raw [redacted]")
+    assert run(None) == ({"token": None, "owner": None, "others": []}, "raw None")
+    assert run(11) == ({"token": None, "owner": "11", "others": []}, "raw None")
 
 
 def test_missing_later_script_fails_in_the_session_before_the_first_one_runs(tmp_path, scheduler):

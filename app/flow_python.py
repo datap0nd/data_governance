@@ -426,6 +426,20 @@ def with_owner_github_token(environment: dict) -> dict:
     return result
 
 
+TOKEN_MASK = "[redacted]"
+
+
+def mask_github_token(text: str, environment: dict) -> str:
+    """``text`` without the GitHub token ``environment`` hands a script.
+
+    Applied where a script's output is first read, by the process that gave
+    it the token, so no log, step record or failure message downstream holds
+    the token of a script that prints it.
+    """
+    token = environment.get(GITHUB_TOKEN_VARIABLE)
+    return text.replace(token, TOKEN_MASK) if token else text
+
+
 def script_command(script: Path, input_path: Path | None, output_path: Path, arguments=()) -> list[str]:
     """The command line: the owner's arguments come right after the script, before Metronome's flags."""
     command = [sys.executable, str(script), *[str(item) for item in arguments or ()]]
@@ -552,9 +566,10 @@ def run_process(command: list[str], *, cwd: Path, environment: dict,
 
     def decode_line(data: bytearray) -> str:
         try:
-            return data.decode("utf-8")
+            text = data.decode("utf-8")
         except UnicodeDecodeError:
-            return data.decode(locale.getpreferredencoding(False), errors="replace")
+            text = data.decode(locale.getpreferredencoding(False), errors="replace")
+        return mask_github_token(text, environment)
 
     def reader(stream: str, pipe):
         pending = bytearray()

@@ -36,6 +36,8 @@ as `tests/test_flow_desktop_session.py` already does.
 | G-12 | `/llms.txt` from a computer signed in as nobody; from Maya's computer without a browser key before and after she saves a token | "has not chosen a person"; then her name and id with "have not saved" and "do not paste"; then "is saved"; never the token | `test_guide_says_whose_token_applies_from_this_computer` |
 | G-13 | Users page as a colleague without a SQL username: add a token, submit empty, submit one with a space, fail the save once, save, change, clear | Column **GitHub token**; each refusal is said beside the button and the entry kept; saved shows asterisks and the token is not in the page; cleared shows **Not set** | `test_colleague_saves_and_clears_only_their_own_github_token` |
 | G-14 | Users page as the host PC: save a token for someone, fail the request once, retry, reopen, clear | "…was saved, but the GitHub token was not" with the entry kept; then asterisks; **Clear GitHub token** returns the row to **Not set** | `test_host_saves_and_clears_a_github_token_for_someone` |
+| G-16 | A run-only script prints its token to stdout and stderr, exits 0 and then non-zero, with the worker's reporting-step redaction switched off (as for a generated `run_flow.py`, which logs progress events directly) | No progress event and no failure message contains the token; both show `[redacted]` | `test_a_script_that_prints_its_token_leaves_it_in_no_record` |
+| G-17 | The desktop launcher relays output in which the token arrives whole, twice, cut across two and three reads, or only begun; and output with no token | Every occurrence is `[redacted]`, also when cut by a read; other output is unchanged and is not held back | `test_the_desktop_launcher_masks_a_token_cut_in_two_by_a_read`; the `raw [redacted]` line in G-10 |
 | G-15 | Existing Users, SQL password, desktop-session and Python-script Flow tests | Unchanged behaviour | Files listed under Automated checks |
 
 ## Automated checks
@@ -46,6 +48,7 @@ python tools/check.py verify \
   --test tests/test_user_sql_passwords.py --test tests/test_people.py \
   --test tests/test_flow_desktop_session.py --test tests/test_flow_python.py \
   --syntax app/github_tokens.py --syntax app/flow_python.py --syntax app/flow_worker.py \
+  --syntax app/flow_desktop_host.py \
   --syntax app/routers/people.py --syntax app/routers/flows.py --syntax app/main.py \
   --syntax app/models.py --syntax app/static/users.js
 ```
@@ -63,7 +66,7 @@ the refusals, a failed save and its retry.
 
 ## Acceptance and cleanup
 
-Accepted when G-01 to G-15 pass and final-head CI passes. Nothing to clean up:
+Accepted when G-01 to G-17 pass and final-head CI passes. Nothing to clean up:
 every fixture is temporary. Rollback: revert the PR. Saved
 `DG_USER_GITHUB_TOKEN_<id>` lines then stay in the settings file; an older
 build does not use them, and they can be deleted by hand.
