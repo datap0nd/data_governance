@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -40,7 +42,10 @@ from app import flow_python
 # --- Settings ----------------------------------------------------------------
 
 SCRIPT_NAME = "html_reports.script_name"
-SETTING_KEYS = (SCRIPT_NAME,)
+# Where the copies of the repositories live; empty keeps each one in its Flow folder.
+LOCAL_FOLDER = "html_reports.local_folder"
+DELETE_COPY = "html_reports.delete_copy_after_run"
+SETTING_KEYS = (SCRIPT_NAME, LOCAL_FOLDER, DELETE_COPY)
 DEFAULT_SCRIPT_NAME = "refresh_and_deploy.py"
 SETTINGS_PLACE = "Settings > Flows > HTML reports"
 # One plain file name in the repository's top folder: no folders, spaces,
@@ -68,16 +73,59 @@ def check_script_name(value: str) -> str:
     return text
 
 
+LOCAL_FOLDER_EXAMPLE = "D:\\MetronomeHtml"
+_NETWORK_FOLDER = (
+    "Enter a folder on a local disk of the worker PC, such as " + LOCAL_FOLDER_EXAMPLE + ", not a network "
+    "path (\\\\server\\share). Report scripts start npm and other tools through cmd.exe, which cannot "
+    "work in a network path and silently runs them from C:\\Windows instead."
+)
+
+
+def _local_folder_path(value: str) -> str:
+    """One absolute folder on a local disk; ``ValueError`` in plain language otherwise."""
+    from app import flow_paths
+    text = str(value or "").strip()
+    if text.startswith(("\\\\", "//")):
+        raise ValueError(_NETWORK_FOLDER)
+    try:
+        folder = flow_paths.clean_absolute(text)
+    except flow_paths.PathOutsideRoot as exc:
+        raise ValueError(
+            f"Enter the full path of a folder on a local disk of the worker PC, such as {LOCAL_FOLDER_EXAMPLE}."
+        ) from exc
+    if os.name == "nt" and not re.match(r"^[A-Za-z]:\\", folder):
+        raise ValueError(_NETWORK_FOLDER)
+    if any(char in folder for char in '{}"'):
+        raise ValueError("The folder's path cannot contain braces or quotes.")
+    return folder
+
+
+def check_local_folder(value: str) -> str:
+    """The setting as saved: empty, or a local folder Metronome can create and write to."""
+    if not str(value or "").strip():
+        return ""
+    folder = _local_folder_path(value)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            pass
+    except OSError as exc:
+        raise ValueError(f"Metronome cannot create or write to {folder}. Choose a folder its account can write to.") from exc
+    return folder
+
+
 def refresh_settings() -> dict:
     """The HTML report configuration as Settings holds it right now."""
     from app import settings_registry
     values = settings_registry.snapshot(SETTING_KEYS)
-    return {"script_name": values[SCRIPT_NAME] or DEFAULT_SCRIPT_NAME}
+    return {"script_name": values[SCRIPT_NAME] or DEFAULT_SCRIPT_NAME,
+            "local_folder": str(values[LOCAL_FOLDER] or "").strip(),
+            "delete_copy": bool(values[DELETE_COPY])}
 
 
 def public_settings() -> dict:
     """What the HTML Reports tab shows: the script every refresh runs."""
-    return {**refresh_settings(), "settings_place": SETTINGS_PLACE}
+    return {"script_name": refresh_settings()["script_name"], "settings_place": SETTINGS_PLACE}
 
 
 # --- Links ---------------------------------------------------------------------
@@ -187,9 +235,17 @@ def command(config: dict, settings: dict, flow_folder: str | None) -> tuple[str,
     script_name = check_script_name(settings.get("script_name"))
     if not flow_folder:
         raise ValueError("This HTML report has no folder on the worker. Remove it and add it again.")
-    folder = str(Path(flow_folder) / REPOSITORY_FOLDER)
+    local = str(settings.get("local_folder") or "").strip()
+    if local:
+        # Checked again for every run: the report's name is one plain word, so
+        # each report gets its own folder directly under the local folder.
+        local = _local_folder_path(local)
+        folder = os.path.join(local, config["report_key"])
+        extra = ("--local-root", local, *(("--delete-after",) if settings.get("delete_copy") else ()))
+    else:
+        folder, extra = str(Path(flow_folder) / REPOSITORY_FOLDER), ()
     values = ("--repository", clean_repository(config["repository_url"]), "--folder", folder,
-              "--script", script_name, "--report", config["report_key"])
+              "--script", script_name, "--report", config["report_key"], *extra)
     if any("{" in value or "}" in value for value in values):
         raise ValueError("The report's folder or repository link contains a brace, which Metronome cannot pass on.")
     line = " ".join(flow_python.quote_argument(value) for value in values)

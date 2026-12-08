@@ -4082,7 +4082,16 @@ def create_flow(body: FlowWrite, request: Request):
                        (_json(body.html_report) if body.html_report is not None else None, flow_id))
             if managed:
                 adapter = db.execute("SELECT adapter FROM flow_sites WHERE id=?", (body.site_id,)).fetchone()[0]
-                allocated = flow_layout.create_flow_folder(flow_paths.get_flows_root(db), adapter, body.name, flow_id)
+                try:
+                    allocated = flow_layout.create_flow_folder(flow_paths.get_flows_root(db), adapter, body.name, flow_id)
+                except FileExistsError:
+                    if body.html_report is None:
+                        raise
+                    # A report takes its name from its repository, so one that was removed and is
+                    # added again cannot choose another name: it gets a folder of its own beside
+                    # the earlier one, which is left untouched.
+                    allocated = flow_layout.create_flow_folder(
+                        flow_paths.get_flows_root(db), adapter, f"{body.name} {flow_id}", flow_id)
                 db.execute("""UPDATE flows SET flow_folder=?, folder_slug=?, folder_state='managed',
                     target_folder=? WHERE id=?""", (str(allocated), allocated.name,
                     body.target_folder if body.source_type == "file" else str(allocated / "Downloads"), flow_id))

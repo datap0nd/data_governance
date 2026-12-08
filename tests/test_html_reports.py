@@ -252,6 +252,83 @@ def test_only_the_owner_or_host_edits_and_anyone_may_run(flow_db, queue):
 
 # --- Queuing: fail closed and one refresh per report ------------------------------------
 
+def test_the_local_folder_is_a_writable_folder_on_a_local_disk(flow_db, tmp_path):
+    settings = html_reports.refresh_settings()
+    assert settings["local_folder"] == "" and settings["delete_copy"] is False
+    blocked = tmp_path / "a file"
+    blocked.write_text("x", encoding="utf-8")
+    cases = {
+        "\\\\MX-SHARE\\Reports\\html": "cmd.exe",          # UNC: the reason the setting exists
+        "//mx-share/reports/html": "cmd.exe",
+        "reports/html": "full path of a folder on a local disk",   # relative
+        "..\\html": "full path of a folder on a local disk",
+        str(tmp_path / "{date}"): "braces or quotes",
+        str(blocked / "html"): "cannot create or write to",       # cannot be created
+    }
+    for bad, reason in cases.items():
+        with pytest.raises(settings_registry.SettingsRejected) as refused:
+            settings_registry.save({html_reports.LOCAL_FOLDER: bad})
+        assert reason in refused.value.errors[html_reports.LOCAL_FOLDER], bad
+    assert settings_registry.get(html_reports.LOCAL_FOLDER) == ""
+    local = tmp_path / "MetronomeHtml"
+    settings_registry.save({html_reports.LOCAL_FOLDER: f"  {local}  "})
+    assert html_reports.refresh_settings()["local_folder"] == str(local) and local.is_dir()
+    # The tab is told the script name only, never a folder on the worker.
+    assert set(html_reports.public_settings()) == {"script_name", "settings_place"}
+    settings_registry.save({html_reports.LOCAL_FOLDER: ""})
+    assert html_reports.refresh_settings()["local_folder"] == ""
+    for key in (html_reports.LOCAL_FOLDER, html_reports.DELETE_COPY):
+        with pytest.raises(flows.HTTPException) as refused:
+            system_settings.save_settings(system_settings.SettingsWrite(values={key: ""}), _guest())
+        assert refused.value.status_code == 403
+
+
+def test_the_copy_lives_in_the_local_folder_only_when_one_is_set(flow_db, queue, tmp_path):
+    _configure()
+    saved = flows.create_flow(_flow(enabled=True), _request())
+    default = ["--repository", REPOSITORY, "--folder", str(Path(saved["flow_folder"]) / "repository"),
+               "--script", "refresh_and_deploy.py", "--report", KEY]
+    split = flows.flow_python.split_arguments
+
+    def queued():
+        run = flows.queue_flow_run(saved["id"], actor="Analyst")
+        flows.stop_run(saved["id"], _request())
+        return split(run["job"]["python_source"]["arguments"][0])
+
+    assert queued() == default
+    # Deleting applies to the local folder only: alone it changes nothing.
+    settings_registry.save({html_reports.DELETE_COPY: True})
+    assert queued() == default
+    local = tmp_path / "Metronome Html"
+    settings_registry.save({html_reports.LOCAL_FOLDER: str(local)})
+    in_local = [*default[:3], str(local / KEY), *default[4:], "--local-root", str(local)]
+    assert queued() == [*in_local, "--delete-after"]
+    settings_registry.save({html_reports.DELETE_COPY: False})
+    assert queued() == in_local
+    # The setting is read when a run is queued; nothing was moved or deleted in the Flow folder.
+    settings_registry.save({html_reports.LOCAL_FOLDER: ""})
+    assert queued() == default
+    # A value that is no longer a local path stops the run instead of falling back.
+    with pytest.raises(ValueError, match="cmd.exe"):
+        html_reports.command(_report_block(), {"script_name": "build.py", "local_folder": "\\\\srv\\share"}, "D:\\Flows\\x")
+
+
+def test_a_removed_report_can_be_added_again(flow_db):
+    _configure()
+    first = flows.create_flow(_flow(), _request())
+    # A run leaves files behind, so removing the report keeps its folder.
+    kept = Path(first["flow_folder"]) / "repository" / "index.html"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("earlier copy", encoding="utf-8")
+    flows.delete_flow(first["id"], flows.FlowDeleteWrite(confirmation="Trade-in value"), _request())
+    assert kept.exists()
+    again = flows.create_flow(_flow(), _request())
+    assert again["flow_folder"] != first["flow_folder"] and Path(again["flow_folder"]).is_dir()
+    assert Path(again["flow_folder"]).name == f"Trade-in value {again['id']}"
+    assert str(Path(again["flow_folder"]) / "repository") in again["python_script_arguments"][0]
+    assert kept.read_text(encoding="utf-8") == "earlier copy"
+
+
 def test_each_run_rebuilds_the_command_and_fails_closed(flow_db, queue):
     _configure()
     saved = flows.create_flow(_flow(enabled=True), _request())

@@ -6,7 +6,8 @@ standard library and Git, and does two things:
 
 1. Brings Metronome's own copy of the repository to GitHub's version of the
    default branch: clone it the first time, afterwards fetch, reset and remove
-   untracked files, so nothing a failed run left behind survives.
+   untracked files, so nothing a failed run left behind survives. Only the
+   newest commit is fetched (a shallow copy), so a long history costs nothing.
 2. Starts the repository's script with the same Python, in the repository's
    top folder. The script does everything else: extract, build, commit, push.
    Its exit code is this process's exit code.
@@ -24,6 +25,8 @@ import base64
 import hashlib
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -108,12 +111,42 @@ def git(arguments: list[str], *, cwd: Path | None, environment: dict, check: boo
     return (done.stdout or "").strip()
 
 
-def pull(repository: str, folder: Path, environment: dict) -> str:
-    """Make ``folder`` an exact copy of the repository's default branch; return its commit."""
+def _same_repository(one: str, other: str) -> bool:
+    def plain(link: str) -> str:
+        link = link.strip().replace("\\", "/").rstrip("/").lower()
+        return link[:-4] if link.endswith(".git") else link
+    return plain(one) == plain(other)
+
+
+def default_branch(folder: Path, environment: dict) -> str:
+    """The repository's default branch as GitHub names it now."""
+    listing = git(["ls-remote", "--symref", "origin", "HEAD"], cwd=folder, environment=environment)
+    for line in listing.splitlines():
+        if line.startswith("ref: refs/heads/") and line.rstrip().endswith("HEAD"):
+            return line.split()[1][len("refs/heads/"):]
+    raise RefreshError("The repository has no default branch yet. Push a first commit to it, then run again.")
+
+
+def pull(repository: str, folder: Path, environment: dict, *, shared: bool = False) -> str:
+    """Make ``folder`` an exact, shallow copy of the repository's default branch; return its commit.
+
+    ``shared`` says the folder sits beside other reports' copies: a copy of
+    another repository there is refused instead of being pointed at this one.
+    """
     if (folder / ".git").exists():
+        current = git(["config", "--get", "remote.origin.url"], cwd=folder, environment=environment, check=False)
+        if shared and current and not _same_repository(current, repository):
+            raise RefreshError(
+                f"{folder} holds a copy of another repository. Two reports cannot share one folder: "
+                "rename one of the reports or move that folder away, then run again."
+            )
         git(["remote", "set-url", "origin", repository], cwd=folder, environment=environment)
-        git(["fetch", "--prune", "origin"], cwd=folder, environment=environment)
-        git(["remote", "set-head", "origin", "--auto"], cwd=folder, environment=environment)
+        # Ask for the default branch by name: a shallow copy follows one branch,
+        # so a default branch renamed on GitHub would otherwise never arrive.
+        branch = default_branch(folder, environment)
+        git(["remote", "set-branches", "origin", branch], cwd=folder, environment=environment)
+        git(["fetch", "--depth", "1", "--prune", "origin"], cwd=folder, environment=environment)
+        git(["remote", "set-head", "origin", branch], cwd=folder, environment=environment)
     else:
         if folder.exists() and any(folder.iterdir()):
             raise RefreshError(
@@ -121,7 +154,7 @@ def pull(repository: str, folder: Path, environment: dict) -> str:
                 "Move them away, then run again."
             )
         folder.parent.mkdir(parents=True, exist_ok=True)
-        git(["clone", "--", repository, str(folder)], cwd=None, environment=environment)
+        git(["clone", "--depth", "1", "--", repository, str(folder)], cwd=None, environment=environment)
     head = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=folder,
                environment=environment, check=False)
     if not head.startswith("origin/"):
@@ -145,21 +178,71 @@ def with_commit_identity(folder: Path, environment: dict) -> dict:
     return environment
 
 
+def _is_copy_under(folder: Path, local_root: Path) -> bool:
+    """Whether ``folder`` is a repository copy sitting directly inside ``local_root``."""
+    try:
+        return (folder.resolve().parent == local_root.resolve() and folder.resolve() != local_root.resolve()
+                and (folder / ".git").exists() and not folder.is_symlink())
+    except OSError:
+        return False
+
+
+def _writable_then_retry(function, path, _error):
+    # Git marks its object files read-only, which Windows refuses to delete.
+    os.chmod(path, stat.S_IWRITE)
+    function(path)
+
+
+def delete_copy(folder: Path, local_root: Path) -> bool:
+    """Remove the copy this runner made; never anything outside the local folder."""
+    if not _is_copy_under(folder, local_root):
+        say(f"Kept {folder}: it is not a repository copy directly inside {local_root}, so Metronome did not delete it.")
+        return False
+    try:
+        shutil.rmtree(folder, onerror=_writable_then_retry)
+    except OSError as exc:
+        say(f"Kept {folder}: it could not be deleted ({exc.__class__.__name__}). The next run resets it.")
+        return False
+    say(f"Deleted the local copy at {folder}.")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repository", required=True)
     parser.add_argument("--folder", required=True)
     parser.add_argument("--script", required=True)
     parser.add_argument("--report", required=True)
+    # Set when Settings names a local folder for the copies; --delete-after needs it.
+    parser.add_argument("--local-root")
+    parser.add_argument("--delete-after", action="store_true")
     options = parser.parse_args(argv)
     folder = Path(options.folder)
+    local_root = Path(options.local_root) if options.local_root else None
+    # Only a copy this run itself brought up to date may be deleted: a folder
+    # that was refused (another repository, someone's files) is never touched.
+    pulled: list[Path] = []
+    code = run(options, folder, local_root, pulled)
+    if local_root is not None and pulled:
+        if options.delete_after:
+            delete_copy(folder, local_root)
+        elif (folder / ".git").exists():
+            say(f"Kept the local copy at {folder} for the next run.")
+    return code
+
+
+def run(options, folder: Path, local_root: Path | None, pulled: list[Path]) -> int:
     script_name = Path(options.script).name
 
     started = time.monotonic()
     stage(options.report, "Pull repository", "started")
     try:
         environment = git_environment(options.repository, dict(os.environ))
-        commit = pull(options.repository, folder, environment)
+        if local_root is not None and folder.resolve().parent != local_root.resolve():
+            raise RefreshError(f"{folder} is not directly inside the local folder {local_root}.")
+        say(f"Using local copy at {folder}")
+        commit = pull(options.repository, folder, environment, shared=local_root is not None)
+        pulled.append(folder)
         script = folder / script_name
         if script_name != options.script or not script.is_file():
             raise RefreshError(

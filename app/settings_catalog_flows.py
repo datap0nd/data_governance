@@ -166,6 +166,14 @@ _html(html_reports.SCRIPT_NAME, "Refresh script in each repository", html_report
       help="One file name for every HTML report, in the top folder of its repository. Metronome pulls the "
            "repository with the report owner's GitHub token, then runs this script, which extracts, builds, "
            "commits and pushes.")
+_html(html_reports.LOCAL_FOLDER, "Local folder for report copies", "", optional=True,
+      placeholder=html_reports.LOCAL_FOLDER_EXAMPLE, check=html_reports.check_local_folder,
+      help="Empty keeps each report's copy of its repository inside its Flow folder. Set a folder on a local disk "
+           "of the worker PC when the Flows root is a network path: scripts that start npm or other tools through "
+           "cmd.exe cannot work in a network path. Each report then gets its own folder here, named after the report.")
+_html(html_reports.DELETE_COPY, "Delete the copy after each run", False, kind="bool",
+      help="Only with a local folder set. On removes a report's copy from the local folder when its script "
+           "finishes, whether it succeeded or failed, so every run pulls a fresh one. Off keeps it for a faster next pull.")
 
 # --- Email -----------------------------------------------------------------------
 

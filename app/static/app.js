@@ -11989,7 +11989,7 @@ function _flowHtmlRefreshCell(flow, views, pending, editable) {
 }
 
 function _flowHtmlLastHtml(flow, run) {
-    if (run && _FLOW_HTML_ACTIVE.includes(run.status)) return `${_flowStatusBadge(run.status)}<small><a href="/flow-runs/${run.id}" target="_blank" rel="noopener">Open the live log</a></small>`;
+    if (run && _FLOW_HTML_ACTIVE.includes(run.status)) return `${_flowStatusBadge(run.status)}<small>${esc(run.live?.stage || run.progress?.message || (run.status === "queued" ? "Waiting for a worker" : "Running"))}</small>`;
     if (!flow.last_status || _FLOW_HTML_ACTIVE.includes(flow.last_status)) return `<span class="flow-muted">${flow.last_error ? "" : "Never refreshed"}</span>${flow.last_error ? `<small class="flow-error">${esc(flow.last_error)}</small>` : ""}`;
     return `${_flowStatusBadge(flow.last_status)}<small>${esc(timeAgo(flow.last_run_at))}</small>${flow.last_error ? `<small class="flow-error">${esc(flow.last_error)}</small>` : ""}`;
 }
@@ -12007,7 +12007,7 @@ function _flowHtmlRowHtml(flow, context) {
         <td class="flow-path-cell"><strong>${esc(flow.name)}</strong>${report.repository_url ? `<small><a href="${esc(report.repository_url)}" target="_blank" rel="noopener noreferrer">${esc(report.repository_url)}</a></small>` : '<small class="flow-html-warning">No repository link. Remove this line and add the report again.</small>'}</td>
         <td>${esc(owner?.name || "Unassigned")}${ownerNote}</td>
         <td>${report.damaged ? '<span class="flow-muted">—</span>' : _flowHtmlRefreshCell(flow, context.views, context.pending.get(flow.id), editable)}</td>
-        <td>${_flowHtmlLastHtml(flow, run)}</td>
+        <td class="flow-html-last">${_flowHtmlLastHtml(flow, run)}</td>
         <td class="flow-row-actions">${run ? `<button class="btn-sm btn-outline btn-danger-outline flow-stop" type="button" data-id="${flow.id}" data-flow-focus="flow-stop-${flow.id}">Stop</button>` : button("flow-html-run", "Run", ready ? "" : "disabled")}${button("flow-history", "Run history")}${_flowCanEdit(flow) ? `<button class="btn-sm btn-outline btn-danger-outline flow-delete" type="button" data-id="${flow.id}" data-flow-focus="flow-delete-${flow.id}">Remove</button>` : `<small>Only ${esc(owner?.name || "the host PC")}${owner ? " or the host PC" : ""} can change this line.</small>`}</td>
     </tr>`;
 }
@@ -12023,10 +12023,62 @@ function _flowHtmlRowsHtml(state) {
         || '<tr><td colspan="5"><div class="flow-inline-empty">No HTML reports yet. Paste a repository link above to add the first one.</div></td></tr>';
 }
 
+// The reports being refreshed right now, from the same activity snapshot the Flows list uses.
+function _flowHtmlActiveRuns(state) {
+    const reports = new Map((state.flows || []).filter(flow => flow.html_report).map(flow => [flow.id, flow]));
+    return (state.activity?.active_runs || state.runs || [])
+        .filter(run => _FLOW_HTML_ACTIVE.includes(run.status) && reports.has(Number(run.flow_id)))
+        .map(run => ({run, flow: reports.get(Number(run.flow_id))}))
+        .sort((a, b) => a.flow.name.localeCompare(b.flow.name));
+}
+
+function _flowHtmlLiveItemHtml({run, flow}) {
+    return `<div class="flow-html-live-item" data-flow-id="${flow.id}" data-run-id="${run.id}">
+            <div class="flow-html-live-name"><strong>${esc(flow.name)}</strong><span class="flow-html-live-status">${_flowStatusBadge(run.status)}</span></div>
+            <div class="flow-row-progress">${_flowRowProgressHtml(run)}</div>
+            <div class="flow-row-actions"><a class="btn-sm btn-outline" href="/flow-runs/${run.id}" target="_blank" rel="noopener">Live log</a><button class="btn-sm btn-outline btn-danger-outline flow-stop" type="button" data-id="${flow.id}" data-flow-focus="flow-live-stop-${flow.id}">Stop</button></div>
+        </div>`;
+}
+
+function _flowHtmlLiveHtml(state) {
+    const items = _flowHtmlActiveRuns(state);
+    const online = state.activity?.workers?.online;
+    return `<section id="flow-html-live" class="flow-execution-pane flow-html-live" aria-labelledby="flow-html-live-heading" ${items.length ? "" : "hidden"}>
+            <div class="flow-execution-heading"><h2 id="flow-html-live-heading">Reports refreshing now</h2><span id="flow-html-live-count">${items.length} active</span><span id="flow-html-workers">${Number.isFinite(online) ? `${online} online worker${online === 1 ? "" : "s"}` : ""}</span><span id="flow-html-connection" role="status"></span></div>
+            <div id="flow-html-live-rows">${items.map(_flowHtmlLiveItemHtml).join("")}</div>
+        </section>`;
+}
+
+// Update the pane in place so a worker's bar keeps moving; true when the set of runs changed.
+function _flowHtmlPatchLive(state) {
+    const pane = document.getElementById("flow-html-live"), rows = document.getElementById("flow-html-live-rows");
+    if (!pane || !rows) return false;
+    const items = _flowHtmlActiveRuns(state);
+    const shown = Array.from(rows.children, node => node.dataset.runId).join(",");
+    const changed = shown !== items.map(item => String(item.run.id)).join(",");
+    if (changed) {
+        const focusKey = rows.contains(document.activeElement) ? document.activeElement.dataset.flowFocus : null;
+        rows.innerHTML = items.map(_flowHtmlLiveItemHtml).join("");
+        if (focusKey) [...rows.querySelectorAll("[data-flow-focus]")].find(node => node.dataset.flowFocus === focusKey)?.focus();
+    } else {
+        for (const item of items) {
+            const node = rows.querySelector(`[data-run-id="${item.run.id}"]`);
+            _flowPatchRowProgress(node.querySelector(".flow-row-progress"), item.run);
+            const badge = _flowStatusBadge(item.run.status), status = node.querySelector(".flow-html-live-status");
+            if (status.innerHTML !== badge) status.innerHTML = badge;
+        }
+    }
+    pane.hidden = !items.length;
+    document.getElementById("flow-html-live-count").textContent = `${items.length} active`;
+    const online = state.activity?.workers?.online;
+    if (Number.isFinite(online)) document.getElementById("flow-html-workers").textContent = `${online} online worker${online === 1 ? "" : "s"}`;
+    return changed;
+}
+
 function _flowHtmlReportsHtml(state) {
     const script = state.htmlReports?.script_name || "refresh_and_deploy.py";
     const blocker = _flowHtmlAddBlocker(window._currentUser, state.people || []);
-    return `<form class="flow-html-add" id="flow-html-add" novalidate>
+    return `${_flowHtmlLiveHtml(state)}<form class="flow-html-add" id="flow-html-add" novalidate>
             <label for="flow-html-add-link">Add a report: paste its repository link</label>
             <div><input id="flow-html-add-link" type="url" maxlength="500" autocomplete="off" placeholder="https://github.example.com/team/report-name"><button type="submit" class="btn-primary">Add report</button></div>
         </form>
@@ -12055,18 +12107,37 @@ function _flowHtmlRedraw(savedId = null) {
     if (saved) saved.textContent = "Saved";
 }
 
+// Activity every 2 s while a report is refreshing (5 s otherwise), as on the Flows list;
+// the lines themselves are reloaded when a run starts or ends.
 async function _flowHtmlPoll() {
     const state = window._flowsState;
     clearTimeout(state?.htmlTimer);
     if (!state || state.view !== "html" || !document.getElementById("flow-html-rows")) return;
+    const connection = () => document.getElementById("flow-html-connection");
     try {
-        const [flows, activity] = await Promise.all([api("/api/flows"), api("/api/flows/activity")]);
+        const activity = await api("/api/flows/activity");
         if (state !== window._flowsState || state.view !== "html") return;
-        state.flows = flows; state.activity = activity;
+        state.activity = activity;
+        const signature = JSON.stringify([activity.active_runs.map(run => [run.id, run.status]), activity.latest_runs.map(run => [run.id, run.status])]);
+        // Also every 30 s or so: a skipped scheduled refresh changes a line without any run.
+        state.htmlTick = (state.htmlTick || 0) + 1;
+        const changed = signature !== state.htmlSignature || state.htmlTick % 8 === 0;
+        if (changed) state.flows = await api("/api/flows");
+        if (state !== window._flowsState || state.view !== "html") return;
+        const rebuilt = _flowHtmlPatchLive(state);
         // Never redraw under an open dropdown or a time being typed.
-        if (!document.getElementById("flow-html-rows")?.contains(document.activeElement)) _flowHtmlRedraw();
-    } catch (_) {}
-    state.htmlTimer = setTimeout(_flowHtmlPoll, 5000);
+        const busy = document.getElementById("flow-html-rows")?.contains(document.activeElement)
+            && ["SELECT", "INPUT"].includes(document.activeElement.tagName);
+        if (changed && !busy) { state.htmlSignature = signature; _flowHtmlRedraw(); }
+        else if (rebuilt) { _bindFlowWorkspace(); _flowBindHtmlReports(); }
+        else for (const {run, flow} of _flowHtmlActiveRuns(state)) {
+            const cell = document.querySelector(`#flow-html-rows tr[data-flow-id="${flow.id}"] .flow-html-last`);
+            const html = _flowHtmlLastHtml(flow, run);
+            if (cell && cell.innerHTML !== html) cell.innerHTML = html;
+        }
+        if (connection()) connection().textContent = "";
+    } catch (_) { if (connection()) connection().textContent = "Reconnecting…"; }
+    state.htmlTimer = setTimeout(_flowHtmlPoll, _flowHtmlActiveRuns(state).length ? 2000 : 5000);
 }
 
 async function _flowHtmlSave(flow, changes) {
@@ -12145,13 +12216,13 @@ function _flowBindHtmlReports() {
         button.disabled = true;
         try {
             await apiPost(`/api/flows/${flow.id}/run`);
-            _flowHtmlSay(`Refresh of ${flow.name} queued. Its line shows the result; Run history has the stages and console.`, "success");
+            _flowHtmlSay(`Refresh of ${flow.name} queued. Its worker and progress show at the top of this tab.`, "success");
         } catch (err) { _flowHtmlSay(`${flow.name} not queued: ${err.message}`, "failure"); button.disabled = false; }
         _flowHtmlPoll();
     });
     // Stop, Run history and Remove are the Flows list's own buttons; come back here afterwards.
     body.querySelectorAll(".flow-delete").forEach(button => button.addEventListener("click", () => { window._flowsReturnView = "html"; }));
-    for (const button of body.getElementsByClassName("flow-stop")) button.addEventListener("click", () => setTimeout(_flowHtmlPoll, 1500));
+    for (const button of document.getElementById("flow-workspace").getElementsByClassName("flow-stop")) button.addEventListener("click", () => setTimeout(_flowHtmlPoll, 1500));
 }
 
 function _flowBuilderHtml(catalog, existing = null) {
