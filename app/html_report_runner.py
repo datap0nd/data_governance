@@ -219,8 +219,11 @@ def main(argv: list[str] | None = None) -> int:
     options = parser.parse_args(argv)
     folder = Path(options.folder)
     local_root = Path(options.local_root) if options.local_root else None
-    code = run(options, folder, local_root)
-    if local_root is not None:
+    # Only a copy this run itself brought up to date may be deleted: a folder
+    # that was refused (another repository, someone's files) is never touched.
+    pulled: list[Path] = []
+    code = run(options, folder, local_root, pulled)
+    if local_root is not None and pulled:
         if options.delete_after:
             delete_copy(folder, local_root)
         elif (folder / ".git").exists():
@@ -228,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     return code
 
 
-def run(options, folder: Path, local_root: Path | None) -> int:
+def run(options, folder: Path, local_root: Path | None, pulled: list[Path]) -> int:
     script_name = Path(options.script).name
 
     started = time.monotonic()
@@ -239,6 +242,7 @@ def run(options, folder: Path, local_root: Path | None) -> int:
             raise RefreshError(f"{folder} is not directly inside the local folder {local_root}.")
         say(f"Using local copy at {folder}")
         commit = pull(options.repository, folder, environment, shared=local_root is not None)
+        pulled.append(folder)
         script = folder / script_name
         if script_name != options.script or not script.is_file():
             raise RefreshError(

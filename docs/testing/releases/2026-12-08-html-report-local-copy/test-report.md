@@ -88,6 +88,14 @@ it is built on the server only.
 - A first version of the shallow fetch named the branch only on the command
   line; L-05 then failed because the script's `git push` had no upstream after
   a rename. The runner now sets the remote's branch before fetching.
+- The automated review of the first head (`246bb23`) found a real defect: with
+  **Delete the copy after each run** on, a folder that the pull had just
+  refused because it held another repository was then deleted by the cleanup.
+  L-09 had not checked that the refused folder survived. The runner now
+  deletes only a copy that this run itself pulled; L-09 asserts the other
+  repository's copy and a refused folder of plain files both stay. The test
+  fails on the first head and passes on the fix
+  (`.test-runs/20261208T140632682Z-5358-412367bd/result.json`, 14 passed).
 - Synthetic only. `cmd.exe`, `npm` and a network share do not exist here, so
   the reported failure was not reproduced and the fix is proven only as "the
   copy and the working folder are where the setting says". The drive-letter

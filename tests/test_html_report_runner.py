@@ -281,5 +281,12 @@ def test_two_reports_cannot_share_one_local_folder(origin, tmp_path):
     done = _run(other, folder, "--local-root", str(local), "--delete-after")
     assert done.returncode == runner.PULL_FAILED and "holds a copy of another repository" in done.stderr
     assert "Nothing was run." in done.stderr
-    # The first report's copy is still its own, although deleting was asked for... of this report's folder.
-    assert _git("log", "--format=%s", "-1", "main", cwd=other) == "Refresh 1"
+    # Deleting after each run was asked for, but that copy is not this report's: it stays.
+    assert "Deleted the local copy" not in done.stdout and "Kept the local copy" not in done.stdout
+    assert _git("config", "--get", "remote.origin.url", cwd=folder) == str(origin)
+    # The same holds for a folder of someone's files that was refused.
+    files = local / "notes_html"
+    files.mkdir()
+    (files / "keep.txt").write_text("keep me", encoding="utf-8")
+    assert _run(origin, files, "--local-root", str(local), "--delete-after").returncode == runner.PULL_FAILED
+    assert (files / "keep.txt").read_text(encoding="utf-8") == "keep me"
