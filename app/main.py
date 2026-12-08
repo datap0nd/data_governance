@@ -2431,12 +2431,13 @@ def serve_agent_guide(request: Request):
     points here (see the note at the top of index.html).
     """
     from fastapi.responses import PlainTextResponse
-    from app import github_tokens
+    from app import github_tokens, html_reports
 
     identity = request.state.identity
     saved = bool(identity) and identity["person_id"] in github_tokens.saved_ids()
     return PlainTextResponse(
-        github_tokens.guide(str(request.base_url), identity, saved),
+        github_tokens.guide(str(request.base_url), identity, saved,
+                            html_reports.refresh_settings()["script_name"]),
         media_type="text/markdown; charset=utf-8",
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
     )

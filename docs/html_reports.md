@@ -1,208 +1,256 @@
-# HTML report refresh Flows
+# HTML reports
 
 An **HTML report** is a static report kept in its own Git repository and
-published as a site (for example GitHub Pages on the company's GitHub). Choose
-**Create flow > HTML report** to refresh one on a schedule. The Flow appears in
-the **HTML** group of the Flows list, and the report appears in **Reports** and
-**Pipelines** next to the Power BI reports.
+published as a site (for example GitHub Pages on the company's GitHub).
+**Flows > HTML Reports** refreshes such reports. Each report is one line, and
+the report also appears in **Reports** and **Pipelines** next to the Power BI
+reports.
 
-Metronome and the separate **dashboard refresh controller** split the work:
+A refresh does two things, in this order:
 
-| Metronome | The controller |
-| --- | --- |
-| Holds the Flow: the report it refreshes, dry run or live, schedule, owner and alerts | Knows each report: where its data comes from and how it is built |
-| Builds the command and starts the controller through the existing Python run-only worker | Extracts, validates and builds the report |
-| Shows the controller's stages live and in run history, and keeps the original console | Commits and pushes to the report's existing GitHub repository |
-| Lists the report in Reports, with its health, links, owner and schedule | Uses the Git sign-in of the Windows account it runs as |
+1. **Metronome pulls.** It brings its own copy of the repository to GitHub's
+   version of the default branch, signed in with the GitHub token of the
+   report's owner.
+2. **The repository's script runs.** Metronome starts `refresh_and_deploy.py`
+   from the repository's top folder. That script does everything else: read the
+   data, rebuild the report, commit and push.
 
-Metronome never clones, pulls, builds or pushes a repository, never runs code
-it fetched from GitHub, and holds no GitHub credentials.
+Metronome does not build, commit or push anything itself. The same script
+therefore also works by hand, from a clone someone pulled themselves.
 
-## Setting up the worker PC
+## The HTML Reports tab
 
-Do these once, in order, before creating a production Flow. Each step is done
-by a person; Metronome automates none of it.
+- **Add a report**: paste the repository's https link and press **Add report**.
+  The report takes its name from the end of the link, and the person who adds
+  it becomes its owner. A link that is already in the list is refused.
+- **Refreshes**: choose on the line itself, without opening anything:
+  **Manual only**, **Daily** (with a time), **Weekly** (with days and a time) or
+  **After a view refreshes** (with a materialized view from the list). Each
+  change is saved at once and the line says **Saved**. Times are Dubai time.
+- **Last refresh**: the latest run's result and when it ended, or the live
+  status and **Open the live log** while a run is queued or running.
+- **Run** asks for confirmation and queues a refresh now; **Stop** stops the
+  active one; **Run history** has the stages and the console; **Remove** deletes
+  the line after typing the report's name. Removing a line does not touch the
+  repository on GitHub.
 
-1. **Update Metronome** from `main` as usual. The database changes are
-   additive and apply on start: `flows.html_report_json`,
-   `flow_runs.stages_json`, and `reports.report_kind` (`powerbi` for every
-   existing report), `refresh_flow_id`, `repository_url` and `site_url`.
-   Existing Flows and reports are unchanged.
-2. **Install the controller** on the worker PC, signed in as the BI desktop
-   account: clone its repository into a folder of your choice (for example
-   `D:\Tools\dashboard-refresh-controller`) and install its requirements into
-   the Python the worker uses (**Settings > Folders > Default Python for script
-   Flows**; set that to the controller's virtual environment if it has one).
-3. **Clone the report repositories** under one folder, the *report root* (for
-   example `D:\Reports\html`), and check that this account can push to them
-   with its own Git sign-in (Git Credential Manager). The sign-in stays with
-   Windows and Git.
-4. **Fill in Settings > Flows > HTML reports** on the host PC (only the host
-   PC can change them):
-   - **Controller repository**: the link shown beside every HTML report Flow.
-   - **Controller script on the worker**: the controller's `.py` file, for
-     example `D:\Tools\dashboard-refresh-controller\refresh.py`.
-   - **Report root on the worker**: the folder from step 3.
-   - **Controller arguments**: how the controller takes a report, from its
-     README. The default is `--report {report} --report-root {report_root}`.
-   - **Added for a dry run**: the argument that builds and validates without
-     publishing. The default is `--dry-run`; it cannot be empty.
-   - **Added for a live run**: optional, for a controller that publishes only
-     when asked (for example `--publish`).
-5. **Validate before production.** Create the Flow under **Draft flows** as a
-   **Dry run**, run it, and check its expanded log: every stage, the exit code
-   and the console. Only then switch it to **Live**, move it to Production and
-   schedule it.
-6. **Updating the controller** is a `git pull` on the worker PC by a person,
-   reviewed like any other code change. Metronome runs whatever copy is
-   installed there.
+Only the report's owner or the host PC can change or remove a line; anyone may
+run it or read its history. Other people's lines show the schedule as text.
 
-## Creating a Flow
+### Owner and GitHub token
 
-The builder has three steps:
+Every HTML report has an owner, and every pull and push uses that owner's own
+GitHub token, saved under **Users > GitHub token** (see
+[Flow scripts and tokens](python_script_flows.md)). The tab says so before
+anything is added:
 
-1. **HTML report**: the Flow name (also the report's name in Reports), the
-   **report repository** (any repository the controller can push to), the
-   **Report ID**, an optional link to the **published site**, **Dry run** or
-   **Live**, and the time limit (1–1440 minutes, default 60). The report ID is
-   what the controller calls the report. It fills in from the repository's name
-   until someone types one, and it is a single plain word (letters, digits,
-   `_`, `-` and `.`), so it can never add an argument of its own. There is no
-   list of allowed reports: the controller decides whether it knows the
-   report, and its exit code decides the run.
-2. **Controller**: read-only. The controller link and installed path, the
-   report root, the Python used, the exact command each run starts, **Check
-   controller and Python**, and anything missing in Settings.
-3. **Schedule and owner**: the shared schedule, extra triggers, owner and
-   failure alerts.
+- Without a person chosen on this computer, nothing can be added.
+- A person without a saved token cannot add a report.
+- A report whose owner later removes their token, or loses ownership, does not
+  run. A scheduled or view-triggered run records the reason on the line.
 
-The form never sends a script path, arguments or a Python path. The server
-builds the command from Settings and the chosen report when the Flow is saved,
-and again when each run is queued.
+Metronome never uses another person's token and never falls back to the Git
+sign-in of the Windows account.
+
+### After a view refreshes
+
+The list holds the materialized views Metronome knows from the PostgreSQL scan.
+The report is queued each time **Metronome itself** refreshes that view: after a
+Flow's SQL insertion, from a source's **Refresh** button, or in a full pipeline
+refresh. A view refreshed by something outside Metronome (a database job, a
+person in a SQL client) does not start anything, because Metronome does not see
+it. A report that cannot be queued at that moment (already running, owner
+without a token) is skipped with the reason on its line; the view refresh that
+triggered it is never failed by it.
+
+## Setting up
+
+1. **Git on the worker PC**, on `PATH` for the account that runs Flows.
+2. **The owner's token** in **Users > GitHub token**, able to read and push the
+   report's repository.
+3. **The script in the repository**: `refresh_and_deploy.py` in the top folder of
+   the default branch. **Settings > Flows > HTML reports > Refresh script in
+   each repository** changes that name for every report; only the host PC can
+   change it. It is one `.py` file name, never a path.
+4. Whatever the script imports must be installed in the Python the worker uses
+   (**Settings > Folders > Default Python for script Flows**).
+
+## Writing `refresh_and_deploy.py`
+
+The script reads its credentials from the environment, never from a file path
+of its own. Under Metronome the variables come from Metronome's own settings;
+by hand they come from whoever runs it.
+
+| The script needs | Under Metronome | By hand |
+| --- | --- | --- |
+| PostgreSQL (read-only) | `PGHOST`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` from Metronome's `.env` | The person's own variables |
+| Git sign-in for `git push` | Already signed in as the report's owner | The person's own Git sign-in |
+| Working folder | The repository's top folder | Wherever the clone is |
+
+A template:
+
+```python
+"""Refresh this report and publish it. Run by Metronome after a pull, or by hand."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import psycopg2
+
+HERE = Path(__file__).resolve().parent
+
+
+def git(*arguments):
+    return subprocess.run(["git", *arguments], cwd=HERE, check=True,
+                          capture_output=True, text=True).stdout
+
+
+def main():
+    # 1. Read: every credential comes from the environment.
+    with psycopg2.connect(
+        host=os.environ["PGHOST"], dbname=os.environ["PGDATABASE"],
+        user=os.environ["PGUSER"], password=os.environ["PGPASSWORD"],
+        port=os.environ.get("PGPORT", "5432"),
+    ) as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT region, total FROM sales.daily_summary ORDER BY region")
+        rows = cursor.fetchall()
+    if not rows:
+        print("The query returned no rows; the report was left as it is.", file=sys.stderr)
+        return 1
+
+    # 2. Build the report's files.
+    body = "".join(f"<tr><td>{region}</td><td>{total}</td></tr>" for region, total in rows)
+    (HERE / "index.html").write_text(f"<table>{body}</table>", encoding="utf-8")
+
+    # 3. Publish: commit only when something changed, then push.
+    git("add", "-A")
+    if not git("status", "--porcelain").strip():
+        print("Nothing changed; nothing to push.")
+        return 0
+    git("commit", "-m", "Refresh report")
+    git("push")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+
+Rules for the script:
+
+- **Do not pull and do not handle the token.** Metronome has already pulled, and
+  Git is already signed in for the repository's host. A plain `git push` works.
+- **Exit `0` only when the refresh worked.** Any other exit code fails the run;
+  an uncaught exception does that by itself.
+- **Never print a credential.** The worker masks known secret values, but the
+  console keeps what was printed.
+- **Expect a clean copy.** Each run starts from GitHub's version; files a
+  previous run left behind, committed or not, are discarded. Keep nothing in
+  Metronome's copy that is not pushed.
+- Optionally report progress with `METRONOME_STAGE` lines (below).
+
+`/llms.txt` on the running app carries a short version of this contract for an
+AI assistant writing the script.
 
 ## What a run does
 
-```text
-<worker's Python> <controller script> <controller arguments> <dry-run or live arguments>
-```
+The run is an ordinary **Just run the scripts** Python run (see
+[python_script_flows.md](python_script_flows.md)) whose one script is
+Metronome's own runner, `app/html_report_runner.py`. The server builds its
+command when the report is saved and again when each run is queued; the browser
+never supplies a script path or arguments.
 
-`{report}` and `{report_root}` are filled in as one argument each, whether or
-not the pattern already puts them in quotes; `{flow}`, `{run_id}` and `{date}`
-are filled in by the worker as in every Python Flow and always stay one
-argument. No shell is involved. The run is an ordinary **Just run the scripts** Python run (see
-[python_script_flows.md](python_script_flows.md)): it starts in the signed-in
-BI desktop session, gets the `METRONOME_FLOW_*` variables, honours the time
-limit and **Stop**, and streams its console live.
+1. **Pull repository.** The first run clones into `repository` inside the
+   report's Flow folder. Later runs fetch, check out the default branch at
+   GitHub's commit, reset and remove untracked files. The token is sent as a
+   header for the repository's host only: it is in no command line, remote URL
+   or file, and it is masked in the console.
+2. **Run `refresh_and_deploy.py`** with the worker's Python, in the repository's
+   top folder. The console records the commit and the script's SHA-256. If the
+   account has no Git author configured, commits are made as `Metronome`.
 
-- **Dry run** Flows always add the dry-run arguments. A **Live** Flow's
-  **Run · publishes** button asks for confirmation first, and its **More >
-  Dry run · no publishing** queues a one-off test that never publishes. A
-  signed remote test of any HTML report Flow is always a dry run.
-- Only one run per report ID can be queued or running at a time, across all
-  Flows, because two controllers pushing one repository would race.
-- A run that is still waiting for a worker is started again by **Run** only
-  in the mode the Flow has now: a live run queued before the Flow became a dry
-  run must be stopped first, and the other way round.
-- A run does not start, and a scheduled run records why on the Flow, when the
-  controller script is not set, the arguments need a report root that is not
-  set, the dry-run arguments are empty, or the Flow's saved report is damaged.
-  Metronome never guesses another report or command.
+The run's exit code is the script's exit code. When the pull fails, or the
+script is not in the top folder, nothing is run and the run fails with exit
+code 2 and the reason in the console. Only one refresh per report can be queued
+or running at a time. A report whose saved link cannot be used does not run:
+remove it and add it again.
 
-## The controller's contract
+## Stages, history and timings
 
 The process **exit code decides the result**: `0` succeeded, anything else
 failed. Stopping, a time limit or a worker failure also fail the run. Stage
 events describe progress only; no event can make a run succeed.
 
-The controller may report stages as **stdout** lines that begin with
-`METRONOME_STAGE`, a space and one JSON object:
+Metronome reports the two stages above. A script may add its own as **stdout**
+lines that begin with `METRONOME_STAGE`, a space and one JSON object:
 
 ```text
-METRONOME_STAGE {"version":1,"report":"smp_trade_in_value_html","stage":"Extract from meto_cloud","status":"started"}
-METRONOME_STAGE {"version":1,"report":"smp_trade_in_value_html","stage":"Extract from meto_cloud","status":"succeeded","duration_seconds":42.4}
+METRONOME_STAGE {"version":1,"report":"sales_daily_html","stage":"Extract","status":"started"}
+METRONOME_STAGE {"version":1,"report":"sales_daily_html","stage":"Extract","status":"succeeded","duration_seconds":42.4}
 ```
 
 | Field | Rule |
 | --- | --- |
 | `version` | The number `1`. Another number is ignored and counted; anything else is malformed. |
-| `report` | The run's report ID. An event for another report is ignored and counted. |
+| `report` | The report's name as on its line: the end of the repository link. An event for another report is ignored and counted. |
 | `stage` | The stage name, at most 200 characters once cleaned. |
 | `status` | `started` (or `running`) opens a stage; `succeeded` or `failed` completes it. |
 | `duration_seconds` | Required on `succeeded` and `failed`: a number from 0 to 604800. |
 
-Every field is untrusted. Only the five fields above are read; any other field
-is ignored and never shown. Stage names lose control characters and anything
-shaped like a credential (a user name or password in a URL, GitHub tokens,
-`password=`, `token=`, `Bearer …`). A stage's start time is when the worker
-captured the line, not a time the controller states. A completion without a
-start is placed at its duration before the completion and marked so. A repeated
-start is ignored and counted; a stage that starts again after it completed is
-shown twice.
+Every field is untrusted. Only the five fields above are read. Stage names lose
+control characters and anything shaped like a credential. A stage's start time
+is when the worker captured the line. Malformed lines are counted and the run
+log says how many; the original lines stay in the console.
 
-Lines on stderr, lines that do not begin with `METRONOME_STAGE`, JSON that
-cannot be read, unknown statuses and completions without a valid duration are
-not events. Malformed lines are counted and the run log says how many; the
-original lines stay in the console. Never print a credential: the worker masks
-known secret environment values, but the console keeps what was printed.
-
-## Stages, history and timings
-
-The expanded run log has an **HTML report refresh** section above the script
-activity: the report ID, **Live · publishes to GitHub** or **Dry run · nothing
-is published**, the site, repository and controller links, the result from the
-exit code, the total duration of the run, and a table of each stage with its
-status, start time (Dubai) and elapsed time. While the run is active the table
-updates every two seconds and a running stage counts up. When the run ends, a
-stage still open is shown as **Did not finish**.
-
-The run log adds a notice when malformed or other-report events were ignored,
-when console lines were dropped (stage events may be missing), when no stage
-was reported, when the run succeeded but a stage reported failure or never
-finished, and when every stage succeeded but the run failed or was stopped. A
-successful live run says that GitHub Pages may still be deploying: a push is
-not a deployment, so open the site to confirm the new version. Run history
-shows one line per run, for example `Live · publishes · 3 of 4 stage(s)
-succeeded · failed at Validate data`.
-
-The parsed record is stored once per run in `flow_runs.stages_json` as lines
-arrive (at most 100 stages), so it survives the console's own retention.
+The expanded run log has an **HTML report refresh** section with the report,
+its site and repository links, the result from the exit code, the total
+duration and a table of each stage with its status, start time (Dubai) and
+elapsed time. A successful run says that GitHub Pages may still be deploying: a
+push is not a deployment, so open the site to confirm the new version. The
+parsed record is stored once per run in `flow_runs.stages_json` (at most 100
+stages).
 
 ## Reports and lineage
 
-Saving an HTML report Flow creates or updates its entry in **Reports**: kind
-**HTML**, the Flow's name, repository and site links, the Flow's schedule in
-the **Schedule** column and the Flow owner as report owner when none is set.
+Adding an HTML report creates or updates its entry in **Reports**: kind
+**HTML**, the report's name, its repository link, its schedule and its owner.
 
 - **Data health** is the latest finished refresh (succeeded is healthy, failed
   or stopped is degraded), or unknown before the first one.
-- **Last refresh** is the latest finished refresh; **last published** is the
-  latest successful **live** refresh. Dry runs publish nothing. Both count only
-  runs of the report ID the Flow refreshes now, so a Flow moved to another
-  report does not lend it its earlier history.
-- A Flow name that another report already uses is refused, so a Power BI report
-  and an HTML report are never merged. Deleting the Flow archives its report
-  with its links, documentation and tasks; a new Flow of the same name takes
-  that archived entry back.
-- The Power BI sync never matches, refreshes or archives an HTML report, Power
-  BI usage is never attributed to one, and the report scanner skips a Power BI
-  report whose name an HTML report holds (the scan log says so).
-- **Pipelines** shows the chain *controller → Flow → HTML report → published
-  site*. **Refresh report** and **Refresh full pipeline** are for Power BI
-  reports; an HTML report is refreshed by its Flow. Metronome does not read the
-  controller's own data sources, so an HTML report's lineage starts at its
-  Flow.
+- A name that another report already uses is refused, so a Power BI report and
+  an HTML report are never merged. Removing the line archives its report entry
+  with its links, documentation and tasks; adding the same repository again
+  takes that archived entry back.
+- The Power BI sync never matches, refreshes or archives an HTML report, and
+  Power BI usage is never attributed to one.
+- **Pipelines** shows the chain *Flow → HTML report → published site*.
+  Metronome does not read the script's data sources, so an HTML report's
+  lineage starts at its Flow.
 
-## Access
+## Upgrading from the controller design
 
-Everyone can read Settings; only the host PC changes the HTML report settings.
-As for every Flow, a signed-in user creates one for themselves, only its owner
-or the host PC can edit, pause or delete it, and anyone may run it or read its
-history.
+Earlier versions started a separately installed *dashboard refresh controller*.
+That design is gone, with its six settings, the dry run and live modes and the
+test run.
+
+- An existing HTML report Flow that saved a repository link appears in the tab
+  and runs the new way from its next run: pull, then the repository's script.
+  Its repository therefore needs `refresh_and_deploy.py`, and its owner needs a
+  saved token. Until then its runs fail with the reason; nothing else is run in
+  its place.
+- A monthly schedule or extra trigger times saved by the earlier builder keep
+  running. The line shows them (**Monthly, day N**, "Plus N more saved times")
+  and they stay until another option is chosen on the line.
+- A Flow saved without a repository link is shown as unusable and never runs.
+  Remove it and add the repository again.
+- The controller's settings are deleted on start. The controller's own folder
+  and the report clones under the old report root on the worker are not
+  touched; Metronome no longer uses them and a person may delete them.
 
 ## Rollback
 
-Pause every HTML report Flow before reverting: older code treats one as a plain
-run-only Python Flow and would run the command saved with it, including a live
-publish. Their entries in Reports would be treated as Power BI reports, so the
-next Power BI sync would archive them. The added columns are inert for older
-code; the controller and the report repositories are untouched.
+Pause every HTML report before reverting. Older code would start the saved
+script, which is now Metronome's runner, with arguments it does not expect, and
+the controller settings it needs are gone and would have to be entered again.
+Metronome's copies of the repositories stay in the Flow folders and are inert.

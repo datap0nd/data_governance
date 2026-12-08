@@ -1,0 +1,194 @@
+"""Pull one HTML report's repository, then run its refresh script.
+
+Metronome starts this file as the single script of an HTML report refresh Flow
+(``app.html_reports``), in the signed-in desktop session. It uses only the
+standard library and Git, and does two things:
+
+1. Brings Metronome's own copy of the repository to GitHub's version of the
+   default branch: clone it the first time, afterwards fetch, reset and remove
+   untracked files, so nothing a failed run left behind survives.
+2. Starts the repository's script with the same Python, in the repository's
+   top folder. The script does everything else: extract, build, commit, push.
+   Its exit code is this process's exit code.
+
+Git signs in with the Flow owner's token from ``METRONOME_GITHUB_TOKEN``, sent
+as a header for the repository's host only and never written to the remote
+URL, a file or the console. The script inherits that sign-in, so a plain
+``git push`` inside it works; run by hand outside Metronome, the same script
+uses whatever Git sign-in that person has.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+TOKEN_VARIABLE = "METRONOME_GITHUB_TOKEN"
+STAGE_PREFIX = "METRONOME_STAGE"
+PULL_FAILED = 2
+
+
+class RefreshError(RuntimeError):
+    """The repository could not be pulled or its script could not be started."""
+
+
+def say(text: str) -> None:
+    print(text, flush=True)
+
+
+def stage(report: str, name: str, status: str, started: float | None = None) -> None:
+    event = {"version": 1, "report": report, "stage": name, "status": status}
+    if started is not None:
+        event["duration_seconds"] = round(time.monotonic() - started, 3)
+    say(f"{STAGE_PREFIX} {json.dumps(event)}")
+
+
+def git_environment(repository: str, base: dict) -> dict:
+    """``base`` with Git signed in as the Flow's owner for the repository's host.
+
+    The settings travel as ``GIT_CONFIG_*`` variables, so the token is on no
+    command line and in no file, and the report's script inherits them.
+    """
+    environment = dict(base)
+    # Never wait for someone to type a password or answer a sign-in window.
+    environment["GIT_TERMINAL_PROMPT"] = "0"
+    environment["GCM_INTERACTIVE"] = "never"
+    parts = urlsplit(repository)
+    if parts.scheme not in ("http", "https"):
+        return environment
+    token = environment.get(TOKEN_VARIABLE)
+    if not token:
+        raise RefreshError(
+            "This report's owner has no saved GitHub token. They save it in Metronome under "
+            "Users > GitHub token; Metronome never uses another person's token."
+        )
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    settings = [
+        # Only the owner's token signs in: no saved sign-in of the Windows account.
+        ("credential.helper", ""),
+        (f"http.{parts.scheme}://{parts.netloc}/.extraheader", f"Authorization: Basic {basic}"),
+    ]
+    count = int(environment.get("GIT_CONFIG_COUNT") or 0)
+    for offset, (key, value) in enumerate(settings):
+        environment[f"GIT_CONFIG_KEY_{count + offset}"] = key
+        environment[f"GIT_CONFIG_VALUE_{count + offset}"] = value
+    environment["GIT_CONFIG_COUNT"] = str(count + len(settings))
+    return environment
+
+
+def _masked(text: str, environment: dict) -> str:
+    for secret in (environment.get(TOKEN_VARIABLE),
+                   *(value for key, value in environment.items() if key.startswith("GIT_CONFIG_VALUE_"))):
+        if secret and len(secret) > 3:
+            text = text.replace(secret, "[redacted]")
+    return text
+
+
+def git(arguments: list[str], *, cwd: Path | None, environment: dict, check: bool = True) -> str:
+    """Run one Git command, echo what it printed and return its stdout."""
+    try:
+        done = subprocess.run(
+            ["git", *arguments], cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+    except FileNotFoundError as exc:
+        raise RefreshError("Git is not installed, or not on PATH, for the account that runs Flows.") from exc
+    output = _masked((done.stdout or "") + (done.stderr or ""), environment).strip()
+    if output and check:
+        say(output)
+    if check and done.returncode != 0:
+        raise RefreshError(f"git {arguments[0]} failed with exit code {done.returncode}.")
+    return (done.stdout or "").strip()
+
+
+def pull(repository: str, folder: Path, environment: dict) -> str:
+    """Make ``folder`` an exact copy of the repository's default branch; return its commit."""
+    if (folder / ".git").exists():
+        git(["remote", "set-url", "origin", repository], cwd=folder, environment=environment)
+        git(["fetch", "--prune", "origin"], cwd=folder, environment=environment)
+        git(["remote", "set-head", "origin", "--auto"], cwd=folder, environment=environment)
+    else:
+        if folder.exists() and any(folder.iterdir()):
+            raise RefreshError(
+                f"{folder} already holds files that are not a copy of the repository. "
+                "Move them away, then run again."
+            )
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        git(["clone", "--", repository, str(folder)], cwd=None, environment=environment)
+    head = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=folder,
+               environment=environment, check=False)
+    if not head.startswith("origin/"):
+        raise RefreshError("The repository has no default branch yet. Push a first commit to it, then run again.")
+    branch = head[len("origin/"):]
+    # Metronome's copy only: whatever an earlier run left behind is discarded.
+    git(["checkout", "--force", "-B", branch, head], cwd=folder, environment=environment)
+    git(["reset", "--hard", head], cwd=folder, environment=environment)
+    git(["clean", "-fd"], cwd=folder, environment=environment)
+    return git(["rev-parse", "HEAD"], cwd=folder, environment=environment, check=False)
+
+
+def with_commit_identity(folder: Path, environment: dict) -> dict:
+    """Give the script's commits an author when the account has none configured."""
+    if git(["config", "user.name"], cwd=folder, environment=environment, check=False):
+        return environment
+    environment = dict(environment)
+    for role in ("AUTHOR", "COMMITTER"):
+        environment.setdefault(f"GIT_{role}_NAME", "Metronome")
+        environment.setdefault(f"GIT_{role}_EMAIL", "metronome@localhost")
+    return environment
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--repository", required=True)
+    parser.add_argument("--folder", required=True)
+    parser.add_argument("--script", required=True)
+    parser.add_argument("--report", required=True)
+    options = parser.parse_args(argv)
+    folder = Path(options.folder)
+    script_name = Path(options.script).name
+
+    started = time.monotonic()
+    stage(options.report, "Pull repository", "started")
+    try:
+        environment = git_environment(options.repository, dict(os.environ))
+        commit = pull(options.repository, folder, environment)
+        script = folder / script_name
+        if script_name != options.script or not script.is_file():
+            raise RefreshError(
+                f"The repository has no {options.script} in its top folder. Add it to the default branch, "
+                "or change the script name in Metronome's Settings > Flows > HTML reports."
+            )
+    except (RefreshError, OSError) as exc:
+        stage(options.report, "Pull repository", "failed", started)
+        print(f"Metronome could not prepare the repository: {exc} Nothing was run.", file=sys.stderr, flush=True)
+        return PULL_FAILED
+    stage(options.report, "Pull repository", "succeeded", started)
+
+    checksum = hashlib.sha256(script.read_bytes()).hexdigest()
+    say(f"Running {script_name} at commit {commit[:12]} (SHA-256 {checksum}).")
+    name = f"Run {script_name}"
+    started = time.monotonic()
+    stage(options.report, name, "started")
+    try:
+        code = subprocess.run(
+            [sys.executable, str(script)], cwd=folder, stdin=subprocess.DEVNULL,
+            env=with_commit_identity(folder, environment),
+        ).returncode
+    except OSError as exc:
+        stage(options.report, name, "failed", started)
+        print(f"Metronome could not start {script_name}: {exc}", file=sys.stderr, flush=True)
+        return PULL_FAILED
+    stage(options.report, name, "succeeded" if code == 0 else "failed", started)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

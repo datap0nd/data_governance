@@ -2067,6 +2067,11 @@ MIGRATIONS = [
     "CREATE INDEX IF NOT EXISTS idx_reports_refresh_flow ON reports(refresh_flow_id)",
     # The list of allowed HTML report IDs was removed: each Flow names its own.
     "DELETE FROM app_settings WHERE key='html_reports.allowed_reports'",
+    # The separate refresh controller was removed: Metronome pulls each
+    # report's repository and runs the script it carries.
+    """DELETE FROM app_settings WHERE key IN (
+           'html_reports.controller_repository', 'html_reports.controller_script', 'html_reports.report_root',
+           'html_reports.arguments', 'html_reports.dry_run_arguments', 'html_reports.live_arguments')""",
 ]
 
 
