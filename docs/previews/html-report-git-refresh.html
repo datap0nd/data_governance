@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HTML report Flow: pull, run, push — fictional preview</title>
+<style>
+/* Tokens and builder rules copied from app/static/style.css so this file opens on its own. */
+@font-face{font-family:Outfit;src:url(/static/fonts/outfit-400.ttf)}
+:root{--bg:#f7f6f3;--surface:#fff;--surface-2:#efeee9;--border:#d6d3cb;--text:#1a1814;--text-secondary:#433f38;--text-muted:#6b6660;--green:#0d7c45;--green-bg:rgba(13,124,69,.07);--yellow:#b45309;--yellow-bg:rgba(180,83,9,.07);--red:#c2282a;--red-bg:rgba(194,40,42,.06);--accent:#0d7377;--accent-bg:rgba(13,115,119,.07);--space-xs:.25rem;--space-sm:.5rem;--space-md:.75rem;--space-lg:1rem;--space-xl:1.5rem;--space-2xl:2rem}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:Outfit,system-ui,-apple-system,"Segoe UI",sans-serif;font-size:.86rem;line-height:1.45}
+main{max-width:860px;margin:0 auto;padding:var(--space-2xl) var(--space-lg)}
+h1{font-size:1.85rem;font-weight:800}
+h2{font-size:1.05rem;font-weight:700}
+.subtitle{color:var(--text-muted);margin-top:var(--space-xs);max-width:70ch}
+.notice{border-left:3px solid var(--accent);background:var(--accent-bg);padding:var(--space-sm) var(--space-md);margin:var(--space-lg) 0;font-size:.8rem}
+.section{border-top:1px solid var(--border);padding:var(--space-xl) 0}
+.section>h2{margin-bottom:var(--space-lg)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-lg)}
+.span-2{grid-column:1/-1}
+label.field{display:flex;flex-direction:column;gap:var(--space-xs);color:var(--text-secondary);font-size:.76rem;font-weight:600}
+input[type=text],input[type=url],input[type=number],input[type=time],select{font:inherit;font-size:.84rem;font-weight:400;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:6px;min-height:36px;padding:0 var(--space-md);width:100%}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+small,.help{color:var(--text-muted);font-size:.78rem;font-weight:400}
+fieldset{border:0;display:grid;gap:var(--space-sm)}
+legend{color:var(--text-secondary);font-size:.76rem;font-weight:600;margin-bottom:var(--space-sm)}
+.check{display:flex;gap:var(--space-sm);align-items:flex-start;font-size:.84rem;font-weight:500}
+.steps{list-style:none;display:grid;gap:var(--space-md);counter-reset:step}
+.steps li{counter-increment:step;display:grid;grid-template-columns:1.6rem 1fr;gap:var(--space-sm);font-size:.84rem}
+.steps li::before{content:counter(step);font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums}
+.steps li.skipped{color:var(--text-muted)}
+.steps li.skipped strong{text-decoration:line-through}
+code{background:var(--surface-2);border-radius:4px;padding:.05rem .3rem;font-size:.8rem;overflow-wrap:anywhere}
+.problem{border-left:3px solid var(--yellow);background:var(--yellow-bg);padding:var(--space-sm) var(--space-md);font-size:.82rem}
+.problem[hidden],[hidden]{display:none!important}
+.ok{color:var(--green);font-weight:600}.warn{color:var(--yellow);font-weight:600}.bad{color:var(--red);font-weight:600}
+.actions{display:flex;flex-wrap:wrap;gap:var(--space-sm);justify-content:flex-end;margin-top:var(--space-lg)}
+button{font:inherit;font-size:.84rem;font-weight:600;border-radius:6px;min-height:36px;padding:0 var(--space-lg);cursor:pointer;border:1px solid var(--border);background:var(--surface);color:var(--text)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.form-error{color:var(--red);font-size:.82rem;min-height:1.2rem;margin-top:var(--space-sm)}
+table{border-collapse:collapse;width:100%;font-size:.82rem;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:var(--space-sm) var(--space-md);border-bottom:1px solid var(--border);vertical-align:top}
+th{color:var(--text-muted);font-size:.72rem;font-weight:600}
+.table-wrap{overflow-x:auto;background:var(--surface);border:1px solid var(--border);border-radius:8px}
+.run-result{margin:var(--space-md) 0;font-size:.84rem}
+@media (max-width:900px){.grid{grid-template-columns:1fr}}
+</style>
+<main>
+<h1>Create flow · HTML report</h1>
+<p class="subtitle">Fictional preview of the proposed journey. Nothing here is saved or run; every name, link and result is made up.</p>
+<p class="notice"><strong>What changes.</strong> Metronome itself pulls the report's repository, runs the <code>refresh_and_deploy.py</code> it finds there and pushes the result. The separate controller and its settings page go away.</p>
+
+<form id="form" novalidate>
+<div class="section">
+  <h2>1 · HTML report</h2>
+  <div class="grid">
+    <label class="field"><span>Flow name</span><input type="text" id="name" value="Trade-in value dashboard"><small>Also the report's name in Reports.</small></label>
+    <label class="field"><span>Report ID</span><input type="text" id="key" value="smp_trade_in_value_html"><small>Filled in from the repository's name. Letters, digits, _, - and ., no spaces.</small></label>
+    <label class="field span-2"><span>Report repository</span><input type="url" id="repo" value="https://github.example.com/team/smp_trade_in_value_html"><small><strong>Now required.</strong> Metronome pulls from and pushes to this repository's default branch.</small></label>
+    <label class="field span-2"><span>Published site <small>(optional)</small></span><input type="url" id="site" value="https://pages.github.example.com/team/smp_trade_in_value_html/"><small>Where people open the report. After a live run, open it to confirm GitHub Pages has deployed.</small></label>
+    <fieldset class="span-2"><legend>What should a run do?</legend>
+      <label class="check"><input type="radio" name="mode" value="dry" checked><span>Dry run · pull and run the script. Nothing is committed or pushed.</span></label>
+      <label class="check"><input type="radio" name="mode" value="live"><span>Live · pull, run the script, then commit and push what it changed.</span></label>
+    </fieldset>
+    <label class="field"><span>Stop the refresh after (minutes)</span><input type="number" id="timeout" min="1" max="1440" value="60"></label>
+  </div>
+</div>
+
+<div class="section">
+  <h2>2 · What each run does</h2>
+  <ol class="steps" id="steps">
+    <li><span><strong>Pull.</strong> Metronome brings its own copy of the repository on the worker up to date with GitHub, at <code id="path">Flows\HTML\smp_trade_in_value_html\repository</code>. Files left behind by an earlier run are discarded first.</span></li>
+    <li><span><strong>Run.</strong> <code id="command">python refresh_and_deploy.py --dry-run</code> starts in the repository's top folder, in the signed-in BI desktop session. It reads connection settings from Metronome's environment values. A repository without that file stops the run.</span></li>
+    <li id="push-step" class="skipped"><span><strong>Push.</strong> <span id="push-text">Skipped on a dry run: nothing is committed or pushed.</span></span></li>
+  </ol>
+  <p class="help" style="margin-top:var(--space-lg)">The script only extracts data and rebuilds the report's files. It does not need to pull, commit or push, and Metronome decides whether anything is published, so a dry run cannot publish even if the script ignores <code>--dry-run</code>.</p>
+</div>
+
+<div class="section">
+  <h2>3 · Ownership and failure alerts</h2>
+  <div class="grid">
+    <label class="field"><span>Owner</span><select id="owner">
+      <option value="ok">Rana Haddad</option>
+      <option value="none">Omar Said</option>
+      <option value="">Unassigned</option>
+    </select><small>Runs pull and push with this person's GitHub token, saved in Users.</small></label>
+    <div class="field"><span>GitHub sign-in</span><p id="token" class="ok" role="status">Rana Haddad has saved a GitHub token.</p></div>
+    <div class="problem span-2" id="problem" role="alert" hidden></div>
+  </div>
+</div>
+
+<div class="section">
+  <h2>4 · Schedule</h2>
+  <div class="grid">
+    <label class="field"><span>Schedule</span><select><option>Manual</option><option selected>Daily</option><option>Weekly</option><option>Monthly</option></select></label>
+    <label class="field"><span>Run time (Dubai)</span><input type="time" value="08:00"></label>
+  </div>
+  <div class="form-error" id="error" role="alert"></div>
+  <div class="actions"><button type="button" id="cancel">Cancel</button><button type="submit" class="primary">Create flow</button></div>
+</div>
+</form>
+
+<div class="section">
+  <h2>Try a fictional run</h2>
+  <div class="grid">
+    <label class="field"><span>Outcome to show</span><select id="outcome">
+      <option value="success">Everything works</option>
+      <option value="nochange">The script changed nothing</option>
+      <option value="noscript">The repository has no refresh_and_deploy.py</option>
+      <option value="token">GitHub refuses the owner's token</option>
+      <option value="script">The script fails</option>
+      <option value="race">Someone pushed while the script ran</option>
+    </select></label>
+    <div class="field"><span>&nbsp;</span><button type="button" id="run">Dry run</button></div>
+  </div>
+  <p class="run-result" id="result" role="status">Choose an outcome and start a run.</p>
+  <div class="table-wrap" id="log" hidden><table><thead><tr><th>Stage</th><th>Status</th><th>Elapsed</th></tr></thead><tbody id="rows"></tbody></table></div>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const mode = () => document.querySelector('input[name=mode]:checked').value;
+let keyTouched = false;
+function repoName(link) {
+  const name = link.trim().replace(/[?#].*$/, "").replace(/\/+$/, "").split("/").pop().replace(/\.git$/i, "");
+  return /^https?:\/\/[^/]+\/.+/i.test(link.trim()) && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name) ? name : "";
+}
+function refresh() {
+  const live = mode() === "live", key = $("key").value.trim() || "<report ID>";
+  $("path").textContent = `Flows\\HTML\\${key}\\repository`;
+  $("command").textContent = "python refresh_and_deploy.py" + (live ? "" : " --dry-run");
+  $("push-step").className = live ? "" : "skipped";
+  $("push-text").textContent = live
+    ? "Metronome commits everything the script changed and pushes it to the default branch. If nothing changed, nothing is pushed and the run still succeeds."
+    : "Skipped on a dry run: nothing is committed or pushed.";
+  $("run").textContent = live ? "Run · publishes" : "Dry run";
+  const owner = $("owner"), who = owner.options[owner.selectedIndex].text, token = $("token"), problem = $("problem");
+  problem.hidden = owner.value === "ok";
+  if (owner.value === "ok") { token.className = "ok"; token.textContent = `${who} has saved a GitHub token.`; }
+  else if (owner.value === "none") {
+    token.className = "warn"; token.textContent = `${who} has not saved a GitHub token.`;
+    problem.innerHTML = `<strong>Not ready to run.</strong> ${who} saves a token in <strong>Users &gt; GitHub token</strong> on their own row. You can still create the Flow; runs stop before pulling until the token is saved. Metronome never uses another person's token.`;
+  } else {
+    token.className = "warn"; token.textContent = "No owner, so no GitHub sign-in.";
+    problem.innerHTML = "<strong>Not ready to run.</strong> Choose an owner. An unassigned HTML report Flow cannot pull or push, and Metronome never uses another person's token.";
+  }
+}
+$("repo").addEventListener("input", e => { if (!keyTouched) $("key").value = repoName(e.target.value); refresh(); });
+$("key").addEventListener("input", e => { keyTouched = !!e.target.value.trim(); refresh(); });
+document.querySelectorAll("input[name=mode]").forEach(r => r.addEventListener("change", refresh));
+$("owner").addEventListener("change", refresh);
+$("cancel").onclick = () => { $("error").textContent = "Cancelled in this preview. Your entries are still here."; };
+$("form").addEventListener("submit", e => {
+  e.preventDefault();
+  const error = $("error");
+  error.style.color = "";
+  if (!$("name").value.trim()) { error.textContent = "Enter the Flow name."; $("name").focus(); return; }
+  if (!repoName($("repo").value)) { error.textContent = "Enter the report repository's link, such as https://github.example.com/team/report-name."; $("repo").focus(); return; }
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test($("key").value.trim())) { error.textContent = "Enter the report ID: letters, digits, _, - or ., with no spaces."; $("key").focus(); return; }
+  error.style.color = "var(--green)";
+  error.textContent = $("owner").value === "ok" ? "Flow created in this preview. Run it as a dry run first." : "Flow created in this preview. It cannot run until its owner has a GitHub token.";
+});
+const OUTCOMES = {
+  success: live => ({ok: true, rows: [["Pull repository", "Succeeded", "4 s"], ["Extract from meto_cloud", "Succeeded", "42 s"], ["Build report", "Succeeded", "11 s"], live ? ["Commit and push", "Succeeded", "6 s"] : ["Commit and push", "Skipped · dry run", "—"]],
+    text: live ? "Succeeded. Pushed 3 changed files to GitHub. GitHub Pages may still be deploying; open the site to confirm the new version." : "Succeeded. Dry run: 3 files changed, nothing was committed or pushed."}),
+  nochange: live => ({ok: true, rows: [["Pull repository", "Succeeded", "4 s"], ["Extract from meto_cloud", "Succeeded", "40 s"], ["Build report", "Succeeded", "10 s"], ["Commit and push", live ? "Nothing to push" : "Skipped · dry run", "—"]],
+    text: "Succeeded. The script changed no files, so nothing was pushed."}),
+  noscript: () => ({ok: false, rows: [["Pull repository", "Succeeded", "4 s"], ["Run refresh_and_deploy.py", "Failed", "0 s"]],
+    text: "Failed. The repository has no refresh_and_deploy.py in its top folder. Add it to the default branch and run again. Nothing was run or pushed."}),
+  token: () => ({ok: false, rows: [["Pull repository", "Failed", "2 s"]],
+    text: "Failed. GitHub refused Rana Haddad's token for this repository. Check that the token is current and can read and write the repository, then save it again in Users. Nothing was run or pushed."}),
+  script: () => ({ok: false, rows: [["Pull repository", "Succeeded", "4 s"], ["Extract from meto_cloud", "Failed", "17 s"]],
+    text: "Failed. refresh_and_deploy.py exited with code 1. The console below the stages shows its output. Nothing was committed or pushed."}),
+  race: live => live ? ({ok: false, rows: [["Pull repository", "Succeeded", "4 s"], ["Extract from meto_cloud", "Succeeded", "42 s"], ["Build report", "Succeeded", "11 s"], ["Commit and push", "Failed", "3 s"]],
+    text: "Failed. GitHub rejected the push because the repository changed while the script ran. Nothing was overwritten. Run again to refresh on top of the new version."})
+    : OUTCOMES.success(false),
+};
+$("run").onclick = () => {
+  const live = mode() === "live", result = $("result");
+  if ($("owner").value !== "ok") { result.className = "run-result warn"; result.textContent = "Run not queued: the Flow's owner has no saved GitHub token."; $("log").hidden = true; return; }
+  if (live && !confirm(`Run "${$("name").value}" live?\n\nMetronome pulls ${$("key").value}, runs refresh_and_deploy.py, then commits and pushes what it changed. A successful push does not mean GitHub Pages has finished deploying.\n\nSwitch to Dry run to test without publishing.`)) { result.className = "run-result"; result.textContent = "Run cancelled. Nothing was queued."; return; }
+  const outcome = OUTCOMES[$("outcome").value](live);
+  result.className = "run-result " + (outcome.ok ? "ok" : "bad");
+  result.textContent = outcome.text;
+  $("rows").innerHTML = outcome.rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join("");
+  $("log").hidden = false;
+};
+refresh();
+</script>
+</html>
