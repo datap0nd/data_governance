@@ -104,6 +104,23 @@ assert.equal(manual.html_report.after_view, null, 'Manual only drops the view tr
 assert.equal(appContext._flowHtmlWhen({schedule_type: 'manual', html_report: {after_view: view}}), 'view');
 assert.equal(appContext._flowHtmlWhen({schedule_type: 'manual', html_report: {}}), 'manual');
 
+// A monthly schedule saved before the tab existed is shown and kept, never called manual.
+const monthly = {id: 9, name: 'legacy_monthly', schedule_type: 'monthly', schedule_time: '07:15', schedule_day: 12,
+    additional_triggers: [{schedule_type: 'daily', schedule_time: '18:00'}], html_report: {report_key: 'legacy_monthly', repository_url: 'https://github.example.com/team/legacy_monthly'}};
+assert.equal(appContext._flowHtmlWhen(monthly), 'monthly');
+const monthlyCell = appContext._flowHtmlRefreshCell(monthly, [], null, true);
+assert.match(monthlyCell, /<option value="monthly" selected>Monthly, day 12<\/option>/);
+assert.match(monthlyCell, /Plus 1 more saved time/);
+assert.doesNotMatch(appContext._flowHtmlRefreshCell({...monthly, schedule_type: 'daily', additional_triggers: []}, [], null, true), /Monthly|more saved/);
+const keptMonthly = appContext._flowHtmlPayload(monthly, {time: '09:00'});
+assert.equal(JSON.stringify([keptMonthly.schedule_type, keptMonthly.schedule_time, keptMonthly.schedule_day, keptMonthly.additional_triggers.length]), JSON.stringify(['monthly', '09:00', 12, 1]));
+const leftMonthly = appContext._flowHtmlPayload(monthly, {when: 'daily'});
+assert.equal(JSON.stringify([leftMonthly.schedule_type, leftMonthly.schedule_day, leftMonthly.additional_triggers.length]), JSON.stringify(['daily', null, 0]));
+
+// A refresh skipped after a successful run still shows its reason on the line.
+assert.match(appContext._flowHtmlLastHtml({last_status: 'succeeded', last_run_at: '2026-11-17T08:00:00', last_error: 'The scheduled run was skipped: no token'}, null), /The scheduled run was skipped: no token/);
+assert.doesNotMatch(appContext._flowHtmlLastHtml({last_status: 'succeeded', last_run_at: '2026-11-17T08:00:00', last_error: null}, null), /flow-error/);
+
 const state = {
     people: [ana, omar], htmlReports: {script_name: 'build <report>.py'},
     htmlViews: [{...view, key: 'analytics|public|mv_sales'}],

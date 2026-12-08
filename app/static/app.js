@@ -11920,14 +11920,15 @@ function _flowHtmlViewKey(view) {
 }
 
 function _flowHtmlWhen(flow) {
-    if (flow.schedule_type === "daily" || flow.schedule_type === "weekly") return flow.schedule_type;
+    // "monthly" is only ever a schedule saved before this tab existed: it is shown and kept, not offered.
+    if (["daily", "weekly", "monthly"].includes(flow.schedule_type)) return flow.schedule_type;
     return flow.html_report?.after_view ? "view" : "manual";
 }
 
 // The whole Flow as the server stores it, with the changes made on its line.
 function _flowHtmlPayload(flow, changes = {}) {
     const when = changes.when ?? _flowHtmlWhen(flow);
-    const scheduled = when === "daily" || when === "weekly";
+    const scheduled = when === "daily" || when === "weekly" || when === "monthly";
     const report = flow.html_report || {};
     return {
         name: flow.name, enabled: true, source_type: "python", owner_person_id: flow.owner_person_id ?? null,
@@ -11938,7 +11939,9 @@ function _flowHtmlPayload(flow, changes = {}) {
         schedule_type: scheduled ? when : "manual",
         schedule_time: scheduled ? (changes.time ?? flow.schedule_time ?? "08:00") : null,
         schedule_days: when === "weekly" ? (changes.days ?? (flow.schedule_days?.length ? flow.schedule_days : [_FLOW_WEEKDAYS[0]])) : [],
-        schedule_day: null, additional_triggers: [],
+        schedule_day: when === "monthly" ? (flow.schedule_day || 1) : null,
+        // Extra times saved before this tab existed stay until the choice itself changes.
+        additional_triggers: scheduled && changes.when === undefined ? (flow.additional_triggers || []) : [],
         python_scripts: [], python_script_arguments: [], python_script_values: [],
         python_run_mode: "run", python_interpreter: null, python_timeout_minutes: flow.python_timeout_minutes || 60,
         file_format: "csv", filename_template: "run-only.csv", output_mode: "run_folders", target_folder: null,
@@ -11964,10 +11967,11 @@ function _flowHtmlRefreshCell(flow, views, pending, editable) {
     const off = editable ? "" : "disabled";
     const when = pending?.when ?? _flowHtmlWhen(flow);
     const label = `aria-label="${esc(flow.name)}:`;
-    const select = `<select class="flow-html-when" data-id="${flow.id}" data-flow-focus="html-when-${flow.id}" ${label} when to refresh" ${off}>${_FLOW_HTML_WHEN.map(([value, text]) => `<option value="${value}" ${value === when ? "selected" : ""}>${text}</option>`).join("")}</select>`;
+    const select = `<select class="flow-html-when" data-id="${flow.id}" data-flow-focus="html-when-${flow.id}" ${label} when to refresh" ${off}>${[..._FLOW_HTML_WHEN, ...(when === "monthly" ? [["monthly", `Monthly, day ${flow.schedule_day || 1}`]] : [])].map(([value, text]) => `<option value="${value}" ${value === when ? "selected" : ""}>${text}</option>`).join("")}</select>`;
     const time = `<input type="time" class="flow-html-time" data-id="${flow.id}" data-flow-focus="html-time-${flow.id}" value="${esc(flow.schedule_time || "08:00")}" ${label} run time, Dubai" ${off}>`;
     let extra = "";
     if (when === "daily") extra = `${time}<small>Dubai time</small>`;
+    else if (when === "monthly") extra = `${time}<small>Dubai time. Months without that day are skipped.</small>`;
     else if (when === "weekly") {
         const days = new Set(flow.schedule_days?.length ? flow.schedule_days : [_FLOW_WEEKDAYS[0]]);
         extra = `<span class="flow-html-days">${_FLOW_WEEKDAYS.map(day => `<label><input type="checkbox" class="flow-html-day" data-id="${flow.id}" value="${day}" ${days.has(day) ? "checked" : ""} ${off}>${day.slice(0, 3)}</label>`).join("")}</span>${time}<small>Dubai time</small>`;
@@ -11979,13 +11983,15 @@ function _flowHtmlRefreshCell(flow, views, pending, editable) {
         const databases = new Set(options.map(view => view.database));
         extra = `<select class="flow-html-view" data-id="${flow.id}" data-flow-focus="html-view-${flow.id}" ${label} materialized view" ${off}><option value="">Choose a view…</option>${options.map(view => `<option value="${esc(view.key)}" ${view.key === savedKey ? "selected" : ""}>${esc(databases.size > 1 ? `${view.database}.${view.schema}.${view.name}` : `${view.schema}.${view.name}`)}</option>`).join("")}</select><small>${options.length ? "Starts when Metronome finishes refreshing this view." : "Metronome knows no materialized views yet. Run the PostgreSQL scan first."}</small>`;
     }
+    const more = when === flow.schedule_type ? (flow.additional_triggers || []).length : 0;
+    if (more) extra += `<small>Plus ${more} more saved time${more === 1 ? "" : "s"}; choosing another option removes ${more === 1 ? "it" : "them"}.</small>`;
     return `<div class="flow-html-refresh">${select}${extra}</div><small class="flow-html-saved" id="flow-html-saved-${flow.id}" role="status"></small>`;
 }
 
 function _flowHtmlLastHtml(flow, run) {
     if (run && _FLOW_HTML_ACTIVE.includes(run.status)) return `${_flowStatusBadge(run.status)}<small><a href="/flow-runs/${run.id}" target="_blank" rel="noopener">Open the live log</a></small>`;
     if (!flow.last_status || _FLOW_HTML_ACTIVE.includes(flow.last_status)) return `<span class="flow-muted">${flow.last_error ? "" : "Never refreshed"}</span>${flow.last_error ? `<small class="flow-error">${esc(flow.last_error)}</small>` : ""}`;
-    return `${_flowStatusBadge(flow.last_status)}<small>${esc(timeAgo(flow.last_run_at))}</small>${flow.last_status !== "succeeded" && flow.last_error ? `<small class="flow-error">${esc(flow.last_error)}</small>` : ""}`;
+    return `${_flowStatusBadge(flow.last_status)}<small>${esc(timeAgo(flow.last_run_at))}</small>${flow.last_error ? `<small class="flow-error">${esc(flow.last_error)}</small>` : ""}`;
 }
 
 function _flowHtmlRowHtml(flow, context) {

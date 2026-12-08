@@ -100,6 +100,14 @@ H-20, on the real tab with fictional people and a fictional link.
   replace (controller settings, dry run and live, the three-step builder).
   Tests of behaviour that stays (stage parsing, timeline, Reports entry, Power
   BI isolation) are kept with their assertions.
+- The automated review of the first head (`843cef9`) found two real gaps in
+  the tab, both fixed in the next commit and covered by new assertions in
+  `tests/test_html_reports_display.mjs` (rerun: pass). A monthly schedule or
+  extra trigger times saved by the earlier builder were shown as **Manual
+  only** while still running; the line now shows **Monthly, day N** and "Plus N
+  more saved time(s)" and keeps them until another option is chosen. And a
+  scheduled or view-triggered refresh skipped after an earlier success hid its
+  reason; the line now shows it under the last result.
 - `tests/test_flow_activity_polling.mjs` failed during development because the
   shared workspace binding called the new tab's binder and a new line shadowed
   the one it inspects. The tab now binds itself and the test passes unchanged.

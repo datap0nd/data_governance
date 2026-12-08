@@ -239,6 +239,9 @@ test run.
   Its repository therefore needs `refresh_and_deploy.py`, and its owner needs a
   saved token. Until then its runs fail with the reason; nothing else is run in
   its place.
+- A monthly schedule or extra trigger times saved by the earlier builder keep
+  running. The line shows them (**Monthly, day N**, "Plus N more saved times")
+  and they stay until another option is chosen on the line.
 - A Flow saved without a repository link is shown as unusable and never runs.
   Remove it and add the repository again.
 - The controller's settings are deleted on start. The controller's own folder
