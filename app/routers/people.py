@@ -3,17 +3,17 @@
 Everyone can read Users; only the host PC changes them, because a person's
 profile decides who signs in as whom, whose SQL user a Flow writes with and
 where Flow notifications go. The one exception: each person can set or clear
-their own SQL password.
+their own SQL password and their own GitHub token.
 """
 
 import logging
 
 from fastapi import APIRouter, HTTPException, Request
 
-from app import env_file, local_access, sql_passwords, user_identity
+from app import env_file, github_tokens, local_access, sql_passwords, user_identity
 from app.database import get_db
 from app.routers.eventlog import log_event, get_actor
-from app.models import PersonOut, PersonCreate, PersonUpdate, SqlPasswordWrite
+from app.models import GithubTokenWrite, PersonOut, PersonCreate, PersonUpdate, SqlPasswordWrite
 
 router = APIRouter(prefix="/api/people", tags=["people"])
 
@@ -46,10 +46,11 @@ def require_host_or_self(request: Request, person_id: int, detail: str) -> None:
         raise HTTPException(status_code=403, detail=f"{detail} {local_access.HOST_ONLY_HINT}")
 
 
-def _out(row, saved_passwords: set[int], signed_in: dict[int, int]) -> PersonOut:
+def _out(row, saved_passwords: set[int], signed_in: dict[int, int], saved_tokens: set[int]) -> PersonOut:
     return PersonOut(
         **dict(row),
         sql_password_set=row["id"] in saved_passwords,
+        github_token_set=row["id"] in saved_tokens,
         signed_in_computers=signed_in.get(row["id"], 0),
     )
 
@@ -58,7 +59,7 @@ def _one(db, person_id: int) -> PersonOut:
     row = db.execute(f"SELECT {PERSON_COLUMNS} FROM people WHERE id = ?", (person_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Person not found")
-    return _out(row, sql_passwords.saved_ids(), user_identity.signed_in_counts(db))
+    return _out(row, sql_passwords.saved_ids(), user_identity.signed_in_counts(db), github_tokens.saved_ids())
 
 
 def _store_password(person_id: int, password: str | None) -> None:
@@ -81,7 +82,8 @@ def list_people():
         rows = db.execute(f"SELECT {PERSON_COLUMNS} FROM people ORDER BY name").fetchall()
         signed_in = user_identity.signed_in_counts(db)
     saved = sql_passwords.saved_ids()
-    return [_out(r, saved, signed_in) for r in rows]
+    tokens = github_tokens.saved_ids()
+    return [_out(r, saved, signed_in, tokens) for r in rows]
 
 
 @router.post("", response_model=PersonOut, status_code=201)
@@ -195,6 +197,47 @@ def clear_sql_password(person_id: int, request: Request):
         return _one(db, person_id)
 
 
+def _store_token(person_id: int, token: str | None) -> None:
+    try:
+        github_tokens.store(person_id, token)
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.put("/{person_id}/github-token", response_model=PersonOut)
+def set_github_token(person_id: int, body: GithubTokenWrite, request: Request):
+    """Save a person's GitHub Enterprise token in the host PC's settings file.
+
+    The host PC sets anyone's; a signed-in person sets their own. Scripts of a
+    Flow that person owns read it as ``METRONOME_GITHUB_TOKEN``.
+    """
+    require_host_or_self(request, person_id, "Only the host PC or that person can set their GitHub token.")
+    try:
+        token = github_tokens.clean(body.token)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    with get_db() as db:
+        row = db.execute("SELECT id, name FROM people WHERE id = ?", (person_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Person not found")
+        _store_token(person_id, token)
+        log_event(db, "person", person_id, row["name"], "github_token_set", None, get_actor(request))
+        return _one(db, person_id)
+
+
+@router.delete("/{person_id}/github-token", response_model=PersonOut)
+def clear_github_token(person_id: int, request: Request):
+    """Remove a person's GitHub token from the settings file (host PC or that person)."""
+    require_host_or_self(request, person_id, "Only the host PC or that person can clear their GitHub token.")
+    with get_db() as db:
+        row = db.execute("SELECT id, name FROM people WHERE id = ?", (person_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Person not found")
+        _store_token(person_id, None)
+        log_event(db, "person", person_id, row["name"], "github_token_cleared", None, get_actor(request))
+        return _one(db, person_id)
+
+
 @router.delete("/{person_id}/sign-ins", response_model=PersonOut)
 def sign_out_person(person_id: int, request: Request):
     """Sign every computer out of one person; each then chooses again."""
@@ -210,7 +253,7 @@ def sign_out_person(person_id: int, request: Request):
 
 @router.delete("/{person_id}")
 def delete_person(person_id: int, request: Request):
-    """Delete a person by ID, with their sign-ins and saved SQL password."""
+    """Delete a person by ID, with their sign-ins, saved SQL password and GitHub token."""
     require_host(request)
     with get_db() as db:
         row = db.execute("SELECT id, name FROM people WHERE id = ?", (person_id,)).fetchone()
@@ -225,5 +268,11 @@ def delete_person(person_id: int, request: Request):
         except (RuntimeError, ValueError, OSError):
             # Ids are never reused, so a leftover setting can't sign anyone in.
             logging.getLogger(__name__).warning("Could not remove the SQL password of deleted person %s", person_id)
+    if person_id in github_tokens.saved_ids():
+        try:
+            github_tokens.store(person_id, None)
+        except (RuntimeError, ValueError, OSError):
+            # Ids are never reused, so no later Flow owner can be handed a leftover token.
+            logging.getLogger(__name__).warning("Could not remove the GitHub token of deleted person %s", person_id)
     user_identity.clear_cache()
     return {"status": "deleted", "id": person_id}

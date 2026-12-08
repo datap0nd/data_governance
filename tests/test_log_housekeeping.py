@@ -14,11 +14,11 @@ NOW = datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc)
 MB = 1024 * 1024
 
 
-def _log(folder, name, *, size=1024, age_days=0.0):
+def _log(folder, name, *, size=1024, age_days=0.0, now=NOW):
     path = folder / name
     with path.open("wb") as handle:
         handle.truncate(size)
-    stamp = (NOW - timedelta(days=age_days)).timestamp()
+    stamp = (now - timedelta(days=age_days)).timestamp()
     os.utime(path, (stamp, stamp))
     return path
 
@@ -259,8 +259,12 @@ def _from(is_host):
 
 
 def test_anyone_sees_log_usage_but_only_the_host_pc_cleans_up(logs, app_db):
-    stale = _log(logs, "mx_analytics-20260901T080000.000.log", size=2 * MB, age_days=60)
-    _log(logs, "mx_analytics.log", size=MB)
+    # The route prunes against the real clock, so these ages are counted from
+    # it. Counted from the fixed NOW, the current log itself became older than
+    # the 14 kept days once the calendar passed 2026-11-25, and was deleted.
+    today = datetime.now(timezone.utc)
+    stale = _log(logs, "mx_analytics-20260901T080000.000.log", size=2 * MB, age_days=60, now=today)
+    _log(logs, "mx_analytics.log", size=MB, now=today)
 
     state = system_logs.get_logs()
     assert (state["total_bytes"], state["keep_days"], state["max_total_mb"]) == (3 * MB, 14, 1024)

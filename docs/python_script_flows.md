@@ -95,7 +95,9 @@ the time limit. A long script also occupies one headless worker slot.
 Run scripts receive the signed-in session's environment plus non-empty project
 `.env` settings, without stale output variables. They receive
 `METRONOME_FLOW_MODE=run`, `METRONOME_FLOW_NAME`, `METRONOME_FLOW_RUN_ID`,
-`METRONOME_FLOW_STEP`, `METRONOME_FLOW_STEPS` and `METRONOME_FLOW_VALUE`.
+`METRONOME_FLOW_STEP`, `METRONOME_FLOW_STEPS` and `METRONOME_FLOW_VALUE`,
+and for a Flow with an owner `METRONOME_FLOW_OWNER_ID` and the owner's
+`METRONOME_GITHUB_TOKEN` ([GitHub token](#github-token)).
 Only configure trusted scripts; never print secrets.
 
 The run log streams stdout and stderr and shows tracked child processes with
@@ -224,7 +226,50 @@ scripts should be configured.
 | `METRONOME_FLOW_NAME` | The Flow name. |
 | `METRONOME_FLOW_RUN_ID` | The run ID. |
 | `METRONOME_FLOW_EMAIL_DIR` | Only for the last script row of a Flow whose Email step is on: the run folder's `email` folder, which the script creates to write the email body (below). |
+| `METRONOME_FLOW_OWNER_ID` | The Flow owner's id in Users; unset for an unassigned Flow. |
+| `METRONOME_GITHUB_TOKEN` | The Flow owner's GitHub Enterprise token (below); unset when the Flow has no owner or the owner saved none. |
 | `PYTHONIOENCODING` | `utf-8`. |
+
+## GitHub token
+
+Each person saves their own GitHub Enterprise token in **Users**: **Add GitHub
+token** on their own row, or the host PC saves it in the person's profile. It
+is kept in the settings file as `DG_USER_GITHUB_TOKEN_<person id>`, only shows
+as asterisks, and is never returned by the API.
+
+Every script of a Python-script Flow, in both modes, reads its **Flow owner's**
+token from `METRONOME_GITHUB_TOKEN`:
+
+```python
+import os
+
+token = os.environ["METRONOME_GITHUB_TOKEN"]
+headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+```
+
+- The token is read from the settings file when the step starts, so a token
+  saved or cleared in Users applies to the next run without restarting workers.
+- A script gets its owner's token and nobody else's: every
+  `DG_USER_GITHUB_TOKEN_*` setting is removed from the script's environment.
+  This keeps one person's script from picking up another's token by accident;
+  it is not a security boundary, because a script runs as the Metronome
+  account, which can read the settings file. Configure trusted scripts only.
+- A Flow without an owner, or whose owner saved no token, gets no variable.
+  `os.environ[...]` then raises and the run fails with that message; Metronome
+  never substitutes another token.
+- A script should never print its token. If one does, the token is replaced
+  with `[redacted]` where the output is first read, by the process that
+  handed it over, so the live run log, step records, failure messages, the
+  desktop launcher's files and the logs of a generated `run_flow.py` do not
+  hold it.
+- Metronome does not store the GitHub Enterprise address; the script names it.
+
+### For coding assistants
+
+Give an assistant Metronome's address. The page it fetches points to
+`/llms.txt` on the same address, a short Markdown page that says where the
+token is saved, the variable to read, an example, and whether the person signed
+in on that computer has saved a token. It never contains the token.
 
 Script output is captured as UTF-8 text with undecodable bytes replaced, and
 no console window is opened on Windows.

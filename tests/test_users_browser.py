@@ -26,13 +26,13 @@ def users_browser():
     thread.start()
     state = {"people": [
         {"id": 1, "name": "Maya Chen", "role": "BI", "email": "maya@example.test", "sql_username": "maya_chen",
-         "sql_password_set": True, "signed_in_computers": 2},
+         "sql_password_set": True, "github_token_set": False, "signed_in_computers": 2},
         {"id": 2, "name": "Omar Malik", "role": "Business", "email": "omar@example.test", "sql_username": None,
-         "sql_password_set": False, "signed_in_computers": 0},
+         "sql_password_set": False, "github_token_set": False, "signed_in_computers": 0},
         {"id": 3, "name": "Sofia Rivera", "role": "BI", "email": None, "sql_username": None,
-         "sql_password_set": False, "signed_in_computers": 0},
+         "sql_password_set": False, "github_token_set": False, "signed_in_computers": 0},
     ], "next_id": 4, "fail_next": None, "calls": [], "unexpected": [], "defer": False,
-        "me": dict(HOST), "passwords": {}, "registered": []}
+        "me": dict(HOST), "passwords": {}, "tokens": {}, "registered": []}
     base = f"http://127.0.0.1:{server.server_port}/static/index.html"
 
     def respond(route):
@@ -46,10 +46,16 @@ def users_browser():
             return
         if path == "/api/people" and method == "GET":
             payload = state["people"]
-        elif path.endswith("/sql-password") or path.endswith("/sign-ins"):
+        elif path.endswith(("/sql-password", "/sign-ins", "/github-token")):
             person = next(item for item in state["people"] if item["id"] == int(path.split("/")[3]))
             if path.endswith("/sign-ins"):
                 person["signed_in_computers"] = 0
+            elif path.endswith("/github-token"):
+                if method == "PUT":
+                    state["tokens"][person["id"]] = request.post_data_json["token"]
+                else:
+                    state["tokens"].pop(person["id"], None)
+                person["github_token_set"] = person["id"] in state["tokens"]
             elif method == "PUT":
                 state["passwords"][person["id"]] = request.post_data_json["password"]
                 person["sql_password_set"] = True
@@ -71,7 +77,7 @@ def users_browser():
                 state["pending"] = route
                 return
             if method == "POST":
-                payload = {**request.post_data_json, "id": state["next_id"], "sql_password_set": False,
+                payload = {**request.post_data_json, "id": state["next_id"], "sql_password_set": False, "github_token_set": False,
                            "signed_in_computers": 0}
                 state["next_id"] += 1
                 state["people"].append(payload)
@@ -448,13 +454,17 @@ def test_colleagues_see_users_read_only(users_browser, tmp_path):
     page.reload()
     expect(page.get_by_role("heading", name="Users", exact=True)).to_be_visible()
     expect(page.get_by_role("note")).to_have_text(
-        "Only the host PC can add or change users. You can change your own SQL password from your row.")
+        "Only the host PC can add or change users. You can change your own SQL password and GitHub token from your row.")
     expect(page.get_by_role("button", name="Add user")).to_have_count(0)
     expect(page.locator("[data-edit-user]")).to_have_count(0)
     # Omar has no SQL username yet, so his row explains the next step instead.
     expect(page.locator("[data-own-password]")).to_have_count(0)
     expect(page.locator("#users-list tbody tr").filter(has_text="Omar Malik")).to_contain_text(
         "Ask the host PC to add your SQL username")
+    # A GitHub token needs no SQL username, so his row still offers it.
+    expect(page.locator("#users-list tbody tr").filter(has_text="Omar Malik").get_by_role(
+        "button", name="Add GitHub token")).to_be_visible()
+    expect(page.locator("[data-own-token]")).to_have_count(1)
     expect(page.locator("#users-list tbody tr").filter(has_text="Maya Chen")).to_contain_text("••••••••")
     expect(page.locator("#connected-user")).to_have_text("Omar Malik")
     page.screenshot(path=str(_evidence(tmp_path) / "users-colleague-read-only.png"), full_page=True)
@@ -567,3 +577,90 @@ def test_colleague_changes_only_their_own_sql_password(users_browser, tmp_path):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Own password panel overflows"
     page.screenshot(path=str(_evidence(tmp_path) / "own-sql-password-narrow.png"), full_page=True)
     assert not any(path.endswith("/sql-password") and "/2/" in path for _method, path in state["calls"])
+
+
+def test_colleague_saves_and_clears_only_their_own_github_token(users_browser, tmp_path):
+    page, state, _base = users_browser
+    state["me"] = {"person_id": 2, "name": "Omar Malik", "is_local": False, "is_host": False, "is_admin": True}
+    page.reload()
+    rows = page.locator("#users-list tbody tr")
+    omar = rows.filter(has_text="Omar Malik")
+    expect(page.get_by_role("columnheader", name="GitHub token")).to_be_visible()
+    expect(omar.locator("td").nth(5)).to_have_text("Not set")
+    expect(page.locator("#users-page")).to_contain_text("METRONOME_GITHUB_TOKEN")
+    expect(page.get_by_role("link", name="/llms.txt")).to_have_attribute("href", "/llms.txt")
+    add = omar.get_by_role("button", name="Add GitHub token")
+    add.click()
+
+    expect(page.get_by_role("heading", name="Your GitHub token")).to_be_visible()
+    token = page.get_by_label(re.compile(r"^New GitHub Enterprise token"))
+    expect(token).to_be_focused()
+    expect(token).to_have_attribute("type", "password")
+    expect(token).to_have_attribute("placeholder", "Not set")
+    expect(page.locator("#user-editor")).to_contain_text("METRONOME_GITHUB_TOKEN")
+    expect(page.get_by_role("button", name="Clear GitHub token")).to_have_count(0)
+    page.get_by_role("button", name="Save token").click()
+    expect(page.locator("#own-token-feedback")).to_have_text("Paste your GitHub token.")
+    token.fill("two words")
+    page.get_by_role("button", name="Save token").click()
+    expect(page.locator("#own-token-feedback")).to_have_text(
+        "A GitHub token cannot contain spaces, line breaks or control characters.")
+    assert not state["tokens"]
+
+    token.fill("ghe_fictionalOmarToken")
+    state["fail_next"] = "PUT"
+    page.get_by_role("button", name="Save token").click()
+    expect(page.locator("#own-token-feedback")).to_contain_text("Could not save. Your entry is still here.")
+    expect(token).to_have_value("ghe_fictionalOmarToken")
+    page.screenshot(path=str(_evidence(tmp_path) / "own-github-token-retry.png"), full_page=True)
+    page.get_by_role("button", name="Save token").click()
+    expect(page.locator("#users-feedback")).to_have_text("Your GitHub token was saved.")
+    assert state["tokens"] == {2: "ghe_fictionalOmarToken"}
+    expect(omar.locator("td").nth(5)).to_have_text("••••••••")
+    assert "ghe_fictionalOmarToken" not in page.content()
+    change = omar.get_by_role("button", name="Change GitHub token")
+    expect(change).to_be_focused()
+    page.screenshot(path=str(_evidence(tmp_path) / "own-github-token-saved.png"), full_page=True)
+
+    change.click()
+    expect(token).to_have_attribute("placeholder", "•••••••• saved · type to replace")
+    page.get_by_role("button", name="Clear GitHub token").click()
+    expect(page.locator("#users-feedback")).to_contain_text("Your GitHub token was cleared.")
+    expect(omar.locator("td").nth(5)).to_have_text("Not set")
+    assert state["tokens"] == {}
+    assert ("DELETE", "/api/people/2/github-token") in state["calls"]
+
+
+def test_host_saves_and_clears_a_github_token_for_someone(users_browser, tmp_path):
+    page, state, _base = users_browser
+    sofia = page.locator("#users-list tbody tr").filter(has_text="Sofia Rivera")
+    page.get_by_role("button", name="Edit Sofia Rivera").click()
+    token = page.get_by_label(re.compile(r"^GitHub token"))
+    expect(token).to_have_attribute("type", "password")
+    token.fill("has space")
+    page.locator("#user-save").click()
+    expect(page.locator("#user-form-feedback")).to_have_text(
+        "A GitHub token cannot contain spaces, line breaks or control characters.")
+    expect(token).to_be_focused()
+
+    # The profile saves but the token request fails: say exactly that and keep the entry.
+    token.fill("ghe_fictionalSofiaToken")
+    state["fail_next"] = "PUT"
+    page.locator("#user-save").click()
+    expect(page.locator("#user-form-feedback")).to_contain_text("Sofia Rivera was saved, but the GitHub token was not")
+    expect(token).to_have_value("ghe_fictionalSofiaToken")
+    page.locator("#user-save").click()
+    expect(page.locator("#users-feedback")).to_have_text("Sofia Rivera updated.")
+    assert state["tokens"] == {3: "ghe_fictionalSofiaToken"} and state["passwords"] == {}
+    expect(sofia.locator("td").nth(5)).to_have_text("••••••••")
+    assert "ghe_fictionalSofiaToken" not in page.content()
+
+    page.get_by_role("button", name="Edit Sofia Rivera").click()
+    expect(token).to_have_value("")
+    expect(token).to_have_attribute("placeholder", "•••••••• saved · type to replace")
+    page.screenshot(path=str(_evidence(tmp_path) / "users-github-token-saved.png"), full_page=True)
+    page.get_by_role("button", name="Clear GitHub token").click()
+    expect(page.locator("#user-form-feedback")).to_have_text("GitHub token cleared.")
+    expect(sofia.locator("td").nth(5)).to_have_text("Not set")
+    expect(page.get_by_role("button", name="Clear GitHub token")).to_have_count(0)
+    assert state["tokens"] == {}

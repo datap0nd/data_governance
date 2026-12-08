@@ -192,6 +192,35 @@ def _redact_secrets(value):
     return value
 
 
+def _flow_owner_id(job: dict):
+    """The id of the person who owns the job's Flow; None when it is unassigned."""
+    owner_id = (job.get("flow") or {}).get("owner_person_id")
+    return int(owner_id) if isinstance(owner_id, int) and not isinstance(owner_id, bool) and owner_id > 0 else None
+
+
+def _script_environment(job: dict) -> dict:
+    """This worker's environment with the Flow owner's GitHub token as saved now.
+
+    The settings file is read on each run rather than at import, so a token
+    someone saves or clears in Users applies to the next run without
+    restarting workers. ``flow_python`` turns it into METRONOME_GITHUB_TOKEN
+    and drops every other person's. The token is also remembered so that it is
+    removed from anything this worker reports.
+    """
+    environment = os.environ.copy()
+    owner_id = _flow_owner_id(job)
+    if owner_id is not None:
+        from app import config
+        name = flow_python.github_token_setting(owner_id)
+        token = config.current_setting(name)
+        if token:
+            environment[name] = token
+            _REDACTED_SECRETS.add(token)
+        else:
+            environment.pop(name, None)
+    return environment
+
+
 WORKER_LOCK_FILENAME = ".worker.lock"
 # How long a starting worker waits for a stopping predecessor to release the
 # profile lock before treating the holder as an orphan and exiting nonzero.
@@ -7556,7 +7585,7 @@ def execute_python_job(
     with timings.measure("python_scripts", report_id=job.get("report", {}).get("id")):
         steps = flow_python.run_scripts(
             scripts, finals, steps_folder,
-            environment=os.environ.copy(),
+            environment=_script_environment(job), owner_id=_flow_owner_id(job),
             flow_name=job["flow"]["name"], run_id=run_id,
             output_format=output_format, arguments=arguments, values=values,
             # The same calendar date the filename template renders.
@@ -7694,7 +7723,8 @@ def execute_python_run_job(job: dict, report_progress, *, run_id: int,
             live_observer.tick(process, observer)
 
     steps = flow_python.run_scripts_only(
-        scripts, environment=os.environ.copy(), flow_name=job["flow"]["name"],
+        scripts, environment=_script_environment(job), owner_id=_flow_owner_id(job),
+        flow_name=job["flow"]["name"],
         run_id=run_id, interpreter=interpreter, arguments=arguments, values=values,
         date=job.get("_runtime_task_date") or dubai_today().isoformat(),
         timeout_seconds=timeout_seconds,
@@ -9142,7 +9172,11 @@ def run_worker(server: str, worker_id: str, display_name: str, profile_dir: Path
                     def post_live(payload):
                         return _api(client, "POST", f"/api/flows/worker/{worker_id}/runs/{run_id}/live", payload)
 
-                    live_observer = LiveObserver(post_live, progress)
+                    # Includes the owner's GitHub token as saved now, so the
+                    # live log masks it even when it was saved after this
+                    # worker started.
+                    live_observer = LiveObserver(
+                        post_live, progress, environment=_script_environment(run["job"]))
 
                 from app.flow_execution_lock import job_lock
                 execution_locks = job_lock(run["job"])

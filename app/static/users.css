@@ -34,6 +34,8 @@
 .users-delete p { margin-bottom: var(--space-md); overflow-wrap: anywhere; }
 .users-form .users-span-2 { grid-column: 1 / -1; }
 .users-password { letter-spacing: .12em; font-weight: 600; color: var(--text); }
+.users-muted a { color: var(--accent); }
+.users-page > .users-muted + .users-muted { margin-top: var(--space-md); }
 .users-readonly { margin: 0 0 var(--space-lg); padding: var(--space-md) var(--space-lg); border-left: 3px solid var(--accent); background: var(--accent-bg); font-size: .82rem; color: var(--text); }
 @media (max-width: 600px) {
     .users-header { align-items: flex-start; flex-wrap: wrap; }
