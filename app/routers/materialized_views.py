@@ -175,4 +175,9 @@ def refresh_materialized_view(source_id: int, request: Request):
             refreshed,
             get_actor(request),
         )
+    from app.routers.flows import queue_html_reports_after_views
+    queue_html_reports_after_views([{
+        "database": identity["database_name"], "schema": identity["schema_name"],
+        "name": identity["relation_name"],
+    }])
     return {"refreshed": refreshed, "source_id": source_id}

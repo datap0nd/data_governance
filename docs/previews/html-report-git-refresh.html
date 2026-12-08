@@ -70,17 +70,17 @@ details{margin-top:var(--space-lg)}summary{cursor:pointer;color:var(--text-secon
   <label class="field"><span>Add a report: paste its repository link</span><input type="url" id="link" placeholder="https://github.example.com/team/report-name" autocomplete="off"></label>
   <button type="submit" class="primary">Add report</button>
 </form>
-<p class="msg" id="msg" role="status"><span class="help">You become the report's owner. Every refresh pulls and pushes with the owner's GitHub token.</span></p>
+<p class="msg" id="msg" role="status"><span class="help">You become the report's owner. Every refresh pulls the repository with the owner's GitHub token.</span></p>
 
 <div class="table-wrap"><table>
   <thead><tr><th>Report</th><th>Owner</th><th>Refresh</th><th>Last refresh</th><th>Actions</th></tr></thead>
   <tbody id="rows"></tbody>
 </table></div>
-<p class="help" style="margin-top:var(--space-md)">Each refresh: Metronome pulls the repository, runs <code class="script">refresh_and_deploy.py</code> from its top folder, then commits and pushes what the script changed. <strong>Test</strong> does the same without committing or pushing.</p>
+<p class="help" style="margin-top:var(--space-md)">Each refresh: Metronome pulls the repository, runs <code class="script">refresh_and_deploy.py</code> from its top folder. The script does the rest, including commit and push.</p>
 
 <details><summary>Try a fictional failure</summary>
-  <div class="grid" style="margin-top:var(--space-md)"><label class="field"><span>Outcome of the next Run or Test</span><select id="outcome">
-    <option value="ok">Everything works</option><option value="nochange">The script changed nothing</option><option value="noscript">The repository has no refresh script</option><option value="token">GitHub refuses the owner's token</option><option value="script">The script fails</option><option value="race">Someone pushed while the script ran</option>
+  <div class="grid" style="margin-top:var(--space-md)"><label class="field"><span>Outcome of the next Run</span><select id="outcome">
+    <option value="ok">Everything works</option><option value="nochange">The script changed nothing</option><option value="noscript">The repository has no refresh script</option><option value="token">GitHub refuses the owner's token</option><option value="script">The script fails</option>
   </select></label></div>
 </details>
 
@@ -96,7 +96,7 @@ const PEOPLE = {1: {name: "Rana Haddad", token: true}, 2: {name: "Omar Said", to
 const VIEWS = ["mv_trade_in_value", "mv_sales_daily", "mv_stock_cover"];
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 let rows = [
-  {id: 1, link: "https://github.example.com/team/smp_trade_in_value_html", owner: 1, when: "view", time: "08:00", days: ["Mon"], view: "mv_trade_in_value", last: ["ok", "Succeeded · pushed 3 files", "Today 07:42"]},
+  {id: 1, link: "https://github.example.com/team/smp_trade_in_value_html", owner: 1, when: "view", time: "08:00", days: ["Mon"], view: "mv_trade_in_value", last: ["ok", "Succeeded", "Today 07:42"]},
   {id: 2, link: "https://github.example.com/team/sales_daily_html", owner: 1, when: "daily", time: "06:30", days: ["Mon"], view: VIEWS[1], last: ["bad", "Failed · the script exited with code 1", "Today 06:31"]},
   {id: 3, link: "https://github.example.com/team/stock_cover_html", owner: 2, when: "manual", time: "08:00", days: ["Mon"], view: VIEWS[2], last: ["", "Never refreshed", ""]},
 ];
@@ -114,7 +114,7 @@ function render() {
       <td>${esc(owner.name)}<small class="${owner.token ? "" : "warn"}">${owner.token ? "GitHub token saved" : "No GitHub token: cannot run"}</small></td>
       <td><div class="inline"><select data-f="when" aria-label="When to refresh" ${off}>${[["manual", "Manual only"], ["daily", "Daily"], ["weekly", "Weekly"], ["view", "After a view refreshes"]].map(([v, l]) => `<option value="${v}" ${v === r.when ? "selected" : ""}>${l}</option>`).join("")}</select>${extra}</div><small class="ok" data-saved></small></td>
       <td><span class="${r.last[0]}">${esc(r.last[1])}</span><small>${esc(r.last[2])}</small></td>
-      <td><div class="row-actions"><button type="button" data-a="run" ${owner.token ? "" : "disabled"}>Run</button><button type="button" data-a="test" ${owner.token ? "" : "disabled"}>Test</button><button type="button" data-a="history">Run history</button><button type="button" class="danger" data-a="remove" ${off}>Remove</button></div>${mine ? "" : `<small>Only ${esc(owner.name)} or the host PC can change this line.</small>`}</td></tr>`;
+      <td><div class="row-actions"><button type="button" data-a="run" ${owner.token ? "" : "disabled"}>Run</button><button type="button" data-a="history">Run history</button><button type="button" class="danger" data-a="remove" ${off}>Remove</button></div>${mine ? "" : `<small>Only ${esc(owner.name)} or the host PC can change this line.</small>`}</td></tr>`;
   }).join("") || `<tr><td colspan="5">No HTML reports yet. Paste a repository link above to add the first one.</td></tr>`;
   document.querySelectorAll(".script").forEach(el => el.textContent = $("script").value);
 }
@@ -128,30 +128,29 @@ $("rows").addEventListener("change", e => {
 });
 $("rows").addEventListener("click", e => {
   const a = e.target.dataset.a; if (!a) return;
-  const r = rowOf(e.target), name = repoName(r.link), script = $("script").value, test = a === "test";
+  const r = rowOf(e.target), name = repoName(r.link), script = $("script").value;
   if (a === "history") return say(`Run history would open, filtered to ${name}.`);
   if (a === "remove") { if (confirm(`Remove ${name} from HTML Reports?\n\nIts schedule stops. The repository and its run history are kept.`)) { rows = rows.filter(x => x !== r); render(); say(`${name} removed. Its repository was not touched.`); } return; }
-  if (!test && !confirm(`Refresh ${name} now?\n\nMetronome pulls the repository, runs ${script}, then commits and pushes what it changed.\n\nUse Test to run without pushing.`)) return say("Run cancelled. Nothing was queued.");
+  if (!confirm(`Refresh "${name}" now?\n\nMetronome pulls the repository, then runs ${script}, which can commit and push the report.`)) return say("Run cancelled. Nothing was queued.");
   const o = $("outcome").value;
   r.last = {
-    ok: test ? ["ok", "Test succeeded · 3 files changed, nothing pushed", "Just now"] : ["ok", "Succeeded · pushed 3 files", "Just now"],
-    nochange: ["ok", "Succeeded · the script changed nothing, nothing pushed", "Just now"],
+    ok: ["ok", "Succeeded", "Just now"],
+    nochange: ["ok", "Succeeded · the script said nothing changed", "Just now"],
     noscript: ["bad", `Failed · the repository has no ${script}`, "Just now"],
     token: ["bad", `Failed · GitHub refused ${PEOPLE[r.owner].name}'s token`, "Just now"],
     script: ["bad", "Failed · the script exited with code 1", "Just now"],
-    race: test ? ["ok", "Test succeeded · 3 files changed, nothing pushed", "Just now"] : ["bad", "Failed · the repository changed while the script ran; run again", "Just now"],
   }[o];
-  render(); say(`${test ? "Test" : "Run"} of ${name} finished in this preview. The line shows the result; Run history has the stages and console.`);
+  render(); say(`Run of ${name} finished in this preview. The line shows the result; Run history has the stages and console.`);
 });
 $("add").addEventListener("submit", e => {
   e.preventDefault();
   const link = $("link").value.trim(), me = $("me").value, name = repoName(link);
   if (!me) return say("Choose your name in Metronome first: a report needs an owner.", "bad");
-  if (!PEOPLE[me].token) return say("Save your GitHub token in Users first. Metronome pulls and pushes this report with its owner's token.", "bad");
+  if (!PEOPLE[me].token) return say("Save your GitHub token in Users first. Metronome pulls this report with its owner's token.", "bad");
   if (!name) return say("Paste the repository's https link, such as https://github.example.com/team/report-name.", "bad");
   if (rows.some(r => repoName(r.link).toLowerCase() === name.toLowerCase())) return say(`${name} is already in the list.`, "bad");
   rows.push({id: nextId++, link: link.replace(/\.git$/i, ""), owner: Number(me), when: "manual", time: "08:00", days: ["Mon"], view: VIEWS[0], last: ["", "Never refreshed", ""]});
-  $("link").value = ""; render(); say(`${name} added with you as its owner. Press Test to check it, then choose when it refreshes.`, "ok");
+  $("link").value = ""; render(); say(`${name} added with you as its owner. Press Run to refresh it now, or choose when it refreshes.`, "ok");
 });
 $("me").addEventListener("change", () => { render(); say("Signed-in person changed in this preview."); });
 $("script").addEventListener("input", e => {

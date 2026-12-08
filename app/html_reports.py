@@ -1,23 +1,21 @@
-"""HTML report refresh Flows: Metronome schedules, launches and watches.
+"""HTML report refresh Flows: Metronome pulls the repository, then runs its script.
 
 An HTML report is a static report kept in its own Git repository and published
-as a site (GitHub Pages). A separate *dashboard refresh controller*, installed
-on the worker PC, owns everything that touches the report: extraction,
-validation, the build and the push to GitHub, using the Git sign-in of the
-Windows account it runs as. Metronome never clones, pulls, builds or pushes,
-and holds no GitHub credentials.
+as a site (GitHub Pages). The repository carries its own refresh script
+(``refresh_and_deploy.py`` unless Settings names another), which extracts the
+data, rebuilds the report and commits and pushes it.
 
-A refresh is an ordinary Python **run-only** Flow whose single script is the
-controller and whose arguments name the Flow's report. The command is built
-here, on the server, from Settings (host PC only) and the Flow's report ID when
-a run is queued, so a browser never supplies a command line, and a controller
-that is not configured stops the run before it starts. There is no list of
-allowed reports: anyone who can create a Flow names the report (usually its
-repository's name), the report ID can only be one plain word, and the
-controller decides whether it knows that report. Execution, Stop, time limit,
-live console and run history are the existing run-only machinery.
+A refresh is an ordinary Python **run-only** Flow whose single script is
+Metronome's own runner (``app/html_report_runner.py``). The runner resets
+Metronome's copy of the repository to GitHub's version, signed in with the Flow
+owner's GitHub token, and then starts the repository's script, which does
+everything else. The command is built here, on the server, when a run is
+queued, so a browser never supplies a command line. A report without an owner,
+or whose owner has saved no token, does not run; Metronome never uses another
+person's token. Execution, Stop, time limit, live console and run history are
+the existing run-only machinery.
 
-The controller reports progress as stdout lines::
+The runner and the script report progress as stdout lines::
 
     METRONOME_STAGE {"version":1,"report":"<id>","stage":"<name>","status":"started"}
     METRONOME_STAGE {"version":1,"report":"<id>","stage":"<name>","status":"succeeded","duration_seconds":12.4}
@@ -34,98 +32,62 @@ import json
 import math
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from app import flow_python
 
 # --- Settings ----------------------------------------------------------------
 
-CONTROLLER_REPOSITORY = "html_reports.controller_repository"
-CONTROLLER_SCRIPT = "html_reports.controller_script"
-REPORT_ROOT = "html_reports.report_root"
-ARGUMENTS = "html_reports.arguments"
-DRY_RUN_ARGUMENTS = "html_reports.dry_run_arguments"
-LIVE_ARGUMENTS = "html_reports.live_arguments"
-SETTING_KEYS = (
-    CONTROLLER_REPOSITORY, CONTROLLER_SCRIPT, REPORT_ROOT,
-    ARGUMENTS, DRY_RUN_ARGUMENTS, LIVE_ARGUMENTS,
-)
-DEFAULT_ARGUMENTS = "--report {report} --report-root {report_root}"
-DEFAULT_DRY_RUN_ARGUMENTS = "--dry-run"
+SCRIPT_NAME = "html_reports.script_name"
+SETTING_KEYS = (SCRIPT_NAME,)
+DEFAULT_SCRIPT_NAME = "refresh_and_deploy.py"
 SETTINGS_PLACE = "Settings > Flows > HTML reports"
+# One plain file name in the repository's top folder: no folders, spaces,
+# quotes or braces, so it can never become a path or a second argument.
+SCRIPT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\.py")
 
-# The controller's report identifiers: letters, digits, '_', '-' and '.',
-# starting with a letter or digit. No spaces, quotes, slashes or braces, so an
-# identifier can never become a second argument, a path or a token.
+# Report identifiers: letters, digits, '_', '-' and '.', starting with a letter
+# or digit. No spaces, quotes, slashes or braces, so an identifier can never
+# become a second argument, a path or a token.
 REPORT_KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
-MODES = ("dry_run", "live")
-# Tokens the server fills from Settings and the Flow; the worker fills the rest
-# ({flow}, {run_id}, {date}) exactly as for every Python Flow.
-SERVER_TOKENS = ("report", "report_root")
-WORKER_TOKENS = ("flow", "run_id", "date")
-TOKEN_RE = re.compile(r"\{([^{}]*)\}")
 MAX_URL_CHARS = 500
 
+# Metronome's own script: pulls the repository, then starts the report's script.
+RUNNER = Path(__file__).with_name("html_report_runner.py")
+# Metronome's copy of the repository, inside the Flow's managed folder.
+REPOSITORY_FOLDER = "repository"
 
-def _setting(key: str):
-    from app import settings_registry
-    return settings_registry.get(key)
+
+def check_script_name(value: str) -> str:
+    text = str(value or "").strip()
+    if not SCRIPT_NAME_RE.fullmatch(text):
+        raise ValueError(
+            "Enter one .py file name without folders or spaces, such as refresh_and_deploy.py."
+        )
+    return text
 
 
-def controller_settings() -> dict:
-    """The controller configuration as Settings holds it right now."""
+def refresh_settings() -> dict:
+    """The HTML report configuration as Settings holds it right now."""
     from app import settings_registry
     values = settings_registry.snapshot(SETTING_KEYS)
-    return {
-        "repository_url": values[CONTROLLER_REPOSITORY] or "",
-        "script": values[CONTROLLER_SCRIPT] or "",
-        "report_root": values[REPORT_ROOT] or "",
-        "arguments": values[ARGUMENTS] or "",
-        "dry_run_arguments": values[DRY_RUN_ARGUMENTS] or "",
-        "live_arguments": values[LIVE_ARGUMENTS] or "",
-    }
-
-
-# Stands in for the report ID in the builder's preview of the command. A report
-# ID is one plain word that is never quoted, so the browser swaps this for the
-# ID being typed and shows exactly what the server will run.
-PREVIEW_REPORT = "REPORT_ID"
+    return {"script_name": values[SCRIPT_NAME] or DEFAULT_SCRIPT_NAME}
 
 
 def public_settings() -> dict:
-    """What the Flow builder shows: links, paths and the exact command for each mode."""
-    settings = controller_settings()
-    problems = setup_problems(settings)
-    previews = {}
-    if not problems:
-        try:
-            previews = {mode: command({"report_key": PREVIEW_REPORT, "mode": mode}, settings)[1] for mode in MODES}
-        except ValueError:
-            previews = {}
-    return {**settings, "ready": not problems, "problems": problems, "settings_place": SETTINGS_PLACE,
-            "previews": previews, "preview_report": PREVIEW_REPORT}
+    """What the HTML Reports tab shows: the script every refresh runs."""
+    return {**refresh_settings(), "settings_place": SETTINGS_PLACE}
 
 
-def setup_problems(settings: dict) -> list[str]:
-    """Why a refresh cannot be queued with these settings; empty when it can."""
-    problems = []
-    if not settings.get("script"):
-        problems.append(f"Set the controller script on the worker in {SETTINGS_PLACE}.")
-    if "{report_root}" in (settings.get("arguments") or "") and not settings.get("report_root"):
-        problems.append(f"The controller arguments use {{report_root}}: set the report root in {SETTINGS_PLACE}.")
-    if not str(settings.get("dry_run_arguments") or "").strip():
-        problems.append(f"Set the dry-run arguments in {SETTINGS_PLACE}, so a test never publishes.")
-    return problems
-
-
-# --- Setting checks (used by the declarations in settings_catalog_flows) -----
+# --- Links ---------------------------------------------------------------------
 
 def _has_credentials(url: str) -> bool:
     return bool(re.match(r"^[a-z][a-z0-9+.-]*://[^/?#]*@", url, re.IGNORECASE))
 
 
 def clean_link(value: Any, label: str) -> str:
-    """An optional http(s) link for display: never with a user name or token in it."""
+    """An optional http(s) link: never with a user name or token in it."""
     text = str(value or "").strip()
     if not text:
         return ""
@@ -138,83 +100,53 @@ def clean_link(value: Any, label: str) -> str:
     return text
 
 
-def check_repository_link(value: str) -> str:
-    return clean_link(value, "The controller repository")
+def repository_name(link: str) -> str:
+    """The last part of a repository link without ``.git``; '' when it is not a usable name."""
+    name = re.sub(r"[?#].*$", "", str(link or "").strip()).rstrip("/").rsplit("/", 1)[-1]
+    name = re.sub(r"\.git$", "", name, flags=re.IGNORECASE)
+    return name if REPORT_KEY_RE.fullmatch(name) else ""
 
 
-def check_controller_script(value: str) -> str:
-    text = str(value or "").strip().strip('"')
+def clean_repository(value: Any) -> str:
+    """The repository Metronome pulls: a required link with an owner and a name."""
+    text = clean_link(value, "The report repository")
+    example = "https://github.example.com/team/report-name"
     if not text:
-        return ""
-    if any(char in text for char in '*?"{}'):
-        raise ValueError("Name one exact .py file, without wildcards, quotes or braces.")
-    if not flow_python._basename(text).casefold().endswith(".py") or flow_python._basename(text).casefold() == ".py":
-        raise ValueError("The controller script must be a .py file, such as D:\\Tools\\dashboard-refresh-controller\\refresh.py.")
-    return text
-
-
-def check_report_root(value: str) -> str:
-    text = str(value or "").strip().strip('"')
-    if any(char in text for char in '*?"{}'):
-        raise ValueError("Enter one folder, without wildcards, quotes or braces.")
-    return text
-
-
-def _check_tokens(text: str, allowed: tuple[str, ...]) -> None:
-    for name in TOKEN_RE.findall(text):
-        if name not in allowed:
-            known = ", ".join("{" + token + "}" for token in allowed)
-            raise ValueError(f"{{{name}}} is not a known token. Use {known}.")
-
-
-def check_arguments(value: str) -> str:
-    text = str(value or "").strip()
-    if not text:
-        raise ValueError("Enter the controller's arguments, including {report}.")
-    flow_python.split_arguments(text)  # an unclosed quote is refused here
-    _check_tokens(text, SERVER_TOKENS + WORKER_TOKENS)
-    if "{report}" not in text:
-        raise ValueError("The arguments must pass the report with {report}, for example --report {report}.")
-    return text
-
-
-def check_mode_arguments(value: str) -> str:
-    text = str(value or "").strip()
-    flow_python.split_arguments(text)
-    _check_tokens(text, WORKER_TOKENS)
-    return text
-
-
-def check_dry_run_arguments(value: str) -> str:
-    text = check_mode_arguments(value)
-    if not text:
-        raise ValueError("A dry run needs the argument that stops publishing, such as --dry-run.")
+        raise ValueError(f"Paste the report repository's link, such as {example}.")
+    # A brace would be read as a token when the worker fills in the arguments.
+    if any(char in text for char in '{}"') or not re.match(r"^https?://[^/]+/[^/]+/[^/]+", text, re.IGNORECASE):
+        raise ValueError(f"Paste the report repository's link, such as {example}.")
     return text
 
 
 # --- The Flow's own configuration --------------------------------------------
 
 def normalize_config(value: Any) -> dict:
-    """The shape of a Flow's ``html_report`` block, before Settings are consulted."""
+    """The shape of a Flow's ``html_report`` block."""
     if not isinstance(value, dict):
-        raise ValueError("Choose the HTML report this Flow refreshes.")
-    unknown = set(value) - {"report_key", "mode", "repository_url", "site_url"}
+        raise ValueError("Paste the repository of the HTML report this Flow refreshes.")
+    # ``mode`` (dry run or live) belonged to the earlier controller design.
+    unknown = set(value) - {"report_key", "repository_url", "site_url", "after_view", "mode"}
     if unknown:
         raise ValueError("The HTML report settings contain fields Metronome does not accept.")
-    report_key = str(value.get("report_key") or "").strip()
+    repository_url = clean_repository(value.get("repository_url"))
+    report_key = str(value.get("report_key") or "").strip() or repository_name(repository_url)
     if not REPORT_KEY_RE.fullmatch(report_key):
         raise ValueError(
-            "Enter the report ID the controller uses, usually the repository's name: "
-            "letters, digits, '_', '-' or '.', with no spaces."
+            "The report's name comes from the end of the repository link and may hold only "
+            "letters, digits, '_', '-' or '.'."
         )
-    mode = str(value.get("mode") or "").strip()
-    if mode not in MODES:
-        raise ValueError("Choose Dry run or Live for this HTML report.")
+    after_view = value.get("after_view")
+    if after_view is not None:
+        from app import flow_view_refresh
+        after_view = flow_view_refresh.normalize_view(after_view)
+        if after_view is None:
+            raise ValueError("Choose the materialized view from the list.")
     return {
         "report_key": report_key,
-        "mode": mode,
-        "repository_url": clean_link(value.get("repository_url"), "The report repository"),
+        "repository_url": repository_url,
         "site_url": clean_link(value.get("site_url"), "The published site"),
+        "after_view": after_view,
     }
 
 
@@ -222,68 +154,53 @@ def saved_config(raw: Any) -> dict | None:
     """A Flow's saved block, or None for every Flow that is not an HTML report refresh."""
     if raw in (None, ""):
         return None
+    value = None
     try:
         value = json.loads(raw) if isinstance(raw, str) else raw
         return normalize_config(value)
     except (TypeError, ValueError):
-        # A damaged block must not turn the Flow into an ordinary script Flow:
-        # keep it recognisable so queuing it fails closed below.
-        return {"report_key": "", "mode": "dry_run", "repository_url": "", "site_url": "", "damaged": True}
+        # A block that cannot be used (damaged, or saved for the earlier
+        # controller without a repository) must not turn the Flow into an
+        # ordinary script Flow: keep it recognisable so queuing fails closed.
+        key = value.get("report_key") if isinstance(value, dict) else ""
+        return {"report_key": key if isinstance(key, str) and REPORT_KEY_RE.fullmatch(key) else "",
+                "repository_url": "", "site_url": "", "after_view": None, "damaged": True}
+
+
+UNUSABLE = ("This HTML report has no usable repository link. Remove it and add it again "
+            "in Flows > HTML Reports.")
 
 
 def check_usable(config: dict) -> None:
     if config.get("damaged"):
-        raise ValueError("This Flow's HTML report settings are damaged. Open the Flow and save it again.")
+        raise ValueError(UNUSABLE)
 
 
-def command(config: dict, settings: dict, *, dry_run: bool | None = None) -> tuple[str, str]:
-    """``(controller script, arguments line)`` for one run; ``ValueError`` when it may not run.
+def command(config: dict, settings: dict, flow_folder: str | None) -> tuple[str, str]:
+    """``(runner script, arguments line)`` for one run; ``ValueError`` when it may not run.
 
-    Fails closed: a missing controller, a damaged Flow or an argument pattern
-    that needs a missing report root stops the run. The
-    report ID and report root are substituted here and quoted as single
-    tokens; the worker fills {flow}, {run_id} and {date} as usual.
+    Fails closed: a damaged report, a script name that is not one plain file
+    name or a Flow without its managed folder stops the run. Every value is
+    quoted as a single argument.
     """
-    problems = setup_problems(settings)
-    if problems:
-        raise ValueError(problems[0])
     check_usable(config)
-    script = check_controller_script(settings["script"])
-    template = check_arguments(settings["arguments"])
-    report_root = check_report_root(settings.get("report_root") or "")
-    if report_root and not flow_python._is_absolute_worker_path(report_root):
-        raise ValueError(f"The report root in {SETTINGS_PLACE} must be a full path on the worker.")
-    values = {"report": config["report_key"], "report_root": report_root}
-    rendered = " ".join(
-        _token_text(TOKEN_RE.sub(
-            lambda match: values[match.group(1)] if match.group(1) in values else match.group(0), token,
-        ))
-        for token in flow_python.split_arguments(template)
-    )
-    publish = config["mode"] == "live" if dry_run is None else not dry_run
-    extra = check_mode_arguments(settings["live_arguments"]) if publish else check_dry_run_arguments(settings["dry_run_arguments"])
-    line = " ".join(part for part in (rendered, extra) if part)
+    script_name = check_script_name(settings.get("script_name"))
+    if not flow_folder:
+        raise ValueError("This HTML report has no folder on the worker. Remove it and add it again.")
+    folder = str(Path(flow_folder) / REPOSITORY_FOLDER)
+    values = ("--repository", clean_repository(config["repository_url"]), "--folder", folder,
+              "--script", script_name, "--report", config["report_key"])
+    if any("{" in value or "}" in value for value in values):
+        raise ValueError("The report's folder or repository link contains a brace, which Metronome cannot pass on.")
+    line = " ".join(flow_python.quote_argument(value) for value in values)
     if len(line) > flow_python.MAX_ARGUMENT_CHARS:
-        raise ValueError("The controller arguments are too long.")
-    return script, line
+        raise ValueError("The repository link or the report's folder is too long.")
+    return str(RUNNER), line
 
 
-def _token_text(token: str) -> str:
-    """One argument as the worker's splitter reads it back as exactly one argument.
-
-    The template was split first, so a placeholder the pattern already quoted
-    (``"{report_root}"``) is quoted once, not twice. A token that still holds
-    a worker token ({flow}, {run_id}, {date}) is always quoted, because the
-    worker fills it in before splitting and a Flow name may contain spaces.
-    """
-    if TOKEN_RE.search(token):
-        return '"' + token.replace('"', '""') + '"'
-    return flow_python.quote_argument(token)
-
-
-def apply_to_flow(flow: dict, config: dict, settings: dict, *, dry_run: bool | None = None) -> dict:
-    """The Flow as a Python run-only Flow whose one script is the controller."""
-    script, arguments = command(config, settings, dry_run=dry_run)
+def apply_to_flow(flow: dict, config: dict, settings: dict) -> dict:
+    """The Flow as a Python run-only Flow whose one script is Metronome's runner."""
+    script, arguments = command(config, settings, flow.get("flow_folder"))
     return {
         **flow,
         "python_scripts": [script],
@@ -296,17 +213,14 @@ def apply_to_flow(flow: dict, config: dict, settings: dict, *, dry_run: bool | N
     }
 
 
-def job_section(config: dict, settings: dict, *, dry_run: bool | None = None) -> dict:
-    mode = config["mode"]
-    if dry_run is not None:
-        mode = "dry_run" if dry_run else "live"
+def job_section(config: dict, settings: dict) -> dict:
     return {
         "report_key": config["report_key"],
-        "mode": mode,
-        "publishes": mode == "live",
+        # The repository's script commits and pushes, so every run may publish.
+        "publishes": True,
         "repository_url": config.get("repository_url") or "",
         "site_url": config.get("site_url") or "",
-        "controller_repository": settings.get("repository_url") or "",
+        "script_name": settings.get("script_name") or DEFAULT_SCRIPT_NAME,
     }
 
 
@@ -546,28 +460,28 @@ def summary(job_section_value: dict | None, raw_state: Any, run: dict, *, droppe
     if dropped:
         notice("attention", f"{dropped} console line(s) were dropped while the run was busy, so stage events may be missing.")
     if terminal and not stages:
-        notice("attention", "The controller reported no stages for this run.")
+        notice("attention", "No stages were reported for this run.")
     if status == "succeeded":
         if failed:
-            notice("attention", "The controller reported a failed stage but exited with code 0. "
+            notice("attention", "A stage reported failure but the script exited with code 0. "
                                 "The run result follows the exit code; check the stages and the console.")
         if incomplete:
             notice("attention", f"{len(incomplete)} stage(s) never reported completion.")
     elif status in ("failed", "cancelled") and stages and not failed and not incomplete:
-        notice("failure", "Every reported stage succeeded, but the controller "
+        notice("failure", "Every reported stage succeeded, but the script "
                           + ("was stopped" if status == "cancelled" else "exited with an error")
                           + ". The run is not a success.")
     publishes = bool(job_section_value.get("publishes"))
     if status == "succeeded":
-        notice("info", "Pushed to GitHub. GitHub Pages may still be deploying; open the site to confirm the new version."
+        notice("info", "The script finished. If it pushed a change, GitHub Pages may still be deploying; "
+                       "open the site to confirm the new version."
                if publishes else "Dry run: nothing was published.")
     return {
         "report_key": job_section_value.get("report_key"),
-        "mode": "live" if publishes else "dry_run",
         "publishes": publishes,
         "repository_url": job_section_value.get("repository_url") or "",
         "site_url": job_section_value.get("site_url") or "",
-        "controller_repository": job_section_value.get("controller_repository") or "",
+        "script_name": job_section_value.get("script_name") or "",
         "stages": stages,
         "counts": {key: state[key] for key in ("events", "malformed", "ignored", "duplicates", "overflow")},
         "total_seconds": total,
@@ -583,7 +497,8 @@ def history_line(block: dict | None) -> str:
         return ""
     stages = block.get("stages") or []
     done = sum(1 for stage in stages if stage.get("status") == "succeeded")
-    parts = ["Live · publishes" if block.get("publishes") else "Dry run · no publishing"]
+    # Runs of the earlier controller design could be dry runs.
+    parts = [] if block.get("publishes") else ["Dry run · no publishing"]
     if stages:
         parts.append(f"{done} of {len(stages)} stage(s) succeeded")
     else:
@@ -614,6 +529,9 @@ class ReportNameTaken(ValueError):
 def schedule_text(flow: dict) -> str:
     """The Flow's main schedule in words, as the Reports page shows it (Dubai time)."""
     kind = str(flow.get("schedule_type") or "manual")
+    after_view = (saved_config(flow.get("html_report_json")) or {}).get("after_view")
+    if kind == "manual" and after_view:
+        return f"After {after_view['schema']}.{after_view['name']} refreshes"
     time = flow.get("schedule_time") or ""
     if kind == "daily":
         return f"Daily {time} Dubai".strip()

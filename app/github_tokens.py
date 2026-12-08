@@ -51,7 +51,8 @@ def store(person_id: int, token: str | None) -> None:
         raise RuntimeError(f"The settings file {config.ENV_FILE} does not exist. Run setup on the host PC.") from exc
 
 
-def guide(base_url: str, person: dict | None, token_saved: bool) -> str:
+def guide(base_url: str, person: dict | None, token_saved: bool,
+          script_name: str = "refresh_and_deploy.py") -> str:
     """What a coding assistant needs to use the token in a script, as Markdown.
 
     Served at ``/llms.txt``. It names where the token is saved and how a
@@ -116,6 +117,24 @@ subprocess.run(["git", "-c", f"http.extraheader=Authorization: Basic {{basic}}",
   one locally, the user sets `{GITHUB_TOKEN_VARIABLE}` in their own terminal.
 - Metronome does not store the GitHub Enterprise address. Take the API base
   URL (for example `https://<github host>/api/v3`) from the user or the script.
+
+## HTML report refresh script
+
+**Flows > HTML Reports** refreshes a static report kept in its own repository.
+Metronome pulls the repository as the report's owner, then runs `{script_name}`
+from its top folder. That one script does the rest:
+
+1. Read data with the read-only PostgreSQL variables Metronome provides:
+   `PGHOST`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`.
+2. Rebuild the report's files.
+3. `git add -A`, commit if anything changed, `git push`.
+
+- Do not pull and do not handle the token: under Metronome, Git is already
+  signed in as the owner for the repository's host.
+- Read every credential from `os.environ`; never from a file path or the script.
+- Exit `0` only when the refresh worked. Any other exit code fails the run.
+- The script must also run by hand from a clone, where the person's own
+  variables and Git sign-in apply.
 
 ### Checks
 

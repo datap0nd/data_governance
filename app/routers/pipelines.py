@@ -1281,6 +1281,8 @@ def _run_mv_stage(run_id: int) -> None:
                            WHERE id=?""",
                         (_iso(), refresh_ms, count, count_status, _json(details), step["id"]),
                     )
+                from app.routers.flows import queue_html_reports_after_views
+                queue_html_reports_after_views([{"database": database, "schema": schema, "name": relation}])
             except Exception as exc:
                 error = _safe_error(exc)
                 details.update({"committed": False, "diagnostic": "Lock timeout may indicate pg_cron or a manual refresh collision."})

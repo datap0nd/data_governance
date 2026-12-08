@@ -8248,21 +8248,27 @@ body.remote-flow-control-enabled { padding-top: 32px; }
 /* HTML report refresh Flows: builder, list and run log. Mode and stage colours
    always come with words; amber marks a run that publishes, never success. */
 .flow-html-mode-label { display:block; font-weight:600; }
-.flow-html-mode-label.live { color:var(--yellow); }
 .flow-html-mode-label.dry-run { color:var(--text-muted); }
 .flow-html-links { display:block; }
 .flow-html-links a { color:var(--accent); }
-.flow-html-controller { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:var(--space-md); margin:0; }
-.flow-html-controller dt { color:var(--text-muted); font-size:.72rem; font-weight:600; }
-.flow-html-controller dd { margin:.2rem 0 0; font-size:.82rem; overflow-wrap:anywhere; }
-.flow-html-controller a { color:var(--accent); }
-.flow-html-command-line { display:flex; flex-direction:column; gap:var(--space-xs); font-size:.78rem; color:var(--text-muted); }
-.flow-html-command-line code { color:var(--text); font-size:.8rem; overflow-wrap:anywhere; background:var(--surface-2); border-radius:6px; padding:var(--space-sm); }
-.flow-html-problems { border-left:3px solid var(--yellow); background:var(--yellow-bg); padding:var(--space-sm) var(--space-md); font-size:.82rem; }
-.flow-html-problems ul { margin:var(--space-xs) 0 var(--space-xs) var(--space-lg); }
-.flow-html-problems a { color:var(--accent); font-weight:600; }
-.flow-html-mode-choice .flow-check { gap:var(--space-sm); align-items:flex-start; }
-@media (max-width: 900px) { .flow-html-controller { grid-template-columns:1fr; } }
+.flow-html-add { display:grid; gap:var(--space-xs); margin-bottom:var(--space-xs); }
+.flow-html-add label { color:var(--text-secondary); font-size:.76rem; font-weight:600; }
+.flow-html-add > div { display:flex; gap:var(--space-sm); }
+.flow-html-add input { flex:1; min-width:0; min-height:36px; padding:0 var(--space-md); border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font:inherit; font-size:.84rem; }
+.flow-html-message { color:var(--text-muted); font-size:.8rem; min-height:1.3rem; margin-bottom:var(--space-md); }
+.flow-html-message.success { color:var(--green); font-weight:600; }
+.flow-html-message.attention { color:var(--yellow); font-weight:600; }
+.flow-html-message.failure { color:var(--red); font-weight:600; }
+.flow-html-table td small { display:block; }
+.flow-html-table a { color:var(--accent); }
+.flow-html-refresh { display:flex; flex-wrap:wrap; gap:var(--space-sm); align-items:center; }
+.flow-html-refresh select, .flow-html-refresh input[type=time] { min-height:32px; padding:0 var(--space-sm); border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font:inherit; font-size:.82rem; }
+.flow-html-days { display:flex; flex-wrap:wrap; gap:var(--space-xs); }
+.flow-html-days label { display:flex; align-items:center; gap:2px; font-size:.74rem; text-transform:capitalize; }
+.flow-html-saved { color:var(--green); font-weight:600; min-height:1rem; }
+.flow-html-warning { color:var(--yellow); font-weight:600; }
+.flow-html-note { margin-top:var(--space-md); }
+.flow-html-note a { color:var(--accent); font-weight:600; }
 .flow-log-html-report p { font-size:.85rem; overflow-wrap:anywhere; margin-bottom:var(--space-sm); }
 .flow-log-html-report a { color:var(--accent); }
 .flow-log-mode { font-size:.75rem; font-weight:700; border-radius:999px; padding:2px var(--space-sm); border:1px solid var(--border); }

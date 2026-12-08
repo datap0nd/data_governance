@@ -18,7 +18,7 @@ const elapsed = seconds => {
 };
 const STAGE_LABELS = {running: "Running", succeeded: "Succeeded", failed: "Failed", incomplete: "Did not finish"};
 
-// An HTML report refresh: the controller's own stages, as untrusted progress.
+// An HTML report refresh: the stages Metronome's pull and the report's script report, as untrusted progress.
 // The run's status, which follows the process exit code, is the result.
 function htmlReportSection(report, run, now = Date.now()) {
     if (!report) return "";
@@ -34,15 +34,14 @@ function htmlReportSection(report, run, now = Date.now()) {
     const links = [
         report.site_url ? `<a href="${esc(report.site_url)}" target="_blank" rel="noopener noreferrer">Published site</a>` : "",
         report.repository_url ? `<a href="${esc(report.repository_url)}" target="_blank" rel="noopener noreferrer">Report repository</a>` : "",
-        report.controller_repository ? `<a href="${esc(report.controller_repository)}" target="_blank" rel="noopener noreferrer">Controller repository</a>` : "",
     ].filter(Boolean).join(" · ");
     const notices = (report.notices || []).map(item => `<li class="flow-log-notice ${esc(item.level)}">${esc(item.text)}</li>`).join("");
     return `<section class="flow-log-section flow-log-html-report"><h2>HTML report refresh</h2>
-        <p><strong>${esc(report.report_key)}</strong> <span class="flow-log-mode ${report.publishes ? "live" : "dry-run"}">${report.publishes ? "Live · publishes to GitHub" : "Dry run · nothing is published"}</span>${links ? ` · ${links}` : ""}</p>
-        <p>Result: <strong>${esc(label(run.status))}</strong>, from the controller's exit code. Total duration: <strong class="flow-log-number">${esc(elapsed(total))}</strong>${terminal ? "" : " so far"}.</p>
+        <p><strong>${esc(report.report_key)}</strong>${report.publishes ? "" : ' <span class="flow-log-mode dry-run">Dry run · nothing is published</span>'}${links ? ` · ${links}` : ""}</p>
+        <p>Result: <strong>${esc(label(run.status))}</strong>, from the script's exit code. Total duration: <strong class="flow-log-number">${esc(elapsed(total))}</strong>${terminal ? "" : " so far"}.</p>
         ${notices ? `<ul class="flow-log-notices">${notices}</ul>` : ""}
-        <div class="flow-table-wrap"><table class="flow-table"><thead><tr><th>Stage</th><th>Status</th><th>Started (Dubai)</th><th>Elapsed</th></tr></thead><tbody>${stageRows || `<tr><td colspan="4">${terminal ? "No stages were reported." : "Stages appear here as the controller reports them."}</td></tr>`}</tbody></table></div>
-        <p class="flow-log-muted">Stages come from the controller's METRONOME_STAGE lines; the console below keeps every original line.</p>
+        <div class="flow-table-wrap"><table class="flow-table"><thead><tr><th>Stage</th><th>Status</th><th>Started (Dubai)</th><th>Elapsed</th></tr></thead><tbody>${stageRows || `<tr><td colspan="4">${terminal ? "No stages were reported." : "Stages appear here as they are reported."}</td></tr>`}</tbody></table></div>
+        <p class="flow-log-muted">Stages come from METRONOME_STAGE lines printed by Metronome's pull and by the report's script; the console below keeps every original line.</p>
     </section>`;
 }
 let loadRun = null;

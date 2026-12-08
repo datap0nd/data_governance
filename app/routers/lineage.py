@@ -88,7 +88,7 @@ def get_lineage_diagram(report_id: int):
                 refresh_flow = {
                     "id": refresh["flow_id"], "name": refresh["flow_name"],
                     "enabled": bool(refresh["enabled"]),
-                    "report_key": config.get("report_key"), "mode": config.get("mode"),
+                    "report_key": config.get("report_key"),
                     "last_status": refresh.get("last_status"),
                     "last_finished_at": refresh.get("last_finished_at"),
                     "last_published_at": refresh.get("last_published_at"),

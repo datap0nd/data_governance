@@ -727,9 +727,10 @@ class FlowWrite(BaseModel):
     python_run_mode: Literal["run", "outputs"] | None = None
     python_interpreter: str | None = Field(default=None, max_length=2000)
     python_timeout_minutes: int = Field(default=60, ge=1, le=1440, strict=True)
-    # An HTML report refresh (app.html_reports): {report_key, mode,
-    # repository_url, site_url}. The server builds the controller command
-    # from Settings, so scripts, arguments and Python sent with it are ignored.
+    # An HTML report refresh (app.html_reports): {report_key, repository_url,
+    # site_url, after_view}. The server builds the command that pulls the
+    # repository and runs its script, so scripts, arguments and Python sent
+    # with it are ignored.
     # None keeps a saved HTML report Flow an HTML report Flow on edit.
     html_report: dict[str, Any] | None = None
     export_views: list[str] = Field(default_factory=list, max_length=20)
@@ -941,9 +942,9 @@ class FlowWrite(BaseModel):
             self.filename_template = "{original}"
         elif self.source_type == "python":
             if self.html_report is not None:
-                # An HTML report refresh just runs the controller. Its script,
-                # arguments and Python come from Settings when the Flow is
-                # saved and again when each run is queued, never from here.
+                # An HTML report refresh runs Metronome's own runner. Its
+                # script and arguments are built when the Flow is saved and
+                # again when each run is queued, never taken from here.
                 self.python_scripts, self.python_script_arguments, self.python_script_values = [], [], []
                 self.python_run_mode = "run"
                 self.python_interpreter = None
@@ -1665,18 +1666,34 @@ def _validate_owner(db, body: FlowWrite):
         raise HTTPException(400, "Choose a flow owner from Users.")
 
 
-def _prepare_html_report(body) -> None:
-    """Give an HTML report refresh its controller command from Settings, or refuse the save.
+def _assert_html_owner_token(owner_person_id) -> None:
+    """An HTML report is pulled and pushed as its owner; nobody else's token is ever used."""
+    from app import github_tokens
+    if owner_person_id is None:
+        raise HTTPException(409, "An HTML report needs an owner: Metronome pulls its repository with "
+                                 "the owner's GitHub token. Choose your user in Metronome first.")
+    if int(owner_person_id) not in github_tokens.saved_ids():
+        raise HTTPException(409, "This report's owner has not saved a GitHub token. They save it under "
+                                 "Users > GitHub token; Metronome never uses another person's token.")
 
-    The saved script and arguments show what the Flow runs and feed its
-    portable script; every run builds them again from Settings when it is
-    queued (``_build_job``), so a later Settings change is never bypassed.
+
+def _prepare_html_report(body, flow_folder: str | None = None, *, new_flow: bool = False) -> None:
+    """Give an HTML report refresh Metronome's runner as its script, or refuse the save.
+
+    The saved script and arguments show what the Flow runs; every run builds
+    them again when it is queued (``_build_job``), so a later Settings change
+    is never bypassed. A new Flow has no folder yet: its arguments are filled
+    in once the folder exists.
     """
     if body.html_report is None:
         return
-    settings = html_reports.controller_settings()
+    if body.owner_person_id is None or new_flow:
+        _assert_html_owner_token(body.owner_person_id)
+    settings = html_reports.refresh_settings()
     try:
-        script, arguments = html_reports.command(body.html_report, settings)
+        html_reports.check_script_name(settings["script_name"])
+        script, arguments = (html_reports.command(body.html_report, settings, flow_folder)
+                             if flow_folder else (str(html_reports.RUNNER), ""))
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     body.python_scripts, body.python_script_arguments, body.python_script_values = [script], [arguments], [[]]
@@ -1685,7 +1702,7 @@ def _prepare_html_report(body) -> None:
 
 
 def _assert_html_report_idle(db, job: dict, *, exclude_run_id: int | None = None) -> None:
-    """One refresh per report at a time: two controllers pushing one repository would race."""
+    """One refresh per report at a time: two scripts pushing one repository would race."""
     key = (job.get("html_report") or {}).get("report_key")
     if not key:
         return
@@ -2143,7 +2160,7 @@ def _validate_flow_selections(db, body: FlowWrite, *, new_flow: bool = False):
 
 
 def _build_job(db, flow_id: int, *, force_reprocess: bool = False, recording_draft: bool = False,
-               pending_settings: FlowWrite | None = None, html_dry_run: bool | None = None) -> dict:
+               pending_settings: FlowWrite | None = None) -> dict:
     flow = _flow_out(db, flow_id, include_private_storage=True)
     flow_paths.managed_destination(db, flow)
     if pending_settings is not None:
@@ -2208,17 +2225,15 @@ def _build_job(db, flow_id: int, *, force_reprocess: bool = False, recording_dra
     limits = flow_job_limits.frozen()
     html_section = None
     if flow.get("html_report") is not None:
-        # The controller command is rebuilt from Settings for every run, so a
-        # controller that is no longer configured stops the run here instead
-        # of guessing.
-        html_settings = html_reports.controller_settings()
+        # The command is rebuilt for every run, and a report whose owner has
+        # no GitHub token stops here instead of running as someone else.
+        _assert_html_owner_token(flow.get("owner_person_id"))
+        html_settings = html_reports.refresh_settings()
         try:
-            flow = html_reports.apply_to_flow(flow, flow["html_report"], html_settings, dry_run=html_dry_run)
+            flow = html_reports.apply_to_flow(flow, flow["html_report"], html_settings)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
-        html_section = html_reports.job_section(flow["html_report"], html_settings, dry_run=html_dry_run)
-    elif html_dry_run is not None:
-        raise HTTPException(422, "Only an HTML report refresh has a dry run.")
+        html_section = html_reports.job_section(flow["html_report"], html_settings)
     job = {
         "schema_version": 3,
         **({"paths": paths} if paths else {}),
@@ -2331,8 +2346,8 @@ def _build_job(db, flow_id: int, *, force_reprocess: bool = False, recording_dra
     # not to the Flow.
     job[flow_job_limits.KEY] = limits
     if html_section is not None:
-        # Read by the server only: which report, whether the run publishes,
-        # and the links shown beside its stages. The worker runs python_source.
+        # Read by the server only: which report and the links shown beside
+        # its stages. The worker runs python_source.
         job["html_report"] = html_section
     if flow.get('execution_method') == 'recorded':
         from app.flow_recordings import attach_job
@@ -2442,7 +2457,7 @@ def queue_flow_run_service(
     """Create one durable Flow run for manual, scheduled, or pipeline callers."""
     from app.flow_recordings import assert_flow_idle
     assert_flow_idle(db, flow_id)
-    if trigger_type not in {"manual", "scheduled", "pipeline", "resume", "sql_retry", "view_retry"}:
+    if trigger_type not in {"manual", "scheduled", "pipeline", "resume", "sql_retry", "view_retry", "view"}:
         raise ValueError("Unsupported Flow trigger type.")
     # The folder-wide direct-publish availability check and the queued row are
     # one reservation. Pipeline callers that already wrote on this connection
@@ -2850,7 +2865,7 @@ def list_flows():
 
 @router.get("/html-reports/settings")
 def html_report_settings():
-    """The controller link, its installed path, the command it runs and what is missing."""
+    """The script every HTML report refresh runs, and where it is set."""
     return html_reports.public_settings()
 
 
@@ -4008,7 +4023,7 @@ def create_flow(body: FlowWrite, request: Request):
         with get_db() as db:
             db.execute("BEGIN IMMEDIATE")
             _resolve_flow_source(db, body)
-            _prepare_html_report(body)
+            _prepare_html_report(body, new_flow=True)
             if body.source_type == "file":
                 body.target_folder = new_local_file_storage_key()
             elif managed:
@@ -4074,6 +4089,11 @@ def create_flow(body: FlowWrite, request: Request):
                 if body.transform_enabled:
                     script = flow_layout.import_script(str(allocated), flow_id, body.transform_script_path)
                     db.execute("UPDATE flows SET transform_script_path=? WHERE id=?", (script, flow_id))
+                if body.html_report is not None:
+                    # The repository's copy lives in the folder just created.
+                    _prepare_html_report(body, str(allocated))
+                    db.execute("UPDATE flows SET python_script_arguments_json=? WHERE id=?",
+                               (_json(body.python_script_arguments), flow_id))
             from app.freshness_inheritance import reconcile_file_binding, reconcile_source
             reconcile_file_binding(db, flow_id, reconcile_sources=False)
             if sql_target_source_id is not None:
@@ -4377,7 +4397,7 @@ def update_flow(flow_id: int, body: FlowWrite, request: Request):
         if (existing["source_type"] or "portal") != body.source_type:
             raise HTTPException(409, "A flow's source category cannot be changed after creation.")
         _resolve_flow_source(db, body)
-        _prepare_html_report(body)
+        _prepare_html_report(body, existing["flow_folder"])
         try:
             current_flow = _flow_out(db, flow_id, include_private_storage=True)
             if not current_flow.get('flow_folder'):
@@ -4771,7 +4791,7 @@ def delete_flow(flow_id: int, body: FlowDeleteWrite, request: Request):
     }
 
 
-def _queue_new_manual_run(db, flow_id: int, *, actor, trigger_type, now, html_dry_run: bool | None = None):
+def _queue_new_manual_run(db, flow_id: int, *, actor, trigger_type, now):
     """Queue a fresh manual run inside the caller's write transaction."""
     from app.routers.pipelines import (
         assert_no_active_flow_publish_run, assert_flow_target_available,
@@ -4782,8 +4802,7 @@ def _queue_new_manual_run(db, flow_id: int, *, actor, trigger_type, now, html_dr
     if not flow:
         raise HTTPException(404, "Flow not found.")
     try:
-        job = _build_job(db, flow_id, force_reprocess=(flow["source_type"] or "portal") in {"outlook", "file"},
-                         html_dry_run=html_dry_run)
+        job = _build_job(db, flow_id, force_reprocess=(flow["source_type"] or "portal") in {"outlook", "file"})
     except (KeyError, TypeError, ValueError) as exc:
         # The same wording the read-only run preview uses for this case.
         raise HTTPException(409, f"The current Flow configuration cannot be queued: {exc}") from exc
@@ -4811,7 +4830,6 @@ def queue_flow_run(
     allow_queued_resume: bool = True,
     require_enabled: bool = False,
     expected_name_sha256: str | None = None,
-    html_dry_run: bool | None = None,
 ) -> dict:
     """Queue one Flow run through the shared, transaction-safe path.
 
@@ -4832,8 +4850,9 @@ def queue_flow_run(
         if not flow:
             raise HTTPException(404, "Flow not found.")
         if trigger_type == "remote_test" and flow["html_report_json"]:
-            # A signed remote test checks that a Flow runs; it never publishes.
-            html_dry_run = True
+            # A signed remote test checks that a Flow runs; it never publishes,
+            # and the report's own script always may.
+            raise HTTPException(409, "An HTML report refresh publishes its report, so it has no remote test.")
         if require_enabled and not bool(flow["enabled"]):
             raise HTTPException(409, "The exact Flow is disabled.")
         if expected_name_sha256 is not None:
@@ -4861,23 +4880,6 @@ def queue_flow_run(
             # worker. Let Run retry the launcher without creating a duplicate.
             run_id = active["id"]
             job = _loads(active["job_json"], {})
-            # Resume a waiting refresh only in the publishing mode asked for
-            # now: the request's dry run, else the Flow's saved mode, which
-            # may have changed since that job was queued.
-            queued_publishes = (job.get("html_report") or {}).get("publishes")
-            saved_html = html_reports.saved_config(flow["html_report_json"])
-            wanted_publishes = (
-                not html_dry_run if html_dry_run is not None
-                else (saved_html or {}).get("mode") == "live" if saved_html is not None
-                else None
-            )
-            if queued_publishes is not None and wanted_publishes is not None and queued_publishes != wanted_publishes:
-                raise HTTPException(
-                    409,
-                    "A live run that publishes is already queued. Stop it before starting a dry run."
-                    if queued_publishes else
-                    "A dry run is already queued. Stop it before starting a run that publishes.",
-                )
             if (flow["source_type"] or "portal") in {"outlook", "file"}:
                 source_key = "outlook_source" if flow["source_type"] == "outlook" else "local_file"
                 job.setdefault(source_key, {})["force_reprocess"] = True
@@ -4899,8 +4901,7 @@ def queue_flow_run(
                 f"run_id={run_id}", actor,
             )
         else:
-            run_id, job = _queue_new_manual_run(db, flow_id, actor=actor, trigger_type=trigger_type, now=now,
-                                                html_dry_run=html_dry_run)
+            run_id, job = _queue_new_manual_run(db, flow_id, actor=actor, trigger_type=trigger_type, now=now)
     worker = launch_local_worker(job["execution"]["browser_mode"])
     if worker.get("status") == "error":
         with get_db() as db:
@@ -4915,9 +4916,8 @@ def queue_flow_run(
 
 
 @router.post("/{flow_id}/run")
-def queue_run(flow_id: int, request: Request, dry_run: Annotated[bool, Query()] = False):
-    """Queue a run. ``dry_run`` runs an HTML report refresh as a test that never publishes."""
-    return queue_flow_run(flow_id, actor=get_actor(request), html_dry_run=True if dry_run else None)
+def queue_run(flow_id: int, request: Request):
+    return queue_flow_run(flow_id, actor=get_actor(request))
 
 
 @router.post("/{flow_id}/stop")
@@ -7027,7 +7027,7 @@ def update_run(worker_id: str, run_id: int, body: WorkerProgress):
         if body.progress.get("stage") == "publish_complete":
             _record_publish_name_drift(db, row, stored_artifacts, now)
         _record_sql_outcome(db, run_id, body, now)
-        _record_view_refresh(db, run_id, body.progress, now)
+        refreshed_views = _record_view_refresh(db, run_id, body.progress, now)
         execution_success_at = (
             iso_utc(utc_now())
             if body.status == "succeeded" and row["trigger_type"] not in {"sql_retry", "view_retry"}
@@ -7159,6 +7159,7 @@ def update_run(worker_id: str, run_id: int, body: WorkerProgress):
                 "UPDATE flow_workers SET status='busy', last_seen_at=?, updated_at=? WHERE worker_id=?",
                 (now, now, worker_id),
             )
+    queue_html_reports_after_views(refreshed_views)
     owner_alert = notify_flow_owner_of_failure(run_id) if body.status == "failed" else None
     email = flow_email_delivery.deliver_run_file(run_id) if email_pending else None
     return {"run_id": run_id, "status": body.status, "owner_alert": owner_alert, "email": email}
@@ -7195,11 +7196,16 @@ def _record_sql_outcome(db, run_id: int, body: WorkerProgress, now: str) -> None
             db.execute("UPDATE flow_runs SET sql_outcome_json=? WHERE id=?", (_json(outcome), run_id))
 
 
-def _record_view_refresh(db, run_id: int, progress: dict, now: str) -> None:
-    """Persist each view's own status, duration and error as the worker reports them."""
+def _record_view_refresh(db, run_id: int, progress: dict, now: str) -> list[dict]:
+    """Persist each view's own status, duration and error as the worker reports them.
+
+    Returns the views this report shows as refreshed for the first time, so
+    HTML reports waiting for one of them can be queued.
+    """
     detail = progress.get("view_refresh") if isinstance(progress, dict) else None
     if not isinstance(detail, dict) or not isinstance(detail.get("views"), list):
-        return
+        return []
+    refreshed = []
     for index, item in enumerate(detail["views"][:500]):
         if not isinstance(item, dict):
             continue
@@ -7210,6 +7216,11 @@ def _record_view_refresh(db, run_id: int, progress: dict, now: str) -> None:
         duration = item.get("duration_ms")
         duration = int(duration) if isinstance(duration, (int, float)) and duration >= 0 else None
         error = str(item.get("error"))[:4000] if item.get("error") else None
+        before = db.execute(
+            "SELECT status FROM flow_run_view_refreshes WHERE run_id=? AND sequence_no=?", (run_id, index + 1),
+        ).fetchone()
+        if status == "succeeded" and (before is None or before["status"] != "succeeded"):
+            refreshed.append(view)
         db.execute(
             """INSERT INTO flow_run_view_refreshes
                (run_id, sequence_no, database_name, schema_name, view_name, status, duration_ms, error, started_at, finished_at, updated_at)
@@ -7222,6 +7233,56 @@ def _record_view_refresh(db, run_id: int, progress: dict, now: str) -> None:
             (run_id, index + 1, view["database"], view["schema"], view["name"], status, duration, error,
              item.get("started_at"), item.get("finished_at"), now),
         )
+    return refreshed
+
+
+def queue_html_reports_after_views(views: list[dict]) -> list[int]:
+    """Queue every active HTML report set to refresh after one of these materialized views.
+
+    Called once Metronome itself has refreshed a view: after a Flow's SQL
+    insertion, from a source's Refresh button, or in a full pipeline run. A
+    report that cannot be queued says why on its own line and is skipped; it
+    never fails the refresh that triggered it.
+    """
+    keys = {flow_view_refresh.view_key(view): view
+            for view in map(flow_view_refresh.normalize_view, views or []) if view}
+    if not keys:
+        return []
+    queued, modes = [], set()
+    try:
+        with get_db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT id, html_report_json FROM flows WHERE enabled=1 AND html_report_json IS NOT NULL ORDER BY id",
+            ).fetchall()
+            for row in rows:
+                wanted = (html_reports.saved_config(row["html_report_json"]) or {}).get("after_view")
+                if not wanted or flow_view_refresh.view_key(wanted) not in keys:
+                    continue
+                label = flow_view_refresh.label(wanted)
+                db.execute("SAVEPOINT html_after_view")
+                try:
+                    run_id, job = queue_flow_run_service(
+                        db, int(row["id"]), requested_by=f"after {label}"[:200], trigger_type="view",
+                    )
+                    _assert_html_report_idle(db, job, exclude_run_id=run_id)
+                    queued.append(run_id)
+                    modes.add(job["execution"]["browser_mode"])
+                except Exception as exc:
+                    db.execute("ROLLBACK TO html_after_view")
+                    reason = str(exc.detail) if isinstance(exc, HTTPException) else str(exc).strip() or exc.__class__.__name__
+                    db.execute(
+                        "UPDATE flows SET last_error=?, updated_at=? WHERE id=?",
+                        (f"The refresh after {label} was skipped: {reason}"[:2000], _iso(_now()), row["id"]),
+                    )
+                finally:
+                    db.execute("RELEASE html_after_view")
+    except Exception:
+        logging.getLogger(__name__).exception("HTML reports could not be queued after a view refresh")
+        return queued
+    for mode in sorted(modes):
+        launch_local_worker(mode)
+    return queued
 
 
 @router.post("/worker/{worker_id}/runs/{run_id}/live")

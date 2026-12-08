@@ -7793,7 +7793,7 @@ function bindLineageDiagramPage() {
                     : "Power BI refresh is unavailable because no workspace is configured";
             const htmlReport = data.report.kind === "html";
             fullRefresh.disabled = htmlReport;
-            fullRefresh.title = htmlReport ? "An HTML report is refreshed by its own Flow in Flows" : "";
+            fullRefresh.title = htmlReport ? "An HTML report is refreshed from Flows > HTML Reports" : "";
             _renderLineageDiagram(data);
             api(`/api/pipelines/reports/${id}/runs/latest`)
                 .then(run => {
@@ -8062,16 +8062,16 @@ function _lineageHtmlReportHtml(data) {
     const link = (url, text) => url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : `<span class="flow-muted">Not set</span>`;
     const step = (kind, title, detail) => `<li><span class="lineage-html-kind">${kind}</span><strong>${title}</strong><small>${detail}</small></li>`;
     const flowDetail = flow
-        ? `${esc(flow.mode === "live" ? "Live · publishes to GitHub" : "Dry run · never publishes")} · ${flow.last_status ? `last refresh ${esc(flow.last_status)} ${esc(timeAgo(flow.last_finished_at))}` : "not refreshed yet"}`
+        ? `${flow.last_status ? `last refresh ${esc(flow.last_status)} ${esc(timeAgo(flow.last_finished_at))}` : "not refreshed yet"}`
         : "The Flow that refreshed this report was deleted.";
     return `<div class="lineage-html-report">
         <ol class="lineage-html-chain" aria-label="HTML report lineage">
-            ${step("Controller", "Dashboard refresh controller", "Installed on the worker; extracts, validates, builds and pushes")}
+            ${step("Repository", link(report.repository_url, "The report's repository"), "Metronome pulls it, then runs the refresh script it carries")}
             ${step("Flow", flow ? `<a href="#flows">${esc(flow.name)}</a>` : "No Flow", flowDetail)}
             ${step("HTML report", esc(report.name || ""), `Report ID ${esc(flow?.report_key || "unknown")} · ${link(report.repository_url, "repository")}`)}
             ${step("Published site", link(report.site_url, report.site_url ? "Open the site" : ""), "GitHub Pages; a push does not confirm the deployment")}
         </ol>
-        <p class="lineage-html-note">Metronome does not read the sources this report's controller extracts from, so its data lineage starts at the Flow. Run history and stage timings are in the Flow's expanded logs.</p>
+        <p class="lineage-html-note">Metronome does not read the sources this report's script extracts from, so its data lineage starts at the Flow. Run history and stage timings are in the Flow's expanded logs.</p>
     </div>`;
 }
 
@@ -10724,7 +10724,7 @@ function _flowSourcePickerHtml(catalog) {
                     <strong>From file</strong><span>Read one exact CSV or Excel path on the worker, keep private snapshots, and process it on a schedule.</span>
                 </button>
                 <button type="button" class="flow-source-card" id="flow-source-python"><strong>Python scripts</strong><span>Run scripts on a schedule, or have them produce a final CSV or Excel file or SQL table.</span></button>
-                <button type="button" class="flow-source-card" id="flow-source-html"><strong>HTML report</strong><span>Refresh a static HTML report through the dashboard refresh controller, and list it in Reports.</span></button>
+                <button type="button" class="flow-source-card" id="flow-source-html"><strong>HTML report</strong><span>Opens the HTML Reports tab: paste a report's repository link, then choose when it refreshes.</span></button>
                 <button type="button" class="flow-source-card" id="flow-source-record"><strong>Record a portal flow</strong><span>Record a report in ASAP or GSCM, review its actions, then validate and schedule it.</span></button>
                 <button type="button" class="flow-source-card" id="flow-source-portal" ${portalReady ? "" : "disabled"}>
                     <strong>Website report</strong><span>${portalReady ? "Download a discovered ASAP report or GSCM bookmark." : "Add and scan a website before creating this category."}</span>
@@ -10971,15 +10971,6 @@ function _flowHtmlLinksHtml(config) {
     return links.length ? `<small class="flow-html-links">${links.join(" · ")}</small>` : "";
 }
 
-// An HTML report Flow's Run button says what it does: publish, or only test.
-function _flowRunLabel(flow) {
-    return flow?.html_report?.mode === "live" ? "Run · publishes" : flow?.html_report ? "Dry run" : "Run";
-}
-
-function _flowHtmlModeLabel(mode) {
-    return mode === "live" ? "Live · publishes to GitHub" : "Dry run · never publishes";
-}
-
 function _flowSourceGroup(flow) {
     return flow.html_report ? "HTML" : flow.source_type === "file" ? "Local" : flow.source_type === "outlook" ? "Outlook" : flow.source_type === "python" ? "Python" : ({asap_portal: "ASAP", gscm_portal: "GSCM"}[flow.source_adapter] || "Web");
 }
@@ -10988,7 +10979,7 @@ function _flowRowModel(flow, runs = [], catalog = {}) {
     const group = _flowSourceGroup(flow);
     const scripts = _flowPythonScriptNames(flow);
     const source = group === "HTML" ? flow.html_report.report_key : group === "Local" ? flow.local_file_path : group === "Outlook" ? flow.outlook_subject_contains : group === "Python" ? scripts.join(" → ") : (flow.category_path?.length ? flow.category_path.join(" › ") : flow.report_name || flow.site_name);
-    const type = group === "HTML" ? _flowHtmlModeLabel(flow.html_report.mode) : group === "Python" ? flow.python_run_mode === "run" ? `Runs ${scripts.length} script(s)` : `${scripts.length} script(s) → ${flow.sql_handoff_enabled ? "SQL" : String(flow.file_format || "csv").toUpperCase()}` : ["Local", "Outlook"].includes(group) ? "CSV / Excel" : ((catalog.asap_download_types || []).find(item => item.key === flow.asap_download_type)?.label || String(flow.file_format || "csv").toUpperCase());
+    const type = group === "HTML" ? "HTML report refresh" : group === "Python" ? flow.python_run_mode === "run" ? `Runs ${scripts.length} script(s)` : `${scripts.length} script(s) → ${flow.sql_handoff_enabled ? "SQL" : String(flow.file_format || "csv").toUpperCase()}` : ["Local", "Outlook"].includes(group) ? "CSV / Excel" : ((catalog.asap_download_types || []).find(item => item.key === flow.asap_download_type)?.label || String(flow.file_format || "csv").toUpperCase());
     const destination = group === "Local" ? "Private snapshots" : flow.folder_relative ? `${flow.folder_relative} / Downloads` : flow.target_folder;
     const to = flow.python_run_mode === "run" ? "—" : flow.sql_handoff_enabled ? [flow.sql_database, flow.sql_schema, flow.sql_table].filter(Boolean).join(".") : destination;
     const schedule = _flowScheduleLabel(flow);
@@ -11022,11 +11013,11 @@ function _flowRowHtml(row) {
         <td><label class="flow-switch" title="${flow.schedule_type === "manual" ? "Choose a schedule to activate this flow" : "Activate or pause this flow"}"><input class="flow-enabled-switch" data-flow-focus="active-${flow.id}" type="checkbox" aria-label="Active: ${esc(flow.name)}" data-id="${flow.id}" ${flow.enabled ? "checked" : ""} ${flow.schedule_type === "manual" || !editable ? "disabled" : ""}><span aria-hidden="true"></span></label></td>
         <td>${_isHostPc() ? `<select class="flow-inline-edit" data-id="${flow.id}" data-field="owner_person_id" data-flow-focus="owner-${flow.id}" aria-label="Owner: ${esc(flow.name)}"><option value="">Unassigned</option>${(window._flowsState?.people || []).map(person => `<option value="${person.id}" ${person.id === flow.owner_person_id ? "selected" : ""}>${esc(person.name)}</option>`).join("")}</select>` : `<span class="flow-owner-name">${flow.owner_name ? esc(flow.owner_name) : '<span class="flow-muted">Unassigned</span>'}</span>`}</td>
         <td class="flow-path-cell">${esc(row.source || "—")}${flow.html_report ? _flowHtmlLinksHtml(flow.html_report) : ""}</td>
-        <td>${flow.html_report ? `HTML report refresh<small class="flow-html-mode-label ${flow.html_report.mode === "live" ? "live" : "dry-run"}">${esc(_flowHtmlModeLabel(flow.html_report.mode))}</small>` : flow.source_type === "python" ? flow.python_run_mode === "run" ? `Runs ${_flowPythonScriptNames(flow).length} script(s)<small>No output file</small>` : `${_flowPythonScriptNames(flow).length} Python script(s)<small>${flow.sql_handoff_enabled ? "Final CSV → SQL" : `Final ${esc(String(flow.file_format || "csv").toUpperCase())} file`}</small>` : flow.source_type === "outlook" ? `CSV or Excel attachment<small>Original filename · default Inbox</small>` : flow.source_type === "file" ? `CSV or Excel file<small>${flow.local_file_worksheet ? `Worksheet: ${esc(flow.local_file_worksheet)} · ` : ""}Private snapshots · latest 3</small>` : `${esc(flow.download_mode === "one_per_period" || flow.download_mode === "one_per_week" ? `One ${((window._flowsState?.catalog?.asap_download_types || []).find(item => item.key === flow.asap_download_type)?.label || String(flow.file_format || "csv").toUpperCase())} every ${flow.window_weeks || 1} week(s)` : `${flow.export_views?.length || 1} ${((window._flowsState?.catalog?.asap_download_types || []).find(item => item.key === flow.asap_download_type)?.label || String(flow.file_format || "csv").toUpperCase())} export(s)`)}<small>${flow.period_strategy === "none" ? "No period prompt" : flow.period_strategy === "latest" ? "Start to latest available" : flow.period_strategy === "rolling" ? "Rolling window" : "Fixed start + end"}</small>`}${(flow.source_type === "python" && flow.python_run_mode === "run") || flow.html_report ? "" : `<small>${flow.output_mode === "direct_replace" ? "Direct files · exact-name replacement" : "Run folders · newest 3"}</small>`}${flow.html_report ? "" : `<small>${esc(row.to || "")}${flow.sql_handoff_enabled ? ` · SQL ${esc(flow.sql_mode)}` : ""}${flow.email_delivery?.enabled ? ` · Email ${flow.email_delivery.recipients?.length || 0} recipient(s)` : ""}</small>`}</td>
+        <td>${flow.html_report ? "HTML report refresh" : flow.source_type === "python" ? flow.python_run_mode === "run" ? `Runs ${_flowPythonScriptNames(flow).length} script(s)<small>No output file</small>` : `${_flowPythonScriptNames(flow).length} Python script(s)<small>${flow.sql_handoff_enabled ? "Final CSV → SQL" : `Final ${esc(String(flow.file_format || "csv").toUpperCase())} file`}</small>` : flow.source_type === "outlook" ? `CSV or Excel attachment<small>Original filename · default Inbox</small>` : flow.source_type === "file" ? `CSV or Excel file<small>${flow.local_file_worksheet ? `Worksheet: ${esc(flow.local_file_worksheet)} · ` : ""}Private snapshots · latest 3</small>` : `${esc(flow.download_mode === "one_per_period" || flow.download_mode === "one_per_week" ? `One ${((window._flowsState?.catalog?.asap_download_types || []).find(item => item.key === flow.asap_download_type)?.label || String(flow.file_format || "csv").toUpperCase())} every ${flow.window_weeks || 1} week(s)` : `${flow.export_views?.length || 1} ${((window._flowsState?.catalog?.asap_download_types || []).find(item => item.key === flow.asap_download_type)?.label || String(flow.file_format || "csv").toUpperCase())} export(s)`)}<small>${flow.period_strategy === "none" ? "No period prompt" : flow.period_strategy === "latest" ? "Start to latest available" : flow.period_strategy === "rolling" ? "Rolling window" : "Fixed start + end"}</small>`}${(flow.source_type === "python" && flow.python_run_mode === "run") || flow.html_report ? "" : `<small>${flow.output_mode === "direct_replace" ? "Direct files · exact-name replacement" : "Run folders · newest 3"}</small>`}${flow.html_report ? "" : `<small>${esc(row.to || "")}${flow.sql_handoff_enabled ? ` · SQL ${esc(flow.sql_mode)}` : ""}${flow.email_delivery?.enabled ? ` · Email ${flow.email_delivery.recipients?.length || 0} recipient(s)` : ""}</small>`}</td>
         <td>${["outlook", "file", "python"].includes(flow.source_type) ? "—" : `<select class="flow-inline-edit" data-id="${flow.id}" data-field="browser_mode" data-flow-focus="browser-${flow.id}" aria-label="Browser: ${esc(flow.name)}" ${locked}><option value="headless" ${flow.browser_mode !== "headed" ? "selected" : ""}>Headless</option><option value="headed" ${flow.browser_mode === "headed" ? "selected" : ""}>Headed</option></select>`}</td>
         <td>${esc(_flowScheduleLabel(flow))}</td>
         <td><div class="flow-last-run">${_flowLastRunHtml(activeRun || { status: flow.last_status, created_at: flow.last_run_at })}</div>${flow.sql_reconciliation_required && flow.sql_mode === "append" ? '<small class="flow-error">SQL reconciliation required</small>' : ""}</td>
-        <td class="flow-row-actions">${button("flow-run", activeRun?.status === "queued" ? "Start now" : activeRun ? "Running" : _flowRunLabel(flow), `data-idle-label="${esc(_flowRunLabel(flow))}" ${activeRun && activeRun.status !== "queued" ? "disabled" : ""}`)}<button class="btn-sm btn-outline btn-danger-outline flow-stop" type="button" data-id="${flow.id}" data-flow-focus="flow-stop-${flow.id}" ${activeRun ? "" : "hidden"}>Stop</button>${button("flow-edit", editable ? "Edit" : "View", editable ? "" : `aria-label="View ${esc(flow.name)} (read only)"`)}<details class="flow-row-menu"><summary aria-label="More actions: ${esc(flow.name)}" data-flow-focus="more-${flow.id}">More</summary><div>${flow.html_report?.mode === "live" ? button("flow-dry-run", "Dry run · no publishing", activeRun ? "disabled" : "") : ""}${button("flow-history", "Run history")}${button("flow-open-folder", "Open folder")}${flow.flow_folder ? button("flow-standalone-status", "Flow files") : ""}${editable ? button("flow-classification", (flow.classification || "production") === "draft" ? "Move to Production" : "Move to Draft", `data-classification="${(flow.classification || "production") === "draft" ? "production" : "draft"}"`) : ""}${editable && flow.sql_reconciliation_required && flow.sql_mode === "append" ? button('flow-sql-reconciled', 'Acknowledge SQL reconciliation') : ''}${editable ? `<button class="btn-sm btn-outline btn-danger-outline flow-delete" type="button" data-id="${flow.id}" data-flow-focus="flow-delete-${flow.id}">Delete</button>` : ""}</div></details></td>
+        <td class="flow-row-actions">${button("flow-run", activeRun?.status === "queued" ? "Start now" : activeRun ? "Running" : "Run", `data-idle-label="Run" ${activeRun && activeRun.status !== "queued" ? "disabled" : ""}`)}<button class="btn-sm btn-outline btn-danger-outline flow-stop" type="button" data-id="${flow.id}" data-flow-focus="flow-stop-${flow.id}" ${activeRun ? "" : "hidden"}>Stop</button>${button("flow-edit", editable ? "Edit" : "View", editable ? "" : `aria-label="View ${esc(flow.name)} (read only)"`)}<details class="flow-row-menu"><summary aria-label="More actions: ${esc(flow.name)}" data-flow-focus="more-${flow.id}">More</summary><div>${button("flow-history", "Run history")}${button("flow-open-folder", "Open folder")}${flow.flow_folder ? button("flow-standalone-status", "Flow files") : ""}${editable ? button("flow-classification", (flow.classification || "production") === "draft" ? "Move to Production" : "Move to Draft", `data-classification="${(flow.classification || "production") === "draft" ? "production" : "draft"}"`) : ""}${editable && flow.sql_reconciliation_required && flow.sql_mode === "append" ? button('flow-sql-reconciled', 'Acknowledge SQL reconciliation') : ''}${editable ? `<button class="btn-sm btn-outline btn-danger-outline flow-delete" type="button" data-id="${flow.id}" data-flow-focus="flow-delete-${flow.id}">Delete</button>` : ""}</div></details></td>
     </tr>`;
 }
 
@@ -11891,9 +11882,10 @@ function _flowPythonBuilderHtml(existing = null) {
 }
 
 // --- HTML report refresh Flows -------------------------------------------------
-// A Python run-only Flow whose one script is the dashboard refresh controller
-// installed on the worker. The server builds the command from Settings > Flows >
-// HTML reports and the report chosen here; this form never sends a command line.
+// The HTML Reports tab: one line per repository. Each line is a run-only Python
+// Flow underneath, so the scheduler, run history, stages and failure alerts are
+// the existing ones. Metronome pulls the repository with the owner's GitHub
+// token and runs the script it carries; the browser never sends a command line.
 
 async function _flowLoadHtmlSettings() {
     try { return await api("/api/flows/html-reports/settings"); } catch (_) { return null; }
@@ -11904,26 +11896,6 @@ function _flowHtmlRepositoryName(link) {
     const name = String(link || "").trim().replace(/[?#].*$/, "").replace(/\/+$/, "").split("/").pop() || "";
     const clean = name.replace(/\.git$/i, "");
     return /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(clean) && /^https?:\/\/[^/]+\/.+/i.test(String(link || "").trim()) ? clean : "";
-}
-
-function _flowHtmlSettings() {
-    return window._flowsState?.htmlReports || {
-        ready: false, settings_place: "Settings > Flows > HTML reports",
-        problems: ["The HTML report settings could not be loaded. Reload the page."],
-    };
-}
-
-// The command the server will run, for display only: script name and arguments.
-function _flowHtmlCommandPreview(settings, reportKey, mode) {
-    const script = String(settings.script || "").split(/[\\/]/).pop() || "refresh.py";
-    // The server's exact command, with its stand-in swapped for the typed report ID.
-    const exact = settings.previews?.[mode === "live" ? "live" : "dry_run"];
-    if (exact && settings.preview_report) return `python ${script} ${exact.split(settings.preview_report).join(reportKey || "<report ID>")}`;
-    const quote = value => /[\s"]/.test(value) ? `"${String(value).replace(/"/g, '""')}"` : String(value);
-    const values = {report: reportKey || "<report ID>", report_root: settings.report_root || "<report root>"};
-    const base = String(settings.arguments || "").replace(/\{(report|report_root)\}/g, (_, key) => quote(values[key]));
-    const extra = mode === "live" ? settings.live_arguments : settings.dry_run_arguments;
-    return ["python", script, base, extra].filter(part => String(part || "").trim()).join(" ");
 }
 
 function _flowScheduleSectionHtml(existing) {
@@ -11940,105 +11912,244 @@ function _flowScheduleSectionHtml(existing) {
                 </div>`;
 }
 
-function _flowHtmlControllerHtml(settings, reportKey, mode) {
-    const problems = settings.problems || [];
-    const link = settings.repository_url
-        ? `<a href="${esc(settings.repository_url)}" target="_blank" rel="noopener noreferrer">${esc(settings.repository_url)}</a>`
-        : '<span class="flow-muted">Not set</span>';
-    const settingsLink = _isHostPc()
-        ? '<a href="#settings/flows" id="flow-html-open-settings">Open Settings</a>'
-        : "Ask someone at the host PC to change them.";
-    return `<dl class="flow-span-2 flow-html-controller">
-            <div><dt>Controller repository</dt><dd>${link}</dd></div>
-            <div><dt>Installed on the worker</dt><dd>${settings.script ? `<code>${esc(settings.script)}</code>` : '<span class="flow-muted">Not set</span>'}</dd></div>
-            <div><dt>Report root</dt><dd>${settings.report_root ? `<code>${esc(settings.report_root)}</code>` : '<span class="flow-muted">Not set</span>'}</dd></div>
-            <div><dt>Python</dt><dd>The worker's default Python (Settings &gt; Folders)</dd></div>
-        </dl>
-        <p class="flow-span-2 flow-html-command-line"><span>Each run starts</span><code id="flow-html-command">${esc(_flowHtmlCommandPreview(settings, reportKey, mode))}</code></p>
-        ${problems.length ? `<div class="flow-span-2 flow-html-problems" id="flow-html-problems" role="alert"><strong>Not ready to run.</strong><ul>${problems.map(item => `<li>${esc(item)}</li>`).join("")}</ul><p>These are set in ${esc(settings.settings_place || "Settings")}. ${settingsLink}</p></div>` : ""}
-        <div class="flow-span-2"><button type="button" class="btn-secondary" id="flow-html-inspect" ${settings.script ? "" : "disabled"}>Check controller and Python</button><p id="flow-html-inspect-result" class="flow-dialog-help" role="status"></p></div>
-        <p class="flow-dialog-help flow-span-2">Metronome runs the copy installed on the worker, in the signed-in BI desktop session. It never clones, pulls or runs code from GitHub, and holds no GitHub credentials: the controller extracts, validates, builds and pushes with that account's own Git sign-in. Update the installed copy yourself.</p>`;
+const _FLOW_HTML_WHEN = [["manual", "Manual only"], ["daily", "Daily"], ["weekly", "Weekly"], ["view", "After a view refreshes"]];
+const _FLOW_HTML_ACTIVE = ["queued", "claimed", "running"];
+
+function _flowHtmlViewKey(view) {
+    return view ? [view.database, view.schema, view.name].join("|") : "";
 }
 
-function _flowHtmlReportBuilderHtml(existing = null) {
-    const settings = _flowHtmlSettings();
-    const people = window._flowsState?.people || [];
-    const config = existing?.html_report || {};
-    const reportKey = config.report_key || "";
-    const mode = config.mode === "live" ? "live" : "dry_run";
-    return `
-        <div class="flow-builder-shell"><div class="flow-builder-main">
-            <form id="flow-builder-form" data-id="${existing?.id || ""}" data-source-type="html">
-                <div class="flow-form-section">
-                    <div class="flow-section-head"><h2>HTML report</h2></div>
-                    <div class="flow-form-grid">
-                        <label><span>Flow name</span><input id="flow-name" required maxlength="200" value="${esc(existing?.name || "")}" placeholder="Trade-in value dashboard"><small>Also the report's name in Reports.</small></label>
-                        <label class="flow-span-2"><span>Report repository</span><input id="flow-html-repository" type="url" maxlength="500" value="${esc(config.repository_url || "")}" placeholder="https://github.example.com/team/smp_trade_in_value_html"><small>Any repository the controller can push to. Shown as a link in Flows and Reports; Metronome never clones or pushes it.</small></label>
-                        <label><span>Report ID</span><input id="flow-html-report-key" required maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9_.\\-]*" value="${esc(reportKey)}" placeholder="smp_trade_in_value_html" data-touched="${reportKey ? "1" : ""}"><small>What the controller calls this report: filled in from the repository's name, which you can change. Letters, digits, _, - and ., no spaces.</small></label>
-                        <label class="flow-span-2"><span>Published site <small>(optional)</small></span><input id="flow-html-site" type="url" maxlength="500" value="${esc(config.site_url || "")}" placeholder="https://pages.github.example.com/team/trade-in-value-html/"><small>Where people open the report. After a live run, open it to confirm GitHub Pages has deployed.</small></label>
-                        <fieldset class="flow-span-2 flow-python-output flow-html-mode-choice"><legend>What should a run do?</legend>
-                            <label class="flow-check"><input type="radio" name="flow-html-mode" value="dry_run" ${mode === "dry_run" ? "checked" : ""}><span>Dry run · extract, validate and build only. Nothing is published.</span></label>
-                            <label class="flow-check"><input type="radio" name="flow-html-mode" value="live" ${mode === "live" ? "checked" : ""}><span>Live · publishes to the report's existing GitHub repository.</span></label>
-                        </fieldset>
-                        <label><span>Stop the refresh after (minutes)</span><input id="flow-python-timeout" type="number" min="1" max="1440" value="${esc(existing?.python_timeout_minutes || 60)}"></label>
-                    </div>
-                </div>
-                <div class="flow-form-section" id="flow-html-controller-section">
-                    <div class="flow-section-head"><h2>Controller</h2></div>
-                    <div class="flow-form-grid" id="flow-html-controller">${_flowHtmlControllerHtml(settings, reportKey, mode)}</div>
-                </div>
-                <div class="flow-form-section">
-                    <div class="flow-section-head"><h2>Ownership and failure alerts</h2></div>
-                    <div class="flow-form-grid">${_flowOwnerFieldHtml(existing, people)}</div>
-                </div>
-                ${_flowScheduleSectionHtml(existing)}
-                <div class="flow-form-error" role="alert"></div><div class="flow-builder-actions"><button type="button" class="btn-secondary" id="flow-builder-cancel">Cancel</button><button type="submit" class="btn-primary">${existing?.id ? "Save changes" : "Create flow"}</button></div>
-            </form>
-        </div></div>`;
+function _flowHtmlWhen(flow) {
+    if (flow.schedule_type === "daily" || flow.schedule_type === "weekly") return flow.schedule_type;
+    return flow.html_report?.after_view ? "view" : "manual";
 }
 
-function _flowBindHtmlReportBuilder(form) {
-    if (!form || form.dataset.sourceType !== "html") return;
-    const settings = _flowHtmlSettings();
-    const refresh = () => {
-        const command = form.querySelector("#flow-html-command");
-        const mode = form.querySelector('input[name="flow-html-mode"]:checked')?.value || "dry_run";
-        if (command) command.textContent = _flowHtmlCommandPreview(settings, form.querySelector("#flow-html-report-key")?.value, mode);
+// The whole Flow as the server stores it, with the changes made on its line.
+function _flowHtmlPayload(flow, changes = {}) {
+    const when = changes.when ?? _flowHtmlWhen(flow);
+    const scheduled = when === "daily" || when === "weekly";
+    const report = flow.html_report || {};
+    return {
+        name: flow.name, enabled: true, source_type: "python", owner_person_id: flow.owner_person_id ?? null,
+        html_report: {
+            report_key: report.report_key || "", repository_url: report.repository_url || "", site_url: report.site_url || "",
+            after_view: when === "view" ? (changes.view ?? report.after_view ?? null) : null,
+        },
+        schedule_type: scheduled ? when : "manual",
+        schedule_time: scheduled ? (changes.time ?? flow.schedule_time ?? "08:00") : null,
+        schedule_days: when === "weekly" ? (changes.days ?? (flow.schedule_days?.length ? flow.schedule_days : [_FLOW_WEEKDAYS[0]])) : [],
+        schedule_day: null, additional_triggers: [],
+        python_scripts: [], python_script_arguments: [], python_script_values: [],
+        python_run_mode: "run", python_interpreter: null, python_timeout_minutes: flow.python_timeout_minutes || 60,
+        file_format: "csv", filename_template: "run-only.csv", output_mode: "run_folders", target_folder: null,
+        sql_handoff_enabled: false, email_delivery: {enabled: false, recipients: []},
+        post_sql_refresh: {mode: "off", views: []}, transform_enabled: false, transform_script_path: null,
+        outlook_subject_contains: null, local_file_path: null, local_file_worksheet: null, excel_worksheets: null,
+        site_id: null, report_id: null, export_views: [], download_links: [], selections: {},
+        download_mode: "single", period_strategy: "none", window_weeks: null,
+        browser_mode: "headless", start_week: null, end_week: null,
+        asap_download_type: null, export_report_title: null, export_filter_details: null,
     };
-    const key = form.querySelector("#flow-html-report-key");
-    // Until someone types a report ID, it follows the repository's name.
-    key?.addEventListener("input", () => { key.dataset.touched = key.value.trim() ? "1" : ""; refresh(); });
-    form.querySelector("#flow-html-repository")?.addEventListener("input", event => {
-        if (!key || key.dataset.touched) return;
-        key.value = _flowHtmlRepositoryName(event.currentTarget.value);
-        refresh();
-    });
-    form.querySelectorAll('input[name="flow-html-mode"]').forEach(radio => radio.addEventListener("change", refresh));
-    form.querySelector("#flow-html-inspect")?.addEventListener("click", async event => {
-        const button = event.currentTarget;
-        const result = form.querySelector("#flow-html-inspect-result");
-        button.disabled = true;
-        result.textContent = "Checking the controller and Python…";
-        try {
-            const check = await apiPostJson("/api/flows/python/inspect", {path: settings.script, interpreter: null});
-            result.textContent = `${check.readable ? "The controller script is readable." : (check.hint || "The Metronome service cannot see the controller script.")} Python: ${check.interpreter || check.interpreter_error || "unavailable"}.`;
-        } catch (err) { result.textContent = "Check failed: " + err.message; }
-        finally { button.disabled = !settings.script; }
-    });
 }
 
-// A manual run of a live HTML report publishes: say so, and ask first.
-function _flowConfirmHtmlRun(flow, dryRun) {
-    const config = flow?.html_report;
-    if (!config || dryRun || config.mode !== "live") return true;
-    return window.confirm(`Run "${flow.name}" live?\n\nThe controller refreshes report ${config.report_key} and publishes it to its existing GitHub repository. A successful push does not mean GitHub Pages has finished deploying.\n\nUse "Dry run" in the More menu to test without publishing.`);
+// Why this computer cannot add a report now, or "" when it can.
+function _flowHtmlAddBlocker(me, people) {
+    if (!me?.person_id) return "Choose your name in Metronome first: a report needs an owner.";
+    const person = people.find(item => item.id === me.person_id);
+    if (!person?.github_token_set) return "Save your GitHub token in Users first. Metronome pulls this report with its owner's token.";
+    return "";
+}
+
+function _flowHtmlRefreshCell(flow, views, pending, editable) {
+    const off = editable ? "" : "disabled";
+    const when = pending?.when ?? _flowHtmlWhen(flow);
+    const label = `aria-label="${esc(flow.name)}:`;
+    const select = `<select class="flow-html-when" data-id="${flow.id}" data-flow-focus="html-when-${flow.id}" ${label} when to refresh" ${off}>${_FLOW_HTML_WHEN.map(([value, text]) => `<option value="${value}" ${value === when ? "selected" : ""}>${text}</option>`).join("")}</select>`;
+    const time = `<input type="time" class="flow-html-time" data-id="${flow.id}" data-flow-focus="html-time-${flow.id}" value="${esc(flow.schedule_time || "08:00")}" ${label} run time, Dubai" ${off}>`;
+    let extra = "";
+    if (when === "daily") extra = `${time}<small>Dubai time</small>`;
+    else if (when === "weekly") {
+        const days = new Set(flow.schedule_days?.length ? flow.schedule_days : [_FLOW_WEEKDAYS[0]]);
+        extra = `<span class="flow-html-days">${_FLOW_WEEKDAYS.map(day => `<label><input type="checkbox" class="flow-html-day" data-id="${flow.id}" value="${day}" ${days.has(day) ? "checked" : ""} ${off}>${day.slice(0, 3)}</label>`).join("")}</span>${time}<small>Dubai time</small>`;
+    } else if (when === "view") {
+        const saved = flow.html_report?.after_view;
+        const savedKey = pending?.when === "view" && !pending.view ? "" : _flowHtmlViewKey(saved);
+        const options = [...views];
+        if (saved && !options.some(view => view.key === _flowHtmlViewKey(saved))) options.unshift({...saved, key: _flowHtmlViewKey(saved)});
+        const databases = new Set(options.map(view => view.database));
+        extra = `<select class="flow-html-view" data-id="${flow.id}" data-flow-focus="html-view-${flow.id}" ${label} materialized view" ${off}><option value="">Choose a view…</option>${options.map(view => `<option value="${esc(view.key)}" ${view.key === savedKey ? "selected" : ""}>${esc(databases.size > 1 ? `${view.database}.${view.schema}.${view.name}` : `${view.schema}.${view.name}`)}</option>`).join("")}</select><small>${options.length ? "Starts when Metronome finishes refreshing this view." : "Metronome knows no materialized views yet. Run the PostgreSQL scan first."}</small>`;
+    }
+    return `<div class="flow-html-refresh">${select}${extra}</div><small class="flow-html-saved" id="flow-html-saved-${flow.id}" role="status"></small>`;
+}
+
+function _flowHtmlLastHtml(flow, run) {
+    if (run && _FLOW_HTML_ACTIVE.includes(run.status)) return `${_flowStatusBadge(run.status)}<small><a href="/flow-runs/${run.id}" target="_blank" rel="noopener">Open the live log</a></small>`;
+    if (!flow.last_status || _FLOW_HTML_ACTIVE.includes(flow.last_status)) return `<span class="flow-muted">${flow.last_error ? "" : "Never refreshed"}</span>${flow.last_error ? `<small class="flow-error">${esc(flow.last_error)}</small>` : ""}`;
+    return `${_flowStatusBadge(flow.last_status)}<small>${esc(timeAgo(flow.last_run_at))}</small>${flow.last_status !== "succeeded" && flow.last_error ? `<small class="flow-error">${esc(flow.last_error)}</small>` : ""}`;
+}
+
+function _flowHtmlRowHtml(flow, context) {
+    const report = flow.html_report || {};
+    const owner = context.people.find(person => person.id === flow.owner_person_id);
+    const editable = _flowCanEdit(flow) && !report.damaged;
+    const run = context.active.get(flow.id);
+    const ready = !!owner?.github_token_set && !report.damaged;
+    const ownerNote = !owner ? '<small class="flow-html-warning">No owner: cannot run</small>'
+        : owner.github_token_set ? "<small>GitHub token saved</small>" : '<small class="flow-html-warning">No GitHub token: cannot run</small>';
+    const button = (cls, text, extra = "") => `<button type="button" class="btn-sm btn-outline ${cls}" data-id="${flow.id}" data-flow-focus="${cls}-${flow.id}" ${extra}>${text}</button>`;
+    return `<tr data-flow-id="${flow.id}">
+        <td class="flow-path-cell"><strong>${esc(flow.name)}</strong>${report.repository_url ? `<small><a href="${esc(report.repository_url)}" target="_blank" rel="noopener noreferrer">${esc(report.repository_url)}</a></small>` : '<small class="flow-html-warning">No repository link. Remove this line and add the report again.</small>'}</td>
+        <td>${esc(owner?.name || "Unassigned")}${ownerNote}</td>
+        <td>${report.damaged ? '<span class="flow-muted">—</span>' : _flowHtmlRefreshCell(flow, context.views, context.pending.get(flow.id), editable)}</td>
+        <td>${_flowHtmlLastHtml(flow, run)}</td>
+        <td class="flow-row-actions">${run ? `<button class="btn-sm btn-outline btn-danger-outline flow-stop" type="button" data-id="${flow.id}" data-flow-focus="flow-stop-${flow.id}">Stop</button>` : button("flow-html-run", "Run", ready ? "" : "disabled")}${button("flow-history", "Run history")}${_flowCanEdit(flow) ? `<button class="btn-sm btn-outline btn-danger-outline flow-delete" type="button" data-id="${flow.id}" data-flow-focus="flow-delete-${flow.id}">Remove</button>` : `<small>Only ${esc(owner?.name || "the host PC")}${owner ? " or the host PC" : ""} can change this line.</small>`}</td>
+    </tr>`;
+}
+
+function _flowHtmlRowsHtml(state) {
+    const runs = state.activity?.active_runs || state.runs || [];
+    const context = {
+        people: state.people || [], views: state.htmlViews || [], pending: state.htmlPending ||= new Map(),
+        active: new Map(runs.filter(run => _FLOW_HTML_ACTIVE.includes(run.status)).map(run => [Number(run.flow_id), run])),
+    };
+    const flows = (state.flows || []).filter(flow => flow.html_report).sort((a, b) => a.name.localeCompare(b.name));
+    return flows.map(flow => _flowHtmlRowHtml(flow, context)).join("")
+        || '<tr><td colspan="5"><div class="flow-inline-empty">No HTML reports yet. Paste a repository link above to add the first one.</div></td></tr>';
+}
+
+function _flowHtmlReportsHtml(state) {
+    const script = state.htmlReports?.script_name || "refresh_and_deploy.py";
+    const blocker = _flowHtmlAddBlocker(window._currentUser, state.people || []);
+    return `<form class="flow-html-add" id="flow-html-add" novalidate>
+            <label for="flow-html-add-link">Add a report: paste its repository link</label>
+            <div><input id="flow-html-add-link" type="url" maxlength="500" autocomplete="off" placeholder="https://github.example.com/team/report-name"><button type="submit" class="btn-primary">Add report</button></div>
+        </form>
+        <p class="flow-html-message ${blocker ? "attention" : ""}" id="flow-html-message" role="status">${esc(blocker || "You become the report's owner. Every refresh pulls the repository with the owner's GitHub token.")}</p>
+        <div class="flow-table-wrap"><table class="flow-table flow-html-table"><thead><tr><th scope="col">Report</th><th scope="col">Owner</th><th scope="col">Refresh</th><th scope="col">Last refresh</th><th scope="col">Actions</th></tr></thead><tbody id="flow-html-rows">${_flowHtmlRowsHtml(state)}</tbody></table></div>
+        <p class="flow-dialog-help flow-html-note">Each refresh: Metronome brings its own copy of the repository up to date, then runs <code>${esc(script)}</code> from its top folder. The script extracts, builds, commits and pushes. The script name is set in ${_isHostPc() ? '<a href="#settings/flows">Settings &gt; Flows &gt; HTML reports</a>' : "Settings &gt; Flows &gt; HTML reports, on the host PC"}.</p>`;
+}
+
+function _flowHtmlSay(text, level = "") {
+    const message = document.getElementById("flow-html-message");
+    if (!message) return;
+    message.className = `flow-html-message ${level}`;
+    message.textContent = text;
+}
+
+// Redraw the lines, keeping the control the person is using.
+function _flowHtmlRedraw(savedId = null) {
+    const state = window._flowsState, body = document.getElementById("flow-html-rows");
+    if (!state || !body) return;
+    const focusKey = body.contains(document.activeElement) ? document.activeElement.dataset.flowFocus : null;
+    body.innerHTML = _flowHtmlRowsHtml(state);
+    _bindFlowWorkspace();
+    _flowBindHtmlReports();
+    if (focusKey) [...body.querySelectorAll("[data-flow-focus]")].find(item => item.dataset.flowFocus === focusKey)?.focus();
+    const saved = savedId && document.getElementById(`flow-html-saved-${savedId}`);
+    if (saved) saved.textContent = "Saved";
+}
+
+async function _flowHtmlPoll() {
+    const state = window._flowsState;
+    clearTimeout(state?.htmlTimer);
+    if (!state || state.view !== "html" || !document.getElementById("flow-html-rows")) return;
+    try {
+        const [flows, activity] = await Promise.all([api("/api/flows"), api("/api/flows/activity")]);
+        if (state !== window._flowsState || state.view !== "html") return;
+        state.flows = flows; state.activity = activity;
+        // Never redraw under an open dropdown or a time being typed.
+        if (!document.getElementById("flow-html-rows")?.contains(document.activeElement)) _flowHtmlRedraw();
+    } catch (_) {}
+    state.htmlTimer = setTimeout(_flowHtmlPoll, 5000);
+}
+
+async function _flowHtmlSave(flow, changes) {
+    const state = window._flowsState;
+    try {
+        const saved = await apiPut(`/api/flows/${flow.id}`, _flowHtmlPayload(flow, changes));
+        Object.assign(flow, saved);
+        state.htmlPending.delete(flow.id);
+        _flowHtmlRedraw(flow.id);
+    } catch (err) {
+        _flowHtmlSay(`${flow.name} not saved: ${err.message}`, "failure");
+        _flowHtmlRedraw();
+    }
+}
+
+async function _flowOpenHtmlReports() {
+    const state = window._flowsState;
+    const [settings, catalog] = await Promise.all([
+        _flowLoadHtmlSettings(), api("/api/flows/view-refresh/catalog").catch(() => ({views: []})),
+    ]);
+    if (state !== window._flowsState || state.view !== "html") return;
+    state.htmlReports = settings; state.htmlViews = catalog.views || [];
+    document.getElementById("flow-workspace").innerHTML = _flowHtmlReportsHtml(state);
+    _bindFlowWorkspace();
+    _flowBindHtmlReports();
+    _flowHtmlPoll();
+}
+
+function _flowBindHtmlReports() {
+    const state = window._flowsState, body = document.getElementById("flow-html-rows");
+    if (!state || !body) return;
+    const flowOf = element => state.flows.find(flow => flow.id === Number(element.dataset.id));
+    document.getElementById("flow-html-add").onsubmit = async event => {
+        event.preventDefault();
+        const input = document.getElementById("flow-html-add-link"), submit = event.currentTarget.querySelector("button");
+        const link = input.value.trim().replace(/\.git$/i, ""), name = _flowHtmlRepositoryName(link);
+        const blocker = _flowHtmlAddBlocker(window._currentUser, state.people || []);
+        if (blocker) return _flowHtmlSay(blocker, "failure");
+        if (!name || !/^https?:\/\/[^/@]+\/[^/]+\/[^/]+/i.test(link)) { input.focus(); return _flowHtmlSay("Paste the repository's https link, such as https://github.example.com/team/report-name.", "failure"); }
+        if (state.flows.some(flow => flow.html_report?.report_key?.toLowerCase() === name.toLowerCase())) return _flowHtmlSay(`${name} is already in the list.`, "failure");
+        submit.disabled = true;
+        _flowHtmlSay(`Adding ${name}…`);
+        try {
+            const flow = await apiPostJson("/api/flows", _flowHtmlPayload({
+                name, owner_person_id: window._currentUser.person_id, html_report: {report_key: name, repository_url: link},
+            }));
+            state.flows.push(flow);
+            input.value = "";
+            _flowHtmlRedraw();
+            _flowHtmlSay(`${name} added with you as its owner. Press Run to refresh it now, or choose when it refreshes.`, "success");
+        } catch (err) { _flowHtmlSay(`${name} not added: ${err.message}`, "failure"); }
+        finally { submit.disabled = false; }
+    };
+    body.querySelectorAll(".flow-html-when").forEach(select => select.onchange = () => {
+        const flow = flowOf(select);
+        if (select.value === "view" && !flow.html_report?.after_view) {
+            // Nothing to save until a view is chosen.
+            state.htmlPending.set(flow.id, {when: "view"});
+            return _flowHtmlRedraw();
+        }
+        _flowHtmlSave(flow, {when: select.value});
+    });
+    body.querySelectorAll(".flow-html-time").forEach(input => input.onchange = () => { if (input.value) _flowHtmlSave(flowOf(input), {time: input.value}); });
+    body.querySelectorAll(".flow-html-day").forEach(input => input.onchange = () => {
+        const days = [...body.querySelectorAll(`.flow-html-day[data-id="${input.dataset.id}"]:checked`)].map(item => item.value);
+        if (!days.length) { input.checked = true; return _flowHtmlSay("A weekly refresh needs at least one day.", "attention"); }
+        _flowHtmlSave(flowOf(input), {when: "weekly", days});
+    });
+    body.querySelectorAll(".flow-html-view").forEach(select => select.onchange = () => {
+        const view = (state.htmlViews || []).find(item => item.key === select.value);
+        if (view) _flowHtmlSave(flowOf(select), {when: "view", view: {database: view.database, schema: view.schema, name: view.name}});
+    });
+    body.querySelectorAll(".flow-html-run").forEach(button => button.onclick = async () => {
+        const flow = flowOf(button), script = state.htmlReports?.script_name || "refresh_and_deploy.py";
+        if (!window.confirm(`Refresh "${flow.name}" now?\n\nMetronome pulls the repository, then runs ${script}, which can commit and push the report.`)) return _flowHtmlSay("Run cancelled. Nothing was queued.");
+        button.disabled = true;
+        try {
+            await apiPost(`/api/flows/${flow.id}/run`);
+            _flowHtmlSay(`Refresh of ${flow.name} queued. Its line shows the result; Run history has the stages and console.`, "success");
+        } catch (err) { _flowHtmlSay(`${flow.name} not queued: ${err.message}`, "failure"); button.disabled = false; }
+        _flowHtmlPoll();
+    });
+    // Stop, Run history and Remove are the Flows list's own buttons; come back here afterwards.
+    body.querySelectorAll(".flow-delete").forEach(button => button.addEventListener("click", () => { window._flowsReturnView = "html"; }));
+    for (const button of body.getElementsByClassName("flow-stop")) button.addEventListener("click", () => setTimeout(_flowHtmlPoll, 1500));
 }
 
 function _flowBuilderHtml(catalog, existing = null) {
     if (existing?.id) existing = {...window._flowsState?.flows?.find(flow => flow.id === existing.id), ...existing};
-    if (existing?.html_report || existing?._source_type === "html") {
-        return _flowHtmlReportBuilderHtml(existing);
-    }
     if (["outlook", "file"].includes(existing?.source_type || existing?._source_type)) {
         return _flowOutlookBuilderHtml(existing);
     }
@@ -12360,7 +12471,7 @@ function _flowRunsHtml(runs) {
         const resumable = sourceType === "portal"
             && ["failed", "cancelled"].includes(run.status)
             && doneFiles > 0 && doneFiles < totalFiles;
-        return `<tr><td>#${run.id}<small>${esc(timeAgo(run.created_at))}</small></td><td>${esc(run.flow_name)}</td><td>${_flowStatusBadge(run.status)}</td><td>${esc(run.requested_by || run.trigger_type)}</td><td>${esc(run.worker_id || "Waiting")}<small>${workerMode}</small></td><td>${duration === null ? "Pending" : _flowDuration(duration)}<small>${_flowTimingSummary(run.timings)}</small></td><td>${run.error ? `<span class="flow-error">${esc(run.error)}</span>` : esc(run.progress?.message || `${artifacts.length} file(s)`)}${run.view_refresh ? `<small>${run.view_refresh.deferred_to_pipeline ? "Materialized views refresh in the parent pipeline" : `Materialized views: ${run.view_refresh.completed} of ${run.view_refresh.total} refreshed${run.view_refresh.sql_committed ? " · SQL insertion committed" : ""}`}</small>` : ""}${run.email ? `<small class="flow-email-status ${esc(run.email.status || "none")}">${esc(_flowEmailStatusText(run.email))}</small>` : ""}${run.html_report ? `<small class="flow-html-mode-label ${run.html_report.publishes ? "live" : "dry-run"}">${esc(run.html_report.history)}</small>` : ""}${sourceType === "python" ? `<small>Exit: ${esc(run.live?.processes?.[0]?.exit_code ?? (run.status === "succeeded" ? 0 : "—"))} · Last stage: ${esc(run.live?.stage || "—")}</small>` : ""}</td><td class="flow-row-actions">${resumable ? `<button class="btn-sm flow-resume" data-id="${run.id}" title="Queue a run that skips the ${doneFiles} file(s) already saved">Resume · ${doneFiles} of ${totalFiles} saved</button>` : ""}${run.view_refresh?.retry?.status === "eligible" ? `<button class="btn-sm flow-retry-views" data-id="${run.id}" title="${esc(run.view_refresh.retry.message)}">Retry view refresh</button>` : ""}<a class="btn-sm btn-outline" href="/flow-runs/${run.id}" target="_blank" rel="noopener">Expanded logs</a></td></tr>`;
+        return `<tr><td>#${run.id}<small>${esc(timeAgo(run.created_at))}</small></td><td>${esc(run.flow_name)}</td><td>${_flowStatusBadge(run.status)}</td><td>${esc(run.requested_by || run.trigger_type)}</td><td>${esc(run.worker_id || "Waiting")}<small>${workerMode}</small></td><td>${duration === null ? "Pending" : _flowDuration(duration)}<small>${_flowTimingSummary(run.timings)}</small></td><td>${run.error ? `<span class="flow-error">${esc(run.error)}</span>` : esc(run.progress?.message || `${artifacts.length} file(s)`)}${run.view_refresh ? `<small>${run.view_refresh.deferred_to_pipeline ? "Materialized views refresh in the parent pipeline" : `Materialized views: ${run.view_refresh.completed} of ${run.view_refresh.total} refreshed${run.view_refresh.sql_committed ? " · SQL insertion committed" : ""}`}</small>` : ""}${run.email ? `<small class="flow-email-status ${esc(run.email.status || "none")}">${esc(_flowEmailStatusText(run.email))}</small>` : ""}${run.html_report ? `<small class="flow-html-mode-label">${esc(run.html_report.history)}</small>` : ""}${sourceType === "python" ? `<small>Exit: ${esc(run.live?.processes?.[0]?.exit_code ?? (run.status === "succeeded" ? 0 : "—"))} · Last stage: ${esc(run.live?.stage || "—")}</small>` : ""}</td><td class="flow-row-actions">${resumable ? `<button class="btn-sm flow-resume" data-id="${run.id}" title="Queue a run that skips the ${doneFiles} file(s) already saved">Resume · ${doneFiles} of ${totalFiles} saved</button>` : ""}${run.view_refresh?.retry?.status === "eligible" ? `<button class="btn-sm flow-retry-views" data-id="${run.id}" title="${esc(run.view_refresh.retry.message)}">Retry view refresh</button>` : ""}<a class="btn-sm btn-outline" href="/flow-runs/${run.id}" target="_blank" rel="noopener">Expanded logs</a></td></tr>`;
     }).join("");
     return controls + `<div class="flow-table-wrap"><table class="flow-table"><thead><tr><th>Run</th><th>Flow</th><th>Status</th><th>Requested</th><th>Worker</th><th>Duration</th><th>Result</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>${state.runsPageFull ? '<p><button type="button" class="btn-secondary" id="flow-runs-more">Show more</button></p>' : ""}`;
 }
@@ -12388,9 +12499,8 @@ async function renderFlows() {
         api("/api/flows/scans"), api("/api/flows/estimates"), api("/api/flows/sql/catalog"), api("/api/people"),
         api("/api/system/remote-flow-control").catch(() => null),
     ]);
-    // Only an HTML report builder needs the controller settings; Create flow
-    // reads them again when that card is chosen.
-    const htmlReports = flows.some(flow => flow.html_report) ? await _flowLoadHtmlSettings() : null;
+    // The HTML Reports tab loads its own settings and views when it opens.
+    const htmlReports = null;
     window._remoteFlowControlStatus = remoteControl;
     let scanEvents = [];
     if (scans[0]) {
@@ -12404,8 +12514,8 @@ async function renderFlows() {
     };
     return `
         <div class="page-header flow-page-header"><div><h1>Flows</h1><p class="subtitle">Acquire data from files, Outlook, Python scripts, or website reports, and refresh HTML reports, on the authenticated BI desktop.</p></div><button class="btn-primary" id="flow-create">Create flow</button></div>
-        <div class="flow-tabs" role="tablist" aria-label="Flow views"><button id="flow-tab-list" class="active" role="tab" aria-selected="true" aria-controls="flow-workspace" data-flow-view="list">Flows</button><button id="flow-tab-catalog" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="catalog">Catalog</button><button id="flow-tab-runs" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="runs">Run history</button><button id="flow-tab-settings" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="settings">Settings</button></div>
-        <div id="flow-workspace" role="tabpanel" aria-labelledby="flow-tab-list">${_flowListHtml(flows, workers, catalog, runs)}</div>`;
+        <div class="flow-tabs" role="tablist" aria-label="Flow views"><button id="flow-tab-list" class="active" role="tab" aria-selected="true" aria-controls="flow-workspace" data-flow-view="list">Flows</button><button id="flow-tab-html" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="html">HTML Reports</button><button id="flow-tab-catalog" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="catalog">Catalog</button><button id="flow-tab-runs" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="runs">Run history</button><button id="flow-tab-settings" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="settings">Settings</button></div>
+        <div id="flow-workspace" role="tabpanel" aria-labelledby="flow-tab-list">${_flowListHtml(flows.filter(flow => !flow.html_report), workers, catalog, runs)}</div>`;
 }
 
 window._flowBuilderDrafts = new Map();
@@ -12435,11 +12545,17 @@ function _flowShowView(view, payload = null) {
         }).catch(error => { if (workspace.isConnected) workspace.textContent = error.message; });
         return;
     }
+    clearTimeout(state.htmlTimer);
+    if (view === "html") {
+        workspace.innerHTML = '<p role="status">Loading HTML reports…</p>';
+        _flowOpenHtmlReports().catch(error => { if (workspace.isConnected && state.view === "html") workspace.textContent = error.message; });
+        return;
+    }
     if (view === "catalog") workspace.innerHTML = _flowCatalogHtml(state.catalog, state.scans, state.estimates, state.workers);
     else if (view === "runs") workspace.innerHTML = _flowRunsHtml(state.runs);
     else if (view === "source-picker") workspace.innerHTML = _flowSourcePickerHtml(state.catalog);
     else if (view === "builder") workspace.innerHTML = _flowBuilderHtml(state.catalog, payload);
-    else workspace.innerHTML = _flowListHtml(state.flows, state.workers, state.catalog, state.activity?.active_runs || state.runs);
+    else workspace.innerHTML = _flowListHtml(state.flows.filter(flow => !flow.html_report), state.workers, state.catalog, state.activity?.active_runs || state.runs);
     _bindFlowWorkspace();
     if (view === "builder" && payload?.id && !_flowCanEdit(payload)) _flowLockBuilder(payload);
     if (view === "list") {
@@ -12553,8 +12669,6 @@ function _flowPatchActivity(activity) {
         const stop = row.querySelector(".flow-stop");
         start.textContent = run?.status === "queued" ? "Start now" : run ? "Running" : (start.dataset.idleLabel || "Run");
         if (!start.dataset.busy) start.disabled = !!run && run.status !== "queued";
-        const dryRun = row.querySelector(".flow-dry-run");
-        if (dryRun) dryRun.disabled = !!run;
         stop.hidden = !run;
         if (!stop.dataset.busy) stop.disabled = false;
     });
@@ -12775,31 +12889,6 @@ function _flowCollectBuilder() {
             file_format: "auto", browser_mode: "headless", start_week: null, end_week: null,
             asap_download_type: null, export_report_title: null, export_filter_details: null,
             filename_template: null,
-        };
-    }
-    if (form?.dataset.sourceType === "html") {
-        // The server builds the controller command; scripts and Python are never sent.
-        return {
-            ...shared, source_type: "python",
-            html_report: {
-                report_key: $("#flow-html-report-key")?.value || "",
-                mode: document.querySelector('input[name="flow-html-mode"]:checked')?.value || "dry_run",
-                repository_url: ($("#flow-html-repository")?.value || "").trim(),
-                site_url: ($("#flow-html-site")?.value || "").trim(),
-            },
-            python_scripts: [], python_script_arguments: [], python_script_values: [],
-            python_run_mode: "run", python_interpreter: null,
-            python_timeout_minutes: Number($("#flow-python-timeout")?.value || 60),
-            file_format: "csv", filename_template: "run-only.csv", output_mode: "run_folders",
-            sql_handoff_enabled: false, email_delivery: {enabled: false, recipients: []},
-            post_sql_refresh: {mode: "off", views: []},
-            transform_enabled: false, transform_script_path: null,
-            outlook_subject_contains: null, local_file_path: null, local_file_worksheet: null, excel_worksheets: null,
-            site_id: null, report_id: null, export_views: [], download_links: [], selections: {},
-            download_mode: "single", period_strategy: "none", window_weeks: null,
-            browser_mode: "headless", start_week: null, end_week: null,
-            asap_download_type: null, export_report_title: null, export_filter_details: null,
-            target_folder: null,
         };
     }
     if (form?.dataset.sourceType === "python") {
@@ -13102,7 +13191,6 @@ function _flowBuildSteps(form) {
     form.dataset.stepsReady = "1";
     const section = id => form.querySelector(`#${id}`)?.closest(".flow-form-section");
     const python = form.dataset.sourceType === "python";
-    const html = form.dataset.sourceType === "html";
     const source = section("flow-name"), transform = section("flow-transform-enabled"), schedule = section("flow-schedule-type"), owner = section("flow-owner-help");
     const download = python ? null : section("flow-file-format");
     const recorded = form.querySelector('#flow-execution-method')?.value === 'recorded';
@@ -13124,13 +13212,7 @@ function _flowBuildSteps(form) {
     form.querySelectorAll('.flow-section-head').forEach(heading => heading.remove());
 
     let groups;
-    if (html) {
-        groups = [
-            ["source", "HTML report", [source]],
-            ["controller", "Controller", [form.querySelector("#flow-html-controller-section")]],
-            ["schedule", "Schedule and owner", [schedule, owner]],
-        ];
-    } else if (python) {
+    if (python) {
         // Python Flows keep their Output choice (final file or SQL table) together;
         // the radio decides which of the two field groups stays visible.
         const output = form.querySelector("#flow-python-output")?.closest(".flow-form-section");
@@ -13414,11 +13496,7 @@ function _bindFlowWorkspace() {
     $("#flow-source-outlook")?.addEventListener("click", () => _flowShowView("builder", { _source_type: "outlook" }));
     $("#flow-source-file")?.addEventListener("click", () => _flowShowView("builder", { _source_type: "file" }));
     $("#flow-source-python")?.addEventListener("click", () => _flowShowView("builder", { _source_type: "python" }));
-    $("#flow-source-html")?.addEventListener("click", async event => {
-        event.currentTarget.disabled = true;
-        window._flowsState.htmlReports = await _flowLoadHtmlSettings();
-        _flowShowView("builder", { _source_type: "html" });
-    });
+    $("#flow-source-html")?.addEventListener("click", () => _flowShowView("html"));
     $("#flow-source-record")?.addEventListener("click", () => FlowRecordings.create());
     $("#flow-record-review")?.addEventListener("click", () => FlowRecordings.open(Number($("#flow-builder-form").dataset.id), _flowCollectBuilder()));
     $("#flow-source-portal")?.addEventListener("click", () => _flowShowView("builder"));
@@ -13501,16 +13579,7 @@ function _bindFlowWorkspace() {
         if (flow) _flowDeleteDialog(flow);
     });
     document.querySelectorAll(".flow-enabled-switch").forEach(input => input.onchange = async () => { const enabled = input.checked; input.disabled = true; try { const updated = await apiPatch(`/api/flows/${input.dataset.id}/enabled`, { enabled }); const flow = state.flows.find(item => item.id === updated.id); Object.assign(flow, updated); input.disabled = false; toast(enabled ? "Flow activated" : "Flow paused"); } catch (err) { input.checked = !enabled; input.disabled = false; toast("Flow status not changed: " + err.message); } });
-    document.querySelectorAll(".flow-dry-run").forEach(button => button.onclick = async () => {
-        const flow = state.flows.find(item => item.id === Number(button.dataset.id));
-        button.disabled = true;
-        try {
-            await apiPost(`/api/flows/${button.dataset.id}/run?dry_run=true`);
-            toast(`Dry run queued for ${flow?.html_report?.report_key || "the report"}. Nothing will be published.`);
-        } catch (err) { toast("Dry run not queued: " + err.message); }
-        finally { button.disabled = false; _flowRefreshActivity(); }
-    });
-    document.querySelectorAll(".flow-run").forEach(button => button.onclick = async () => { const flow = state.flows.find(item => item.id === Number(button.dataset.id)); if (!_flowConfirmHtmlRun(flow, false)) return; button.disabled = true; button.dataset.busy = "true"; try { await apiPost(`/api/flows/${button.dataset.id}/run`); toast(flow?.html_report ? (flow.html_report.mode === "live" ? `Run queued. The controller refreshes ${flow.html_report.report_key} and publishes it to GitHub.` : `Dry run queued for ${flow.html_report.report_key}. Nothing will be published.`) : flow?.source_type === "python" ? (flow.python_run_mode === "run" ? "Run queued. The scripts start in the signed-in Windows session, as they would from PowerShell." : "Run queued. The worker will run the Python scripts in order.") : flow?.source_type === "file" ? "Run queued. The worker will read the configured file and force a new snapshot." : flow?.source_type === "outlook" ? "Run queued. The worker will check the signed-in user's Outlook Inbox." : flow?.browser_mode === "headed" ? "Run queued. The selected browser is opening in the BI desktop." : "Run queued for the background worker"); } catch (err) { toast("Run not queued: " + err.message); button.disabled = false; } finally { delete button.dataset.busy; button.disabled = false; _flowRefreshActivity(); } });
+    document.querySelectorAll(".flow-run").forEach(button => button.onclick = async () => { const flow = state.flows.find(item => item.id === Number(button.dataset.id)); button.disabled = true; button.dataset.busy = "true"; try { await apiPost(`/api/flows/${button.dataset.id}/run`); toast(flow?.source_type === "python" ? (flow.python_run_mode === "run" ? "Run queued. The scripts start in the signed-in Windows session, as they would from PowerShell." : "Run queued. The worker will run the Python scripts in order.") : flow?.source_type === "file" ? "Run queued. The worker will read the configured file and force a new snapshot." : flow?.source_type === "outlook" ? "Run queued. The worker will check the signed-in user's Outlook Inbox." : flow?.browser_mode === "headed" ? "Run queued. The selected browser is opening in the BI desktop." : "Run queued for the background worker"); } catch (err) { toast("Run not queued: " + err.message); button.disabled = false; } finally { delete button.dataset.busy; button.disabled = false; _flowRefreshActivity(); } });
     document.querySelectorAll(".flow-stop").forEach(button => button.onclick = async () => { button.disabled = true; button.dataset.busy = "true"; try { const result = await apiPost(`/api/flows/${button.dataset.id}/stop`); toast(result.message || "Run stopped"); } catch (err) { toast("Run not stopped: " + err.message); button.disabled = false; } finally { delete button.dataset.busy; button.disabled = false; _flowRefreshActivity(); } });
     document.querySelectorAll(".flow-retry-views").forEach(button => button.onclick = async () => { button.disabled = true; try { const result = await apiPost(`/api/flows/runs/${button.dataset.id}/retry-views`); toast(`View refresh queued - ${result.remaining_views} view(s) left; SQL insertion is not repeated`); await navigate("flows"); } catch (err) { toast("View refresh not queued: " + err.message); button.disabled = false; } });
     document.querySelectorAll(".flow-resume").forEach(button => button.onclick = async () => { button.disabled = true; try { const result = await apiPost(`/api/flows/runs/${button.dataset.id}/resume`); toast(`Resume queued - skipping ${result.skipped_files} saved file(s)`); await navigate("flows"); } catch (err) { toast("Resume not queued: " + err.message); button.disabled = false; } });
@@ -14051,7 +14120,6 @@ function _bindFlowWorkspace() {
         }); syncMethod();
     }
     _flowBuildSteps($("#flow-builder-form"));
-    _flowBindHtmlReportBuilder($("#flow-builder-form"));
     const pythonForm = $("#flow-builder-form")?.dataset.sourceType === "python" ? $("#flow-builder-form") : null;
     if (pythonForm) {
         pythonForm.querySelectorAll('input[name="flow-python-mode"]').forEach(radio => radio.addEventListener("change", () => {
@@ -14083,6 +14151,7 @@ function _bindFlowWorkspace() {
 function bindFlowsPage() {
     _flowRefreshActivity();
     document.querySelectorAll(".flow-tabs button").forEach(button => button.onclick = () => _flowShowView(button.dataset.flowView));
+    if (window._flowsReturnView) { const view = window._flowsReturnView; delete window._flowsReturnView; _flowShowView(view); }
     $("#flow-create")?.addEventListener("click", () => _flowShowView("source-picker"));
     _bindFlowWorkspace();
     _flowOpenWorksheetRecovery();
