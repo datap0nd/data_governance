@@ -141,6 +141,40 @@ def test_run_job_uses_the_session_environment_project_env_and_exact_arguments(tm
     assert list(scheduler.spool.iterdir()) == []
 
 
+def test_session_script_gets_the_flow_owners_github_token_read_from_the_settings_file(tmp_path, scheduler):
+    # The signed-in session has its own variable of that name; it must not win.
+    scheduler.environment.update(METRONOME_GITHUB_TOKEN="from the session", DG_USER_GITHUB_TOKEN_9="session copy")
+    env_file = tmp_path / ".env"
+    env_file.write_text("DG_USER_GITHUB_TOKEN_7=maya-fictional-token\nDG_USER_GITHUB_TOKEN_8=omar-fictional-token\n",
+                        encoding="utf-8")
+    script = tmp_path / "sync.py"
+    script.write_text(
+        "import json, os\n"
+        "print(json.dumps({'token': os.environ.get('METRONOME_GITHUB_TOKEN'),\n"
+        "    'owner': os.environ.get('METRONOME_FLOW_OWNER_ID'),\n"
+        "    'others': sorted(k for k in os.environ if k.startswith('DG_USER_GITHUB_TOKEN_'))}))\n",
+        encoding="utf-8",
+    )
+
+    def run(owner_id):
+        job = {"flow": {"name": "Repo sync", "owner_person_id": owner_id}, "python_source": {
+            "enabled": True, "mode": "run", "scripts": [str(script)], "arguments": [], "values": [],
+            "interpreter": sys.executable, "timeout_seconds": 60,
+        }}
+        events = []
+        flow_worker.execute_python_run_job(
+            job, lambda status, detail: events.append(detail), run_id=42,
+            script_observer_factory=ProcessTreeObserver,
+            desktop_session_factory=lambda: DesktopSession(scheduler.spool, start=scheduler, env_file=env_file),
+        )
+        # The step request on disk names the owner; the launcher reads the token itself.
+        return json.loads(events[3]["stdout"])
+
+    assert run(7) == {"token": "maya-fictional-token", "owner": "7", "others": []}
+    assert run(None) == {"token": None, "owner": None, "others": []}
+    assert run(11) == {"token": None, "owner": "11", "others": []}
+
+
 def test_missing_later_script_fails_in_the_session_before_the_first_one_runs(tmp_path, scheduler):
     marker = tmp_path / "ran.txt"
     first = tmp_path / "first.py"

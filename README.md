@@ -355,6 +355,16 @@ Changing a person's SQL username clears their saved password. Deleting a user
 removes their password and sign-ins, keeps their Flows and makes those Flows
 unassigned.
 
+Each person can also save a GitHub Enterprise token: **Add GitHub token** on
+their own row, or the host PC saves it in their profile. It is kept in `.env` as
+`DG_USER_GITHUB_TOKEN_<person id>`, shows only as asterisks and is removed with
+the user. The Python scripts of a Flow that person owns read it from the
+environment variable `METRONOME_GITHUB_TOKEN`; see
+[Python-script Flows](docs/python_script_flows.md#github-token). Someone working
+with a coding assistant gives it Metronome's address: the page points the
+assistant to `/llms.txt`, which explains how to reference the token and never
+contains it.
+
 A Flow belongs to the person who created it. Its owner and the host PC can
 change it; everyone else can view and run it. The host PC can create a Flow for
 anyone and reassign any Flow from the owner list in **Flows** or in the builder,
@@ -513,6 +523,7 @@ Set by `setup.ps1`; override them only for a manual run.
 | `PGHOST`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | Read-only probe connection to PostgreSQL |
 | `DG_UPLOAD_PGHOST`, `DG_UPLOAD_PGPORT`, `DG_UPLOAD_PGDATABASE`, `DG_UPLOAD_PGUSER`, `DG_UPLOAD_PGPASSWORD` | Separate write credentials used only by Flow SQL handoffs; the user and password apply to unassigned Flows |
 | `DG_USER_SQL_PASSWORD_<person id>` | A person's SQL password, saved by the host PC from Users; assigned Flows sign in with it |
+| `DG_USER_GITHUB_TOKEN_<person id>` | A person's GitHub Enterprise token, saved from Users; Python scripts of Flows that person owns read it as `METRONOME_GITHUB_TOKEN` |
 | `DG_PORTAL_USER`, `DG_PORTAL_PASSWORD` | The company sign-on Flow workers use for ASAP and GSCM, in plain text. Edited under **System > Settings > Connections > Portal sign-in** or by hand in the settings file; read again at every sign-in |
 
 `endpoint_url.txt`, placed in the project root one level above the code folder,

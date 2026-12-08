@@ -2423,6 +2423,25 @@ def trigger_update(request: Request):
     return _apply_latest_update()
 
 
+@app.get("/llms.txt")
+def serve_agent_guide(request: Request):
+    """How a coding assistant references the user's GitHub token; never the token.
+
+    Someone hands their assistant Metronome's address; the page it fetches
+    points here (see the note at the top of index.html).
+    """
+    from fastapi.responses import PlainTextResponse
+    from app import github_tokens
+
+    identity = request.state.identity
+    saved = bool(identity) and identity["person_id"] in github_tokens.saved_ids()
+    return PlainTextResponse(
+        github_tokens.guide(str(request.base_url), identity, saved),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
+
+
 @app.get("/")
 def serve_panel():
     """Serve the main panel page."""

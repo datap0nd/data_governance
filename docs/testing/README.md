@@ -8,6 +8,7 @@ templates and the result vocabulary.
 
 | Release | What to test | Results |
 | --- | --- | --- |
+| 2026-12-08: GitHub tokens in Users, read by Flow scripts and described at /llms.txt | [Test plan](releases/2026-12-08-user-github-tokens/test-plan.md) | [Test report](releases/2026-12-08-user-github-tokens/test-report.md) |
 | 2026-11-17: HTML report Flows point at any repository | [Test plan](releases/2026-11-17-html-report-any-repository/test-plan.md) | [Test report](releases/2026-11-17-html-report-any-repository/test-report.md) |
 | 2026-11-17: A slow worker start no longer stops setup | [Test plan](releases/2026-11-17-setup-slow-service-start/test-plan.md) | [Test report](releases/2026-11-17-setup-slow-service-start/test-report.md) |
 | 2026-11-17: HTML report refresh Flows, their stages and their place in Reports | [Test plan](releases/2026-11-17-html-report-refresh/test-plan.md) | [Test report](releases/2026-11-17-html-report-refresh/test-report.md) |

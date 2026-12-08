@@ -2230,6 +2230,8 @@ def _build_job(db, flow_id: int, *, force_reprocess: bool = False, recording_dra
             "execution_method": flow.get('execution_method', 'catalog'),
             "source_type": source_type,
             "folder": flow.get("flow_folder"),
+            # Whose GitHub token the Flow's Python scripts are handed.
+            "owner_person_id": flow.get("owner_person_id"),
         },
         "site": {
             "id": flow["site_id"], "name": flow["site_name"],

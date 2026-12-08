@@ -53,6 +53,14 @@ OUTPUT_TAIL_CHARS = 4000
 EMAIL_DIR_NAME = "email"
 EMAIL_BODY_NAME = "body.html"
 
+# Each person saves a GitHub Enterprise token in Users; the settings file
+# keeps it as DG_USER_GITHUB_TOKEN_<person id>. A script never reads that
+# name: every step is handed its Flow owner's token as METRONOME_GITHUB_TOKEN,
+# and nobody else's.
+PERSON_GITHUB_TOKEN_PREFIX = "DG_USER_GITHUB_TOKEN_"
+GITHUB_TOKEN_VARIABLE = "METRONOME_GITHUB_TOKEN"
+OWNER_VARIABLE = "METRONOME_FLOW_OWNER_ID"
+
 ARGUMENT_TOKEN_RE = re.compile(r"\{(flow|run_id|date|value)\}")
 VALUE_TOKEN = "{value}"
 
@@ -387,6 +395,37 @@ def describe(scripts: list[str], arguments=None, values=None) -> str:
     return " → ".join(parts)
 
 
+def github_token_setting(person_id) -> str:
+    """The settings-file name holding one person's GitHub token."""
+    return f"{PERSON_GITHUB_TOKEN_PREFIX}{int(person_id)}"
+
+
+def owner_variables(owner_id) -> dict:
+    """The variable naming the Flow's owner; nothing for an unassigned Flow."""
+    return {OWNER_VARIABLE: str(int(owner_id))} if owner_id else {}
+
+
+def with_owner_github_token(environment: dict) -> dict:
+    """``environment`` with the Flow owner's GitHub token as ``METRONOME_GITHUB_TOKEN``.
+
+    The owner is the person ``METRONOME_FLOW_OWNER_ID`` names. Every saved
+    token is taken out first, so a script is handed its owner's token and no
+    one else's. An unassigned Flow, or an owner without a saved token, gets no
+    variable at all: the script fails on the missing name instead of running
+    with someone else's access.
+    """
+    owner = str(environment.get(OWNER_VARIABLE) or "")
+    token = environment.get(PERSON_GITHUB_TOKEN_PREFIX + owner) if owner.isdigit() else None
+    result = {
+        key: value for key, value in environment.items()
+        if not str(key).upper().startswith(PERSON_GITHUB_TOKEN_PREFIX)
+        and str(key).upper() != GITHUB_TOKEN_VARIABLE
+    }
+    if token:
+        result[GITHUB_TOKEN_VARIABLE] = token
+    return result
+
+
 def script_command(script: Path, input_path: Path | None, output_path: Path, arguments=()) -> list[str]:
     """The command line: the owner's arguments come right after the script, before Metronome's flags."""
     command = [sys.executable, str(script), *[str(item) for item in arguments or ()]]
@@ -397,8 +436,11 @@ def script_command(script: Path, input_path: Path | None, output_path: Path, arg
 
 
 def step_environment(base: dict, *, input_path, output_path, results_dir, step, steps,
-                     output_format, flow_name, run_id, inputs=None, value=None, email_dir=None) -> dict:
+                     output_format, flow_name, run_id, inputs=None, value=None, email_dir=None,
+                     owner_id=None) -> dict:
     environment = dict(base)
+    environment.pop(OWNER_VARIABLE, None)
+    environment.update(owner_variables(owner_id))
     environment.pop("METRONOME_FLOW_INPUT", None)
     environment.pop("METRONOME_FLOW_INPUTS", None)
     environment.pop("METRONOME_FLOW_EMAIL_DIR", None)
@@ -419,7 +461,7 @@ def step_environment(base: dict, *, input_path, output_path, results_dir, step, 
         environment["METRONOME_FLOW_INPUTS"] = os.pathsep.join(str(item) for item in inputs)
     if email_dir is not None:
         environment["METRONOME_FLOW_EMAIL_DIR"] = str(email_dir)
-    return environment
+    return with_owner_github_token(environment)
 
 
 def _checksum(path: Path) -> str:
@@ -596,7 +638,8 @@ def run_scripts(scripts: list[Path], final_outputs, steps_folder: Path, *, envir
                 flow_name: str, run_id: int, output_format: str, arguments=None, values=None,
                 date: str | None = None, timeout_seconds: int = SCRIPT_TIMEOUT_SECONDS,
                 progress=None, step_result=None, observer_factory=None,
-                on_line=None, on_tick=None, stop_requested=None, email_dir=None) -> list[dict]:
+                on_line=None, on_tick=None, stop_requested=None, email_dir=None,
+                owner_id=None) -> list[dict]:
     """Run every script row in order, once per value; each run must write its ``--output``.
 
     ``final_outputs`` holds one reserved final path per run of the last row (a
@@ -672,6 +715,7 @@ def run_scripts(scripts: list[Path], final_outputs, steps_folder: Path, *, envir
             step=index, steps=total, output_format=output_format, flow_name=flow_name, run_id=run_id,
             inputs=row_outputs.get(run["row"] - 1), value=run["value"],
             email_dir=email_dir if run["row"] == last_row else None,
+            owner_id=owner_id,
         )
         started = time.perf_counter()
         try:
@@ -713,12 +757,18 @@ def run_scripts(scripts: list[Path], final_outputs, steps_folder: Path, *, envir
 # File-producing variables that a run-only script must never inherit.
 RUN_MODE_STALE_VARIABLES = ("METRONOME_FLOW_OUTPUT", "METRONOME_FLOW_INPUT", "METRONOME_FLOW_INPUTS",
                             "METRONOME_FLOW_RESULTS_DIR", "METRONOME_FLOW_OUTPUT_FORMAT",
-                            "METRONOME_FLOW_EMAIL_DIR")
+                            "METRONOME_FLOW_EMAIL_DIR", OWNER_VARIABLE)
 
 
-def run_variables(*, flow_name, run_id, step, steps, value=None) -> dict:
-    """What Metronome sets for one run-only step, on top of the script's environment."""
+def run_variables(*, flow_name, run_id, step, steps, value=None, owner_id=None) -> dict:
+    """What Metronome sets for one run-only step, on top of the script's environment.
+
+    They name the Flow's owner, never the owner's GitHub token: the process
+    that starts the script reads the token from the settings file itself
+    (``run_environment``), so it is not written into a step request.
+    """
     return {
+        **owner_variables(owner_id),
         "METRONOME_FLOW_MODE": "run", "METRONOME_FLOW_NAME": str(flow_name),
         "METRONOME_FLOW_RUN_ID": str(run_id), "METRONOME_FLOW_STEP": str(step),
         "METRONOME_FLOW_STEPS": str(steps),
@@ -730,12 +780,12 @@ def run_variables(*, flow_name, run_id, step, steps, value=None) -> dict:
 
 
 def run_environment(base: dict, variables: dict) -> dict:
-    """``base`` without stale file-producing variables, plus one step's ``variables``."""
+    """``base`` without stale variables, plus one step's ``variables`` and its owner's GitHub token."""
     environment = dict(base)
     for key in RUN_MODE_STALE_VARIABLES:
         environment.pop(key, None)
     environment.update(variables)
-    return environment
+    return with_owner_github_token(environment)
 
 
 def run_scripts_only(scripts: list[Path], *, environment: dict, flow_name: str,
@@ -743,7 +793,7 @@ def run_scripts_only(scripts: list[Path], *, environment: dict, flow_name: str,
                      date: str | None = None, timeout_seconds: int = SCRIPT_TIMEOUT_SECONDS,
                      progress=None, step_result=None, observer_factory=None,
                      on_line=None, on_tick=None, stop_requested=None,
-                     session=None, checksums=None) -> list[dict]:
+                     session=None, checksums=None, owner_id=None) -> list[dict]:
     """Run scripts exactly as typed without requiring or producing any file.
 
     ``session`` starts each step somewhere else instead of as a child of this
@@ -769,7 +819,7 @@ def run_scripts_only(scripts: list[Path], *, environment: dict, flow_name: str,
         split = split_arguments(text)
         command = [interpreter, str(script), *split]
         variables = run_variables(flow_name=flow_name, run_id=run_id, step=index,
-                                  steps=total, value=run["value"])
+                                  steps=total, value=run["value"], owner_id=owner_id)
         checksum = (checksums or {}).get(str(script)) if session is not None else _checksum(script)
         record = {"index": index, "steps": total, "row": run["row"],
                   "script": str(script), "script_name": script.name,

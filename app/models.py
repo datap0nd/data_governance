@@ -456,11 +456,17 @@ class PersonOut(BaseModel):
     created_at: str | None = None
     # Whether the host PC saved a SQL password; the password is never returned.
     sql_password_set: bool = False
+    # Whether a GitHub Enterprise token is saved; the token is never returned.
+    github_token_set: bool = False
     signed_in_computers: int = 0
 
 
 class SqlPasswordWrite(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
+
+class GithubTokenWrite(BaseModel):
+    token: str = Field(min_length=1, max_length=4096)
+
 
 class PersonCreate(BaseModel):
     name: str
