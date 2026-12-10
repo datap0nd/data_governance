@@ -176,3 +176,33 @@ def test_without_sql_username_existing_owner_is_preserved(pg):
     result, _ = pg.load()
     assert 'owner_username' not in result
     assert pg.snapshot()[0] == before[0]
+
+
+def test_view_refresh_preflight_agrees_with_what_postgresql_allows(pg):
+    """The preflight says yes exactly when the server lets this account refresh."""
+    from app import flow_view_refresh
+
+    maintain = int(pg.sql('SHOW server_version_num')[0][0]) >= flow_view_refresh.MAINTAIN_MIN_VERSION
+    names = ['owned_mv', 'granted_mv', 'locked_mv']
+    for name in names:
+        pg.sql(f'CREATE MATERIALIZED VIEW {pg.quote(pg.schema)}.{pg.quote(name)} AS SELECT 1 AS n')
+    # The loader inherits the owner role of the first view and no role of the others.
+    pg.sql(f'ALTER MATERIALIZED VIEW {pg.quote(pg.schema)}.owned_mv OWNER TO {pg.quote(pg.owner)}')
+    for name in names[1:]:
+        pg.sql(f'ALTER MATERIALIZED VIEW {pg.quote(pg.schema)}.{pg.quote(name)} OWNER TO {pg.quote(pg.other)}')
+    if maintain:
+        pg.sql(f'GRANT MAINTAIN ON {pg.quote(pg.schema)}.granted_mv TO {pg.quote(pg.loader)}')
+    views = [{'database': pg.url.database, 'schema': pg.schema, 'name': name} for name in names]
+
+    findings = flow_view_refresh.inspect_views(views)
+    assert [item['owner'] for item in findings] == [pg.owner, pg.other, pg.other]
+    assert [item['can_refresh'] for item in findings] == [True, maintain, False]
+
+    for view, finding in zip(views, findings):
+        if finding['can_refresh']:
+            assert flow_view_refresh.refresh_views([view], lambda detail: None)[0]['status'] == 'succeeded'
+        else:
+            with pytest.raises(RuntimeError, match='cannot refresh'):
+                flow_view_refresh.verify_views([view])
+            with pytest.raises(flow_view_refresh.ViewRefreshError):
+                flow_view_refresh.refresh_views([view], lambda detail: None)

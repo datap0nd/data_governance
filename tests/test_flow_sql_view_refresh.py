@@ -68,6 +68,8 @@ class SqlRefreshDatabase:
                 return SimpleNamespace(
                     fetchall=lambda: [('code', 'YES', None, 'NO', 'NEVER')],
                     fetchone=lambda: ('m', 'flow_writer', True),
+                    # The precheck reads the server version before it asks about permission.
+                    scalar_one=lambda: '160004',
                 )
 
             def close(self):

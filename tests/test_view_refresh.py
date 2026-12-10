@@ -25,11 +25,13 @@ NOW = datetime.now(timezone.utc).isoformat()
 class FakeEngines:
     """Records REFRESH statements per database; optional failures per view."""
 
-    def __init__(self, fail=(), kinds=None, owners=None):
+    def __init__(self, fail=(), kinds=None, owners=None, version=160004, maintain=()):
         self.events = []
         self.fail = set(fail)
         self.kinds = kinds or {}
         self.owners = owners or {}
+        self.version = version
+        self.maintain = set(maintain)
         self.opened = []
 
     def __call__(self, database):
@@ -45,6 +47,9 @@ class FakeEngines:
             def fetchall(self):
                 return []
 
+            def scalar_one(self):
+                return self.row[0]
+
         class Connection:
             def execute(self, statement, params=None):
                 sql = str(statement)
@@ -53,11 +58,17 @@ class FakeEngines:
                     if any(f'"{name}"' in sql for name in engines.fail):
                         raise RuntimeError("canceling statement due to lock timeout")
                     return Result(None)
+                if "server_version_num" in sql:
+                    return Result((str(engines.version),))
                 if "pg_get_userbyid" in sql:
+                    # A server before PostgreSQL 17 rejects the privilege name outright.
+                    if "MAINTAIN" in sql and engines.version < 170000:
+                        raise RuntimeError('unrecognized privilege type: "MAINTAIN"')
                     key = f"{params['schema']}.{params['name']}"
                     if key not in engines.kinds:
                         return Result(None)
-                    return Result((engines.kinds[key], engines.owners.get(key, "flow_writer"), engines.owners.get(key, "flow_writer") == "flow_writer"))
+                    row = (engines.kinds[key], engines.owners.get(key, "flow_writer"), engines.owners.get(key, "flow_writer") == "flow_writer")
+                    return Result(row + (key in engines.maintain,) if "MAINTAIN" in sql else row)
                 return Result(None)
 
             def __enter__(self):
@@ -157,6 +168,36 @@ def test_verification_reports_missing_wrong_kind_and_permission():
     with pytest.raises(RuntimeError, match="before SQL insertion"):
         executor.verify_views([view("bi", "missing")], engine_factory=engines)
     assert not any("REFRESH" in s for _, s in engines.events)
+
+
+def test_maintain_privilege_without_owner_membership_allows_the_refresh():
+    engines = FakeEngines(kinds={"bi.granted_mv": "m", "bi.locked_mv": "m", "bi.granted_view": "v"},
+                          owners={"bi.granted_mv": "dba", "bi.locked_mv": "dba", "bi.granted_view": "dba"},
+                          version=170002, maintain={"bi.granted_mv", "bi.granted_view"})
+    views = [view("bi", "granted_mv"), view("bi", "locked_mv"), view("bi", "granted_view")]
+    findings = executor.inspect_views(views, engine_factory=engines)
+    assert [item["can_refresh"] for item in findings] == [True, False, False]
+    assert findings[0]["owner"] == "dba"
+    assert executor.verify_views([view("bi", "granted_mv")], engine_factory=engines)[0]["can_refresh"] is True
+    problems = executor.verification_problems(findings)
+    assert problems == [
+        "The SQL account cannot refresh analytics.bi.locked_mv; it is owned by dba and the account has no MAINTAIN privilege on it.",
+        "analytics.bi.granted_view is a view, not a materialized view.",
+    ]
+    with pytest.raises(RuntimeError, match="cannot refresh analytics.bi.locked_mv"):
+        executor.verify_views([view("bi", "locked_mv")], engine_factory=engines)
+    assert not any("REFRESH" in s for _, s in engines.events)
+
+
+@pytest.mark.parametrize("version", [140011, 160004])
+def test_servers_before_postgresql_17_are_never_asked_about_maintain(version):
+    engines = FakeEngines(kinds={"bi.sales_mv": "m", "bi.locked_mv": "m"}, owners={"bi.locked_mv": "dba"},
+                          version=version, maintain={"bi.locked_mv"})
+    findings = executor.inspect_views([view("bi", "sales_mv"), view("bi", "locked_mv")], engine_factory=engines)
+    assert [item["can_refresh"] for item in findings] == [True, False]
+    assert not any("MAINTAIN" in s for _, s in engines.events)
+    assert executor.verification_problems(findings) == [
+        "The SQL account cannot refresh analytics.bi.locked_mv; it is owned by dba."]
 
 
 # --------------------------------------------------------------- discovery --
