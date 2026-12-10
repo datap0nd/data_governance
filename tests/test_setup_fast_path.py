@@ -304,3 +304,81 @@ def test_the_bundled_step_succeeds_on_a_python_with_nothing_installed(tmp_path):
     listed = subprocess.run([str(pip), "list", "--format=freeze"], capture_output=True, text=True, timeout=120).stdout.lower()
     assert "pbixray==" in listed and "kaitaistruct==" in listed
     assert "pandas==" not in listed  # left for the requirements step, which has the index
+
+
+# --- The update's file merge ----------------------------------------------
+
+def test_a_file_in_use_does_not_end_the_update_without_a_second_look():
+    source = SETUP.read_text(encoding="utf-8")
+    merge = source[source.index("$MergeAttempts = 4"):source.index("Write-Host \"  Files updated in: $CodeDir\"")]
+    # The copy is repeated after a wait, and stops repeating once it succeeds.
+    assert "foreach ($MergeAttempt in 1..$MergeAttempts)" in merge
+    assert "if ($MergeExitCode -lt 8) { break }" in merge
+    assert "Start-Sleep -Seconds 10" in merge
+    # A failure that leaves every file matching the update is not a failure;
+    # any other names the files and what to do about them.
+    assert "Get-MetronomeUnmergedFiles -Source $Inner.FullName -Destination $CodeDir" in merge
+    assert "$UnmergedFiles.Count -eq 0" in merge
+    assert "could not be replaced in ${CodeDir}" in merge
+    assert "Close any program that has them open, then run setup again." in merge
+    assert 'throw $MergeFailure' in merge
+    # The extracted copy is only removed after the merge was accepted.
+    assert merge.index("throw $MergeFailure") < merge.index("Remove-Item $TempExtract -Recurse -Force")
+    # The auditor reader's service wrapper lives in the code folder too.
+    stop = source[source.index("& $NssmExe stop $AuditorServiceName"):source.index("# Quiesce every installed extra slot")]
+    assert "$ExistingAuditorService.WaitForStatus(" in stop
+
+
+@windows_only
+def test_unmerged_files_are_the_missing_the_different_and_the_unreadable(tmp_path):
+    update, installed = tmp_path / "update", tmp_path / "installed"
+    for folder in (update, installed):
+        (folder / "app" / "static").mkdir(parents=True)
+    for name, new, old in (
+        ("app/same.py", "same", "same"),
+        ("app/static/changed.js", "new", "old"),       # same length, other content
+        ("app/longer.py", "longer text", "short"),
+        ("held.exe", "binary", "binary"),              # in use but identical
+        ("locked.txt", "text", "text"),                # cannot even be read
+    ):
+        (update / name).write_text(new, encoding="ascii")
+        (installed / name).write_text(old, encoding="ascii")
+    (update / "added.py").write_text("new file", encoding="ascii")
+    (installed / "local-only.txt").write_text("operator's own file", encoding="ascii")
+    result = _powershell(_helpers(
+        # A running program holds its file the first way; nothing can read the second.
+        f"$held = [System.IO.File]::Open('{installed / 'held.exe'}', 'Open', 'Read', 'Read'); "
+        f"$locked = [System.IO.File]::Open('{installed / 'locked.txt'}', 'Open', 'ReadWrite', 'None'); "
+        f"try {{ $files = @(Get-MetronomeUnmergedFiles -Source '{update}' -Destination '{installed}') }} "
+        "finally { $held.Close(); $locked.Close() }; "
+        "($files | Sort-Object) -join '|'; "
+        f"$after = @(Get-MetronomeUnmergedFiles -Source '{update}\\' -Destination '{installed}'); "
+        "'after=' + (($after | Sort-Object) -join '|')"
+    ))
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.split()
+    assert lines[0] == "added.py|app\\longer.py|app\\static\\changed.js|locked.txt"
+    # Once nothing holds it, an identical file is no longer listed.
+    assert lines[1] == "after=added.py|app\\longer.py|app\\static\\changed.js"
+
+
+@windows_only
+def test_robocopy_fails_on_a_file_in_use_that_the_second_look_accepts(tmp_path):
+    """The reported failure, reproduced: an identical file in use gives exit code 8 or more."""
+    update, installed = tmp_path / "update", tmp_path / "installed"
+    for folder in (update, installed):
+        folder.mkdir()
+        (folder / "held.exe").write_text("binary", encoding="ascii")
+    (update / "new.py").write_text("new", encoding="ascii")
+    os.utime(update / "held.exe", (1_700_000_000, 1_700_000_000))  # the archive's own file time
+    result = _powershell(_helpers(
+        f"$held = [System.IO.File]::Open('{installed / 'held.exe'}', 'Open', 'Read', 'Read'); "
+        f"try {{ & robocopy.exe '{update}' '{installed}' /E /R:0 /W:0 /NFL /NDL /NJH /NJS /NP | Out-Null; $code = $LASTEXITCODE; "
+        f"$files = @(Get-MetronomeUnmergedFiles -Source '{update}' -Destination '{installed}') }} "
+        "finally { $held.Close() }; "
+        "\"code=$code files=$($files.Count)\""
+    ))
+    assert result.returncode == 0, result.stderr
+    code, files = re.fullmatch(r"code=(\d+) files=(\d+)", result.stdout.strip()).groups()
+    assert int(code) >= 8 and files == "0"
+    assert (installed / "new.py").read_text(encoding="ascii") == "new"
