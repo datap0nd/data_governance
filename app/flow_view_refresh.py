@@ -24,6 +24,8 @@ RETRY_JOB_TYPE = 'view_retry'
 # minutes and let one refresh run up to an hour before giving up on it.
 LOCK_TIMEOUT_MS = 600_000
 STATEMENT_TIMEOUT_MS = 3_600_000
+# REFRESH MATERIALIZED VIEW accepts the MAINTAIN privilege from PostgreSQL 17.
+MAINTAIN_MIN_VERSION = 170000
 
 
 class ViewRefreshError(RuntimeError):
@@ -122,6 +124,11 @@ def inspect_views(views: list[dict], *, engine_factory=None) -> list[dict]:
 
     Returns one record per requested view with ``exists``, ``kind``,
     ``can_refresh`` and ``owner``. Nothing is modified.
+
+    PostgreSQL lets the owner refresh a materialized view, and from version 17
+    also any role holding ``MAINTAIN`` on it (granted directly, through a role,
+    or through ``pg_maintain``). Older servers do not know that privilege name,
+    so it is only asked about where the server reports version 17 or later.
     """
     from sqlalchemy import text
     factory = engine_factory or flow_sql._engine
@@ -134,19 +141,25 @@ def inspect_views(views: list[dict], *, engine_factory=None) -> list[dict]:
                     connection.execute(text('SET TRANSACTION READ ONLY'))
                 except Exception:
                     pass
+                maintain = int(connection.execute(text('SHOW server_version_num')).scalar_one()) >= MAINTAIN_MIN_VERSION
+                permission_sql = (
+                    "SELECT c.relkind, pg_get_userbyid(c.relowner) AS owner, "
+                    "pg_has_role(current_user, c.relowner, 'MEMBER') AS owner_member"
+                    + (", has_table_privilege(c.oid, 'MAINTAIN') AS can_maintain" if maintain else "")
+                    + " FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                      "WHERE n.nspname=:schema AND c.relname=:name"
+                )
                 for view in items:
-                    row = connection.execute(text(
-                        "SELECT c.relkind, pg_get_userbyid(c.relowner) AS owner, "
-                        "pg_has_role(current_user, c.relowner, 'MEMBER') AS owner_member "
-                        "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-                        "WHERE n.nspname=:schema AND c.relname=:name"
-                    ), {'schema': view['schema'], 'name': view['name']}).fetchone()
+                    row = connection.execute(text(permission_sql),
+                                             {'schema': view['schema'], 'name': view['name']}).fetchone()
                     if row is None:
                         findings[view_key(view)] = {**view, 'exists': False, 'kind': None, 'can_refresh': False, 'owner': None}
                         continue
                     kind = {'m': 'materialized_view', 'v': 'view', 'r': 'table', 'p': 'table', 'f': 'foreign_table'}.get(str(row[0]), str(row[0]))
+                    allowed = bool(row[2]) or (maintain and bool(row[3]))
                     findings[view_key(view)] = {**view, 'exists': True, 'kind': kind, 'owner': row[1],
-                                                'can_refresh': kind == 'materialized_view' and bool(row[2])}
+                                                'can_refresh': kind == 'materialized_view' and allowed,
+                                                'maintain_supported': maintain}
         finally:
             engine.dispose()
     return [findings[view_key(view)] for view in views]
@@ -161,7 +174,9 @@ def verification_problems(findings: list[dict]) -> list[str]:
         elif item.get('kind') != 'materialized_view':
             problems.append(f"{name} is a {str(item.get('kind') or 'relation').replace('_', ' ')}, not a materialized view.")
         elif not item.get('can_refresh'):
-            problems.append(f"The SQL account cannot refresh {name}; it is owned by {item.get('owner') or 'another role'}.")
+            owner = item.get('owner') or 'another role'
+            problems.append(f"The SQL account cannot refresh {name}; it is owned by {owner}"
+                            + (' and the account has no MAINTAIN privilege on it.' if item.get('maintain_supported') else '.'))
     return problems
 
 

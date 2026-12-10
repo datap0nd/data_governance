@@ -5,6 +5,7 @@ in [the testing workflow](../README.md); this file is the complete history.
 
 | Release | What to test | Results |
 | --- | --- | --- |
+| 2026-12-10: View refresh check accepts the MAINTAIN privilege | [Test plan](2026-12-10-view-refresh-maintain/test-plan.md) | [Test report](2026-12-10-view-refresh-maintain/test-report.md) |
 | 2026-12-08: HTML reports: live progress on the tab, a local folder for the copies, shallow pulls | [Test plan](2026-12-08-html-report-local-copy/test-plan.md) | [Test report](2026-12-08-html-report-local-copy/test-report.md) |
 | 2026-12-08: HTML Reports tab; Metronome pulls, the repository's script does the rest | [Test plan](2026-12-08-html-reports-tab/test-plan.md) | [Test report](2026-12-08-html-reports-tab/test-report.md) |
 | 2026-12-08: GitHub tokens in Users, read by Flow scripts and described at /llms.txt | [Test plan](2026-12-08-user-github-tokens/test-plan.md) | [Test report](2026-12-08-user-github-tokens/test-report.md) |
