@@ -127,6 +127,33 @@ function Expand-MetronomeArchive {
     }
 }
 
+function Get-MetronomeUnmergedFiles {
+    # The update files that the code folder does not hold yet: missing there,
+    # different there, or unreadable. Robocopy reports a failure for any file it
+    # could not overwrite, including one that is in use and already identical
+    # (a running tools\nssm.exe); only the files listed here block an update.
+    param(
+        [Parameter(Mandatory = $true)][string]$Source,
+        [Parameter(Mandatory = $true)][string]$Destination
+    )
+    $root = (Get-Item -LiteralPath $Source).FullName.TrimEnd('\', '/')
+    $unmerged = @()
+    foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force)) {
+        $relative = $file.FullName.Substring($root.Length).TrimStart('\', '/')
+        $target = Join-Path $Destination $relative
+        try {
+            $installed = Get-Item -LiteralPath $target -Force -ErrorAction Stop
+            if ($installed.Length -eq $file.Length) {
+                # Not Get-FileHash: see Get-MetronomeFileSha256.
+                if ((Get-MetronomeFileSha256 -Path $file.FullName) -eq (Get-MetronomeFileSha256 -Path $installed.FullName)) { continue }
+            }
+        } catch {
+        }
+        $unmerged += $relative
+    }
+    return $unmerged
+}
+
 function Test-MetronomeTaskActionCurrent {
     # True when a registered scheduled task already runs exactly this program,
     # arguments and working folder.

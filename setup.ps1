@@ -511,6 +511,10 @@ if ($existingFlowService) {
 $ExistingAuditorService = Get-Service -Name $AuditorServiceName -ErrorAction SilentlyContinue
 if ($ExistingAuditorService -and $ExistingAuditorService.Status -ne 'Stopped') {
     & $NssmExe stop $AuditorServiceName 2>&1 | Out-Null
+    # Its service wrapper is tools\nssm.exe in the code folder, which the update
+    # replaces. Give it time to exit; the file merge below waits again if needed.
+    try { $ExistingAuditorService.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(30)) }
+    catch { Write-Host "  WARNING: The auditor reader did not stop within 30 seconds. Continuing." -ForegroundColor Yellow }
 }
 
 # Quiesce every installed extra slot, including slots above today's capacity.
@@ -576,9 +580,38 @@ if ($Inner) {
     # Copy-Item does not reliably merge new files into existing nested
     # directories on Windows PowerShell 5. Robocopy /E performs a true merge
     # without /MIR or /PURGE, so it never deletes installed/local files.
-    & robocopy.exe $Inner.FullName $CodeDir /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) {
-        throw "Update file merge failed with robocopy exit code $LASTEXITCODE"
+    # Exit code 8 or more means robocopy could not overwrite a file, almost
+    # always because a process that is still exiting has it open. Wait and
+    # copy again before giving up; a file already copied is skipped.
+    $MergeAttempts = 4
+    $MergeExitCode = 0
+    foreach ($MergeAttempt in 1..$MergeAttempts) {
+        & robocopy.exe $Inner.FullName $CodeDir /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+        $MergeExitCode = $LASTEXITCODE
+        if ($MergeExitCode -lt 8) { break }
+        if ($MergeAttempt -lt $MergeAttempts) {
+            Write-Host "  Some files are still in use (robocopy exit code $MergeExitCode). Trying again in 10 seconds ($MergeAttempt of $MergeAttempts)..." -ForegroundColor Yellow
+            Start-Sleep -Seconds 10
+        }
+    }
+    if ($MergeExitCode -ge 8) {
+        # A file in use that already matches the update is not a failure. Name
+        # the files that really differ so the operator knows what to close.
+        $UnmergedFiles = $null
+        if (Get-Command Get-MetronomeUnmergedFiles -ErrorAction SilentlyContinue) {
+            $UnmergedFiles = @(Get-MetronomeUnmergedFiles -Source $Inner.FullName -Destination $CodeDir)
+        }
+        if ($null -ne $UnmergedFiles -and $UnmergedFiles.Count -eq 0) {
+            Write-Host "  Robocopy reported exit code $MergeExitCode for a file in use, but every file already matches the update. Continuing." -ForegroundColor Yellow
+        } else {
+            $MergeFailure = "Update file merge failed with robocopy exit code $MergeExitCode."
+            if ($UnmergedFiles) {
+                $MergeFailure += " $($UnmergedFiles.Count) file(s) could not be replaced in ${CodeDir}: " + (@($UnmergedFiles | Select-Object -First 10) -join ', ')
+                if ($UnmergedFiles.Count -gt 10) { $MergeFailure += ', ...' }
+                $MergeFailure += ". Close any program that has them open, then run setup again."
+            }
+            throw $MergeFailure
+        }
     }
     Remove-Item $TempExtract -Recurse -Force
 }
