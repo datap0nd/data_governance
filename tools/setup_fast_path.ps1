@@ -144,9 +144,8 @@ function Get-MetronomeUnmergedFiles {
         try {
             $installed = Get-Item -LiteralPath $target -Force -ErrorAction Stop
             if ($installed.Length -eq $file.Length) {
-                $expected = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
-                $actual = (Get-FileHash -LiteralPath $target -Algorithm SHA256 -ErrorAction Stop).Hash
-                if ($expected -eq $actual) { continue }
+                # Not Get-FileHash: see Get-MetronomeFileSha256.
+                if ((Get-MetronomeFileSha256 -Path $file.FullName) -eq (Get-MetronomeFileSha256 -Path $installed.FullName)) { continue }
             }
         } catch {
         }

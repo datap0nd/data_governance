@@ -45,6 +45,11 @@
 - The file that was held on the work PC had not been identified at this
   cutoff. If it differs from the update and stays held, setup still stops,
   now naming it.
+- First pull-request run, head `8817322`: the "Windows verifier contracts" job
+  failed U-02 and U-03. The helper called `Get-FileHash`, which Windows
+  PowerShell could not load in that job, so every file was reported as
+  unmerged. The helper now hashes with `Get-MetronomeFileSha256`, which this
+  file already had for that reason. The retest is the next pull-request run.
 - A first `verify` run named a test that does not exist and ran without
   PowerShell on the path, so it stopped before testing. The command in the
   plan replaced it.
