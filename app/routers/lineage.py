@@ -1,6 +1,6 @@
 import logging
 from fastapi import APIRouter, HTTPException
-from app import html_reports
+from app import html_report_sources, html_reports
 from app.config import PBI_WORKSPACE, UPLOAD_PGHOST, UPLOAD_PGPORT
 from app.database import get_db
 from app.flow_diagnostics import (
@@ -152,6 +152,13 @@ def get_lineage_diagram(report_id: int):
             {"id": r["id"], "table_name": r["table_name"], "source_id": r["source_id"], "source_expression": r["source_expression"]}
             for r in table_rows
         ]
+        # An HTML report's tables are the relations its repository reads; say
+        # where each one was found.
+        html_sources = html_report_sources.lineage_block(db, report_id)
+        if html_sources is not None:
+            found = html_sources.pop("tables")
+            for table in tables:
+                table["html_source"] = found.get(table["table_name"])
 
         # 4. Follow every source dependency reachable from the report.
         # UNION (rather than UNION ALL) makes the closure terminate safely if
@@ -432,6 +439,7 @@ def get_lineage_diagram(report_id: int):
             "site_url": report["site_url"],
         },
         "refresh_flow": refresh_flow,
+        "html_sources": html_sources,
         "pages": pages_list,
         "tables": tables,
         "sources": sources,

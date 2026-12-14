@@ -2072,6 +2072,27 @@ MIGRATIONS = [
     """DELETE FROM app_settings WHERE key IN (
            'html_reports.controller_repository', 'html_reports.controller_script', 'html_reports.report_root',
            'html_reports.arguments', 'html_reports.dry_run_arguments', 'html_reports.live_arguments')""",
+    # What an HTML report reads (app.html_report_sources): relation names its
+    # repository or script reported, each checked against PostgreSQL before it
+    # is linked in report_tables. ``html_sources_json`` says when and from
+    # which run the names were last read.
+    """CREATE TABLE IF NOT EXISTS html_report_references (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        report_id       INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+        reference       TEXT NOT NULL,
+        found_by        TEXT NOT NULL,
+        evidence        TEXT,
+        status          TEXT NOT NULL DEFAULT 'unverified',
+        source_id       INTEGER REFERENCES sources(id) ON DELETE SET NULL,
+        table_name      TEXT,
+        run_id          INTEGER,
+        first_seen_at   TEXT NOT NULL,
+        last_seen_at    TEXT NOT NULL,
+        checked_at      TEXT,
+        UNIQUE(report_id, reference)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_html_report_references_source ON html_report_references(source_id)",
+    "ALTER TABLE reports ADD COLUMN html_sources_json TEXT",
 ]
 
 

@@ -12,6 +12,11 @@ standard library and Git, and does two things:
    top folder. The script does everything else: extract, build, commit, push.
    Its exit code is this process's exit code.
 
+Between the two it reads the pulled files for the PostgreSQL relations the
+report queries and prints them as ``METRONOME_SOURCE`` lines, which is how
+Pipelines learns what an HTML report is built from. Reading never changes a
+file and never stops a refresh.
+
 Git signs in with the Flow owner's token from ``METRONOME_GITHUB_TOKEN``, sent
 as a header for the repository's host only and never written to the remote
 URL, a file or the console. The script inherits that sign-in, so a plain
@@ -25,6 +30,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -35,7 +41,49 @@ from urllib.parse import urlsplit
 
 TOKEN_VARIABLE = "METRONOME_GITHUB_TOKEN"
 STAGE_PREFIX = "METRONOME_STAGE"
+SOURCE_PREFIX = "METRONOME_SOURCE"
 PULL_FAILED = 2
+
+# --- Reading the repository for the relations the report queries -------------
+#
+# The server checks every name against PostgreSQL before it links anything, so
+# this side only has to be generous and bounded: a name that is not a relation
+# is dropped there, and a relation the files never spell out can be declared by
+# the script itself with its own METRONOME_SOURCE line.
+SCAN_SUFFIXES = frozenset((
+    ".py", ".sql", ".ipynb", ".r", ".js", ".mjs", ".cjs", ".ts", ".ps1", ".sh", ".bat", ".cmd",
+    ".yaml", ".yml", ".toml", ".json", ".ini", ".cfg",
+))
+SCAN_SKIPPED_FOLDERS = frozenset((
+    ".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".idea", ".vscode",
+))
+SCAN_MAX_FILES = 3000
+SCAN_MAX_FILE_BYTES = 1_000_000
+SCAN_MAX_SECONDS = 20.0
+SCAN_MAX_NAMES = 400
+SCAN_MAX_PLAIN_NAMES = 100
+SOURCE_LINE_CHARS = 1500
+
+_PART = r'(?:"[A-Za-z0-9_$ -]{1,63}"|[A-Za-z_][A-Za-z0-9_$]{0,62})'
+# A relation after FROM or JOIN, with up to three parts.
+_SQL_RELATION = re.compile(
+    r"\b(from|join)\s+(" + _PART + r"(?:\s*\.\s*" + _PART + r"){0,2})(?![A-Za-z0-9_$])(\s*\(|\s+import\b)?",
+    re.IGNORECASE,
+)
+# A string that is nothing but schema.relation, as in a list of tables.
+_LITERAL_RELATION = re.compile(r"""(['"])([A-Za-z_][A-Za-z0-9_$]{0,62}\.[A-Za-z_][A-Za-z0-9_$]{0,62})\1""")
+# Endings that make a quoted "name.ending" a file or a web address.
+_FILE_ENDINGS = frozenset((
+    "py", "sql", "js", "mjs", "cjs", "ts", "json", "html", "htm", "css", "csv", "tsv", "txt", "md", "xlsx", "xls",
+    "xml", "yml", "yaml", "toml", "ini", "cfg", "log", "png", "jpg", "jpeg", "gif", "svg", "ico", "pdf", "zip",
+    "gz", "parquet", "pkl", "db", "lock", "git", "exe", "bat", "cmd", "ps1", "sh", "ipynb", "r", "env", "map",
+    "com", "net", "org", "io", "dev", "test", "local", "example",
+))
+# Words that follow FROM or JOIN in SQL without being a relation.
+_NOT_RELATIONS = frozenset((
+    "select", "lateral", "unnest", "values", "only", "table", "rows", "generate_series", "import", "the", "a", "an",
+    "this", "that", "it", "each", "all", "which", "where", "with",
+))
 
 
 class RefreshError(RuntimeError):
@@ -178,6 +226,128 @@ def with_commit_identity(folder: Path, environment: dict) -> dict:
     return environment
 
 
+def _relation_name(text: str) -> tuple[str, int]:
+    """``(name, parts)`` as PostgreSQL reads it: unquoted parts in lower case."""
+    parts = []
+    for part in re.findall(_PART, text):
+        bare = part[1:-1] if part.startswith('"') else part.lower()
+        parts.append(bare if re.fullmatch(r"[a-z_][a-z0-9_$]*", bare) else f'"{bare}"')
+    return ".".join(parts), len(parts)
+
+
+def relations_in(text: str) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+    """Relation names in one file's text, each with the line it first appears on.
+
+    Three groups, most certain first: names with a schema after FROM or JOIN,
+    quoted ``"schema.relation"`` strings, and names without a schema after
+    FROM or JOIN.
+    """
+    qualified: dict[str, int] = {}
+    literal: dict[str, int] = {}
+    plain: dict[str, int] = {}
+
+    def line_of(position: int) -> int:
+        return text.count("\n", 0, position) + 1
+
+    for match in _SQL_RELATION.finditer(text):
+        # ``from x import y`` is Python, and ``from f(`` is a function call.
+        if match.group(3):
+            continue
+        name, parts = _relation_name(match.group(2))
+        if parts == 1:
+            if name not in _NOT_RELATIONS:
+                plain.setdefault(name, line_of(match.start(2)))
+        else:
+            qualified.setdefault(name, line_of(match.start(2)))
+    for match in _LITERAL_RELATION.finditer(text):
+        if match.group(2).rsplit(".", 1)[1].lower() in _FILE_ENDINGS:
+            continue
+        name, _parts = _relation_name(match.group(2))
+        if name not in qualified:
+            literal.setdefault(name, line_of(match.start(2)))
+    return qualified, literal, plain
+
+
+def _files_to_read(folder: Path):
+    """The repository's text files, smallest paths first, without what a build or Git put there."""
+    for current, folders, files in os.walk(folder):
+        folders[:] = sorted(name for name in folders if name.lower() not in SCAN_SKIPPED_FOLDERS)
+        for name in sorted(files):
+            if Path(name).suffix.lower() in SCAN_SUFFIXES:
+                yield Path(current) / name
+
+
+def read_relations(folder: Path, *, clock=time.monotonic) -> dict:
+    """Every relation name the repository's files mention, bounded in files, bytes, time and names."""
+    started = clock()
+    groups: tuple[dict, dict, dict] = ({}, {}, {})
+    files_read = skipped = 0
+    stopped = ""
+    for path in _files_to_read(folder):
+        if files_read >= SCAN_MAX_FILES:
+            stopped = f"only the first {SCAN_MAX_FILES} files were read"
+            break
+        if clock() - started > SCAN_MAX_SECONDS:
+            stopped = f"reading stopped after {int(SCAN_MAX_SECONDS)} seconds"
+            break
+        try:
+            if path.is_symlink() or path.stat().st_size > SCAN_MAX_FILE_BYTES:
+                skipped += 1
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            skipped += 1
+            continue
+        files_read += 1
+        relative = path.relative_to(folder).as_posix()
+        for group, found in zip(groups, relations_in(text)):
+            for name, line in found.items():
+                group.setdefault(name, f"{relative}:{line}")
+    qualified, literal, plain = groups
+    names: dict[str, str] = {}
+    for group, limit in ((qualified, SCAN_MAX_NAMES), (literal, SCAN_MAX_NAMES), (plain, SCAN_MAX_PLAIN_NAMES)):
+        for name, place in list(group.items())[:limit]:
+            if len(names) < SCAN_MAX_NAMES:
+                names.setdefault(name, place)
+    found = len(set(qualified) | set(literal) | set(plain))
+    return {"relations": names, "files_read": files_read, "skipped": skipped,
+            "dropped": max(0, found - len(names)), "stopped": stopped}
+
+
+def report_relations(report: str, folder: Path, commit: str) -> None:
+    """Print what the repository reads as METRONOME_SOURCE lines; never raises."""
+    try:
+        result = read_relations(folder)
+        batch: list[dict] = []
+
+        def send() -> None:
+            if batch:
+                say(f"{SOURCE_PREFIX} " + json.dumps(
+                    {"version": 1, "report": report, "found_by": "scan", "relations": batch},
+                    separators=(",", ":")))
+                batch.clear()
+
+        size = 0
+        for name, place in result["relations"].items():
+            item = {"name": name, "file": place[-200:]}
+            cost = len(json.dumps(item)) + 1
+            if batch and size + cost > SOURCE_LINE_CHARS:
+                send()
+                size = 0
+            batch.append(item)
+            size += cost
+        send()
+        say(f"{SOURCE_PREFIX} " + json.dumps({
+            "version": 1, "report": report, "found_by": "scan", "scan": "complete",
+            "commit": commit[:40], "files_read": result["files_read"], "dropped": result["dropped"],
+        }, separators=(",", ":")))
+        note = f"; {result['stopped']}" if result["stopped"] else ""
+        say(f"Read {len(result['relations'])} relation name(s) from {result['files_read']} file(s) "
+            f"for Pipelines{note}.")
+    except Exception as exc:  # reading sources must never stop a refresh
+        say(f"The repository's sources were not read for Pipelines ({exc.__class__.__name__}).")
+
+
 def _is_copy_under(folder: Path, local_root: Path) -> bool:
     """Whether ``folder`` is a repository copy sitting directly inside ``local_root``."""
     try:
@@ -255,6 +425,7 @@ def run(options, folder: Path, local_root: Path | None, pulled: list[Path]) -> i
         return PULL_FAILED
     stage(options.report, "Pull repository", "succeeded", started)
 
+    report_relations(options.report, folder, commit)
     checksum = hashlib.sha256(script.read_bytes()).hexdigest()
     say(f"Running {script_name} at commit {commit[:12]} (SHA-256 {checksum}).")
     name = f"Run {script_name}"

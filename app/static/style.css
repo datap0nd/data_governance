@@ -8300,3 +8300,6 @@ body.remote-flow-control-enabled { padding-top: 32px; }
 .lineage-html-chain small { font-size:.76rem; color:var(--text-secondary); overflow-wrap:anywhere; }
 .lineage-html-chain a, .lineage-html-note a { color:var(--accent); }
 .lineage-html-note { font-size:.8rem; color:var(--text-muted); }
+.lineage-html-note strong { color:var(--text-secondary); font-weight:600; }
+.lineage-html-note code { font-size:.76rem; }
+.lineage-report-header + .lineage-html-report { padding:var(--space-md) 0 0; }

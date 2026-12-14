@@ -25,6 +25,9 @@ field is untrusted: only the version, report, stage name, status and duration
 are read, names are cleaned of anything that looks like a credential, times are
 the worker's own capture times, and nothing a line says can make a run
 succeed. The process exit code alone decides the run's result.
+
+``METRONOME_SOURCE`` lines, which name the relations the report reads, travel
+the same way and are handled by ``app.html_report_sources``.
 """
 from __future__ import annotations
 
@@ -385,8 +388,11 @@ def _parse_stamp(value: Any) -> datetime | None:
 
 
 def empty_state() -> dict:
+    from app import html_report_sources
     return {"version": 1, "watermark": 0, "events": 0, "malformed": 0, "ignored": 0,
-            "overflow": 0, "duplicates": 0, "stages": []}
+            "overflow": 0, "duplicates": 0, "stages": [],
+            # METRONOME_SOURCE lines: the relations this run said the report reads.
+            "sources": html_report_sources.empty_state()}
 
 
 def load_state(raw: Any) -> dict:
@@ -401,6 +407,8 @@ def load_state(raw: Any) -> dict:
                 state[key] = max(0, value[key])
         if isinstance(value.get("stages"), list):
             state["stages"] = [item for item in value["stages"] if isinstance(item, dict)][:MAX_STAGES]
+        from app import html_report_sources
+        state["sources"] = html_report_sources.load_state(value.get("sources"))
     return state
 
 
@@ -409,7 +417,10 @@ def apply_lines(state: dict, lines: list[dict], report_key: str, *, received_at:
 
     Only stdout lines numbered above the watermark are read, so a retried post
     never counts an event twice. Lines are read in their own order.
+    ``METRONOME_SOURCE`` lines go to the run's source record
+    (``app.html_report_sources``) under the same watermark.
     """
+    from app import html_report_sources
     fresh = sorted(
         (line for line in lines if int(line.get("line_no") or 0) > state["watermark"]),
         key=lambda line: int(line.get("line_no") or 0),
@@ -417,6 +428,8 @@ def apply_lines(state: dict, lines: list[dict], report_key: str, *, received_at:
     for line in fresh:
         state["watermark"] = max(state["watermark"], int(line.get("line_no") or 0))
         if line.get("stream") != "stdout":
+            continue
+        if html_report_sources.apply_line(state["sources"], line.get("text") or "", report_key):
             continue
         kind, event = parse_event(line.get("text") or "")
         if kind == "none":
@@ -480,6 +493,7 @@ def summary(job_section_value: dict | None, raw_state: Any, run: dict, *, droppe
     """
     if not isinstance(job_section_value, dict) or not job_section_value.get("report_key"):
         return None
+    from app import html_report_sources
     state = load_state(raw_state)
     status = str(run.get("status") or "")
     terminal = status in TERMINAL
@@ -544,6 +558,7 @@ def summary(job_section_value: dict | None, raw_state: Any, run: dict, *, droppe
         "failed_stages": failed,
         "incomplete_stages": incomplete,
         "notices": notices,
+        "sources": html_report_sources.summary(state["sources"]),
     }
 
 

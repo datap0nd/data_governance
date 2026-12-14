@@ -158,6 +158,7 @@ def _find_or_create_source(
     table: str,
     now: str,
     relation_kind: str = "table",
+    probe_message: str = "Discovered as MV dependency",
 ) -> int:
     """Resolve one exact physical relation or create a newly identified source.
 
@@ -202,7 +203,7 @@ def _find_or_create_source(
     source_id = int(cursor.lastrowid)
     db.execute(
         "INSERT INTO source_probes (source_id, probed_at, status, message) VALUES (?, ?, 'unknown', ?)",
-        (source_id, now, "Discovered as MV dependency"),
+        (source_id, now, probe_message),
     )
     _claim_identity(
         db,

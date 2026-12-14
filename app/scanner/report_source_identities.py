@@ -353,9 +353,16 @@ def reconcile_report_postgres_identities(
     now = datetime.now(timezone.utc).isoformat()
     pending_relinks: list[_PendingRelink] = []
     with get_db() as db:
-        report = db.execute("SELECT id FROM reports WHERE id=?", (int(report_id),)).fetchone()
+        report = db.execute(
+            "SELECT id, report_kind FROM reports WHERE id=?", (int(report_id),)
+        ).fetchone()
         if report is None:
             result["status"] = "missing_report"
+            return result
+        if report["report_kind"] == "html":
+            # An HTML report's tables are linked by exact PostgreSQL identity
+            # already (app.html_report_sources); they carry no Power BI source
+            # expression to repair.
             return result
         rows = db.execute(
             """SELECT rt.id AS report_table_id, rt.source_id, rt.source_expression,

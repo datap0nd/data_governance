@@ -135,6 +135,11 @@ from its top folder. That one script does the rest:
 - Exit `0` only when the refresh worked. Any other exit code fails the run.
 - The script must also run by hand from a clone, where the person's own
   variables and Git sign-in apply.
+- Write every relation with its schema (`FROM sales.daily_summary`). Metronome
+  reads the repository's files for the relations they query and shows them as
+  the report's sources in Pipelines. When the SQL is built at run time, print
+  one stdout line naming them:
+  `METRONOME_SOURCE {{"version":1,"report":"<repository name>","relations":["schema.relation"]}}`
 
 ### Checks
 

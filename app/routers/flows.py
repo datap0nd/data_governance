@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_va
 from app.config import DB_PATH, UPLOAD_PGHOST, UPLOAD_PGPORT
 from app.database import get_db
 from app import flow_paths, flow_layout, flow_capacity, flow_tasks, flow_parallel, flow_browser, flow_recording, flow_view_refresh
-from app import flow_email_delivery, flow_excel, flow_job_limits, flow_python, html_reports, settings_registry, user_identity
+from app import flow_email_delivery, flow_excel, flow_job_limits, flow_python, html_report_sources, html_reports, settings_registry, user_identity
 from app.flow_credentials import asap_credential_status, save_asap_credentials, settings_file_credentials
 from app.flow_asap_exports import (
     public_asap_download_types,
@@ -1721,9 +1721,14 @@ def _assert_html_report_idle(db, job: dict, *, exclude_run_id: int | None = None
 
 def _sync_html_report(db, flow_id: int, now: str) -> None:
     try:
-        html_reports.sync_report(db, flow_id, now=now)
+        report_id = html_reports.sync_report(db, flow_id, now=now)
     except html_reports.ReportNameTaken as exc:
         raise HTTPException(409, str(exc)) from exc
+    if report_id is not None:
+        # "After a view refreshes" names a view the report reads: Pipelines
+        # shows it without waiting for the next refresh.
+        html_report_sources.sync_schedule_reference(db, report_id, now=now)
+        html_report_sources.link_references(db, report_id, catalog=None, now=now)
 
 
 def require_flow_edit(db, flow_id: int, request) -> sqlite3.Row:
@@ -6990,6 +6995,7 @@ def update_run(worker_id: str, run_id: int, body: WorkerProgress):
         raise HTTPException(400, "Unsupported run status.")
     now = _iso(_now())
     email_pending = False
+    html_sources_report = None
     with get_db() as db:
         db.execute('BEGIN IMMEDIATE')
         row = db.execute("SELECT * FROM flow_runs WHERE id=? AND worker_id=?", (run_id, worker_id)).fetchone()
@@ -7163,12 +7169,16 @@ def update_run(worker_id: str, run_id: int, body: WorkerProgress):
                         db, int(row["flow_id"]), published_path=published_paths[0],
                     )
             _sync_flow_failure_actions(db, now)
+            # What an HTML report refresh said it reads becomes its sources.
+            html_sources_report = html_report_sources.record_run(db, run_id, now=now)
         else:
             db.execute(
                 "UPDATE flow_workers SET status='busy', last_seen_at=?, updated_at=? WHERE worker_id=?",
                 (now, now, worker_id),
             )
     queue_html_reports_after_views(refreshed_views)
+    if html_sources_report is not None:
+        html_report_sources.start_catalog_check(html_sources_report)
     owner_alert = notify_flow_owner_of_failure(run_id) if body.status == "failed" else None
     email = flow_email_delivery.deliver_run_file(run_id) if email_pending else None
     return {"run_id": run_id, "status": body.status, "owner_alert": owner_alert, "email": email}
@@ -7298,6 +7308,7 @@ def queue_html_reports_after_views(views: list[dict]) -> list[int]:
 def update_run_live(worker_id: str, run_id: int, body: WorkerLive):
     """Store a bounded, retry-safe console tail and latest process snapshot."""
     now = _iso(_now())
+    html_sources_report = None
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
@@ -7368,6 +7379,9 @@ def update_run_live(worker_id: str, run_id: int, body: WorkerLive):
             running = html_reports.current_stage(stages)
             if running and body.stage is None:
                 live["stage"] = running
+            if terminal:
+                # The last console lines can arrive after the run's result.
+                html_sources_report = html_report_sources.record_run(db, run_id, now=now)
         if body.progress is not None:
             live["progress"] = body.progress
         if body.script is not None:
@@ -7383,6 +7397,8 @@ def update_run_live(worker_id: str, run_id: int, body: WorkerLive):
             )
         db.execute("UPDATE flow_workers SET last_seen_at=?, updated_at=? WHERE worker_id=?",
                    (now, now, worker_id))
+    if html_sources_report is not None:
+        html_report_sources.start_catalog_check(html_sources_report)
     return {"run_id": run_id, "terminal": terminal, "accepted": True}
 
 

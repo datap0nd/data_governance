@@ -7724,7 +7724,7 @@ async function renderLineageDiagram() {
     return `
         <div class="page-header">
             <h2>Pipelines</h2>
-            <p class="page-subtitle">Trace and refresh the governed path from Power BI to upstream systems</p>
+            <p class="page-subtitle">Trace and refresh the governed path from each report to its upstream systems</p>
         </div>
         <div class="lineage-controls">
             <select id="lineage-report-select" class="lineage-dropdown">
@@ -8055,7 +8055,32 @@ function _lineageSourceLayers(data, directSourceIds) {
     return { sourceMap, depthById, layers };
 }
 
-// An HTML report's lineage: the Flow that refreshes it and where it is published.
+// An HTML report's lineage: how it is refreshed and published, then what it reads.
+// How Metronome learned what the report reads, in one sentence.
+function _lineageHtmlSourcesNote(data) {
+    const found = data.html_sources || {};
+    const counts = found.counts || {};
+    const linked = Number(counts.linked || 0);
+    const waiting = Number(counts.unverified || 0) + Number(counts.ambiguous || 0);
+    const parts = [];
+    if (!found.read) {
+        parts.push(linked
+            ? "The materialized view this report waits for is linked below. The tables its script queries are read from the repository at the next refresh."
+            : "Metronome reads the tables and views this report queries from its repository at each refresh. Run the report once from Flows > HTML Reports to see its sources here.");
+    } else {
+        const commit = found.commit ? ` at commit ${esc(String(found.commit).slice(0, 7))}` : "";
+        parts.push(`${linked} relation${linked === 1 ? "" : "s"} read from the repository${commit}, ${esc(timeAgo(found.read_at))}${found.run_id ? ` (<a href="/flow-runs/${Number(found.run_id)}" target="_blank" rel="noopener">run #${Number(found.run_id)}</a>)` : ""}.`);
+        if (!found.complete) parts.push("That refresh did not finish reading the repository, so the list may be incomplete.");
+        if (!linked && !waiting) parts.push("No query naming a PostgreSQL relation was found. A script that builds its SQL at run time can declare what it reads with a METRONOME_SOURCE line.");
+    }
+    if (waiting) {
+        const names = (found.waiting || []).slice(0, 5).map(name => `<code>${esc(name)}</code>`).join(", ");
+        parts.push(`${waiting} name${waiting === 1 ? " is" : "s are"} not confirmed yet${names ? ` (${names}${waiting > 5 ? ", …" : ""})` : ""}. Recheck lineage asks PostgreSQL again.`);
+    }
+    if (Number(found.dropped || 0) > 0) parts.push(`${Number(found.dropped)} more name(s) were beyond the limit and were not checked.`);
+    return parts.join(" ");
+}
+
 function _lineageHtmlReportHtml(data) {
     const report = data.report || {};
     const flow = data.refresh_flow;
@@ -8065,14 +8090,45 @@ function _lineageHtmlReportHtml(data) {
         ? `${flow.last_status ? `last refresh ${esc(flow.last_status)} ${esc(timeAgo(flow.last_finished_at))}` : "not refreshed yet"}`
         : "The Flow that refreshed this report was deleted.";
     return `<div class="lineage-html-report">
-        <ol class="lineage-html-chain" aria-label="HTML report lineage">
+        <ol class="lineage-html-chain" aria-label="How this HTML report is refreshed">
             ${step("Repository", link(report.repository_url, "The report's repository"), "Metronome pulls it, then runs the refresh script it carries")}
             ${step("Flow", flow ? `<a href="#flows">${esc(flow.name)}</a>` : "No Flow", flowDetail)}
             ${step("HTML report", esc(report.name || ""), `Report ID ${esc(flow?.report_key || "unknown")} · ${link(report.repository_url, "repository")}`)}
             ${step("Published site", link(report.site_url, report.site_url ? "Open the site" : ""), "GitHub Pages; a push does not confirm the deployment")}
         </ol>
-        <p class="lineage-html-note">Metronome does not read the sources this report's script extracts from, so its data lineage starts at the Flow. Run history and stage timings are in the Flow's expanded logs.</p>
+        <p class="lineage-html-note" role="status"><strong>What this report reads.</strong> ${_lineageHtmlSourcesNote(data)}</p>
     </div>`;
+}
+
+// The report itself as the last column of its diagram.
+function _lineageHtmlReportCard(data) {
+    const report = data.report || {};
+    const flow = data.refresh_flow;
+    const state = !flow?.last_status ? "lin-st-warn" : flow.last_status === "succeeded" ? "lin-st-ok" : "lin-st-err";
+    const refreshed = flow?.last_status
+        ? `Last refresh ${esc(String(flow.last_status).replaceAll("_", " "))} ${esc(timeAgo(flow.last_finished_at))}`
+        : "Not refreshed yet";
+    return `<div class="lin-card lin-html-report-card ${state}" data-lin-id="html-report" title="${esc(report.name || "")}">
+        <div class="lin-card-hdr"><span class="lin-card-lbl">${esc(report.name || "")}</span></div>
+        <div class="lin-card-facts"><span>${refreshed}</span>${flow ? `<span class="lin-card-sep">-</span><span>Flow ${esc(flow.name)}</span>` : ""}</div>
+    </div>`;
+}
+
+// An HTML report has no Power BI tables or visuals: its diagram ends at the report.
+function _lineageHtmlColumnDefs(columnDefs) {
+    return [
+        ...columnDefs.filter(col => !["tables", "visuals"].includes(col.key)),
+        { key: "html_report", label: "HTML report", stateKey: "html_report" },
+    ];
+}
+
+// Where one linked relation was found, for the connection's explanation.
+function _lineageHtmlSourceEvidence(table) {
+    const found = table?.html_source;
+    if (!found) return "linked to this report by hand under Sources";
+    if (found.found_by === "schedule") return "the report is set to refresh after this materialized view";
+    if (found.found_by === "script") return `declared by the refresh script${found.evidence ? ` (${found.evidence})` : ""}`;
+    return found.evidence ? `queried in ${found.evidence}` : "queried in the repository";
 }
 
 function _renderLineageDiagram(data) {
@@ -8122,6 +8178,7 @@ function _renderLineageDiagram(data) {
         name: t.table_name,
         source_id: t.source_id,
         edge_insight: t.edge_insight || null,
+        html_source: t.html_source || null,
     });
     const upstreamMap = new Map();
     for (const u of data.upstreams) upstreamMap.set(u.id, u);
@@ -8142,7 +8199,8 @@ function _renderLineageDiagram(data) {
     const flowNodes = [...(data.flows || [])];
     const flowPayloadWarnings = _lineageFlowPayloadWarnings(flowNodes, allSourceIds);
 
-    if (data.report?.kind === "html" && visualNodes.length === 0 && tableNodes.length === 0) {
+    const htmlReport = data.report?.kind === "html";
+    if (htmlReport && tableNodes.length === 0) {
         container.innerHTML = _lineageHtmlReportHtml(data);
         return;
     }
@@ -8309,14 +8367,17 @@ function _renderLineageDiagram(data) {
         upH += `<div class="lin-card lin-upstream" data-lin-id="upstream-${u.id}"><div class="lin-card-hdr"><span class="lin-card-lbl">${esc(u.name)}</span>${u.refresh_day ? `<span class="lin-card-meta">${esc(u.refresh_day)}</span>` : ""}</div></div>`;
     }
     colHtml.upstreams = upH;
+    if (htmlReport) colHtml.html_report = _lineageHtmlReportCard(data);
 
-    const colCounts = { visuals: visCount, tables: tableNodes.length, sources: sourceNodes.length, flows: flowNodes.length, upstreams: upstreamNodes.length };
+    const colCounts = { visuals: visCount, tables: tableNodes.length, sources: sourceNodes.length, flows: flowNodes.length, upstreams: upstreamNodes.length, html_report: 1 };
     for (let depth = 1; depth < sourceLayers.length; depth++) {
         colCounts[`mv_upstream_${depth}`] = (sourceLayers[depth] || []).length;
     }
 
     // Build grid
-    const columnDefs = _lineageColumnDefs(colState, upstreamColumnDefs);
+    const columnDefs = htmlReport
+        ? _lineageHtmlColumnDefs(_lineageColumnDefs(colState, upstreamColumnDefs))
+        : _lineageColumnDefs(colState, upstreamColumnDefs);
     const activeCols = columnDefs.filter(col => colHtml[col.key] || ["flows", "visuals", "tables"].includes(col.key));
     const gridCols = activeCols.map(() => "minmax(180px, 1fr)").join(" ");
     let gridH = "";
@@ -8342,6 +8403,7 @@ function _renderLineageDiagram(data) {
             <span class="lineage-report-status lineage-report-status-${stLabel.replace(/\s+/g, "-")}">${stLabel}</span>
             ${data.report.owner ? `<span class="lineage-report-owner">${esc(data.report.owner)}</span>` : ""}
         </div>
+        ${htmlReport ? _lineageHtmlReportHtml(data) : ""}
         ${flowsHiddenWarning}
         ${flowDiagnostics}
         <div class="lin-wrap" id="lin-wrap">
@@ -8470,8 +8532,15 @@ function _buildLinGraph(data, visualNodes, fieldsByTable, tableNodes, sourceNode
     }
     // Table -> Field (detail)
     for (const [tbl, fields] of fieldsByTable) for (const f of fields) add(`table-${tbl}`, f.id, false);
+    // Source -> HTML report (SVG): the report reads the relation directly.
+    const htmlReport = data.report?.kind === "html";
+    for (const t of (htmlReport ? tableNodes : [])) if (t.source_id) {
+        const source = sourceById.get(Number(t.source_id));
+        add(`source-${t.source_id}`, "html-report", true, false, null,
+            `${data.report.name || "This HTML report"} reads ${source?.name || t.name}: ${_lineageHtmlSourceEvidence(t)}.`);
+    }
     // Source -> Table (SVG)
-    for (const t of tableNodes) if (t.source_id) {
+    for (const t of (htmlReport ? [] : tableNodes)) if (t.source_id) {
         const source = sourceById.get(Number(t.source_id));
         add(`source-${t.source_id}`, `table-${t.name}`, true, false, t.edge_insight,
             `The Power BI table ${t.name} is loaded from ${source?.name || `source ${t.source_id}`}`

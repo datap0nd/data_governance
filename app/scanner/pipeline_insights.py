@@ -317,6 +317,8 @@ def build_edge_candidates(
                  FROM report_tables rt
                  JOIN reports r ON r.id=rt.report_id
                 WHERE rt.source_id IS NOT NULL AND COALESCE(r.archived, 0)=0
+                  -- An HTML report has no semantic model to explain.
+                  AND COALESCE(r.report_kind, 'powerbi') <> 'html'
                 ORDER BY rt.report_id, rt.table_name"""
         ).fetchall()
         for row in report_rows:
