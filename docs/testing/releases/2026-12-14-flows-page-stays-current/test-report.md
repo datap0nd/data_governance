@@ -2,10 +2,12 @@
 
 - Plan: [test-plan.md](test-plan.md)
 - Change/PR: link in the PR's testing section
-- Evidence cutoff (UTC): 2026-12-14 14:30
-- Tested code revision: the commit that adds this package, on `main` at
-  `cbe7bec` (tested as the working tree before commit; this package was
-  written after the checks and changes no code)
+- Evidence cutoff (UTC): 2026-12-14 14:34
+- Tested code revision: the branch head that carries this file, on `main` at
+  `cbe7bec`. The verifier run, the new contract test and steps 9 to 12 of the
+  walk are of the tree after the review fix below; the other Node files and
+  the other walk steps are of `7a1ac97`, before it (the fix touches only how
+  Run history is asked for again)
 - Environment: Linux 6.18 (cloud container), Python 3.13.18 checkout-owned
   `.venv`, Node 22.23, Playwright 1.63.0 driving the container's Chromium
   (build 1243). No work PC, no network share, no real worker
@@ -62,7 +64,8 @@ builder, which still reloads the page after a save.
 
 | Check/case IDs | Command or procedure | Revision/environment | Result/counts/duration | Evidence |
 | --- | --- | --- | --- | --- |
-| R-11 | The `python tools/check.py verify` command in the plan, with `PLAYWRIGHT_BROWSERS_PATH` pointing at links to the container's Chromium (see findings) | Working tree on `cbe7bec`, Linux | PASS: 237 passed, 0 failed, 0 skipped, 60.4 s; both syntax checks pass | `.test-runs/20261214T142532480Z-16872-e236bad0/result.json` |
+| R-11 | The `python tools/check.py verify` command in the plan, with `PLAYWRIGHT_BROWSERS_PATH` pointing at links to the container's Chromium (see findings) | `7a1ac97` with the review fix, Linux | PASS: 237 passed, 0 failed, 0 skipped, 61.0 s; both syntax checks pass | `.test-runs/20261214T143224315Z-20111-58dbbe05/result.json` |
+| R-11, before the review fix | The same command | Working tree on `cbe7bec`, committed as `7a1ac97` | PASS: 237 passed, 0 failed, 0 skipped, 60.4 s | `.test-runs/20261214T142532480Z-16872-e236bad0/result.json` |
 | R-11, first run | The same command without that variable | Working tree on `cbe7bec`, Linux | PASS with skips: 217 passed, 0 failed, 20 skipped, 37.5 s. The 20 are the real-browser tests, skipped by their own rule when no browser launches | `.test-runs/20261214T142219241Z-16107-9e9b5908/result.json` |
 | R-01 to R-10 | `for f in tests/*.mjs; do node "$f"; done` | Working tree on `cbe7bec`, Node 22.23 | PASS: 32 of 33 files, the new `tests/test_flows_live_state.mjs` among them. `tests/test_gemini_extension.mjs` stops on a missing `pg` package in this container and does the same on unchanged `main` | Console output |
 | R-01 to R-09, strength of the new test | Each of ten fixes removed in turn from a copy of the script, the new test run against it | Working tree on `cbe7bec` | Ten of ten removals make the test fail. An eleventh, a second guard that repeats the first, changes no behaviour and is not detected | Console output |
@@ -111,6 +114,13 @@ computer.
   list without checking it was there, which the page then showed as
   "Reconnecting…". The follow-up now does nothing for such a snapshot. The
   test was not changed and passes.
+- The automated review of the PR (`c167a25`) reported that after **Show
+  more**, a run on an older page that ended kept reading as running: only the
+  newest page was asked for again, and the activity snapshot no longer lists
+  a run that ended. Confirmed by reading the code. Fixed: every page on screen
+  is asked for again, newest first, up to ten pages. R-08 now covers a run
+  that ends on the second page, and steps 9 to 12 of the walk were repeated
+  and pass.
 - Opening Run history at first asked for the runs twice. Found in the walk,
   fixed, and step 9 shows one request.
 - The walk's check that another Flow's changed time also arrived (inside step

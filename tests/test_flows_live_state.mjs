@@ -240,15 +240,29 @@ fire(5000);
 assert.equal(requests.length, 0);
 same(waiting(), []);
 
-// Pages opened with "Show more" stay when the newest page is refreshed.
+// Every page opened with "Show more" is asked for again: a run on an older page may have ended.
 state = context.window._flowsState = {view: 'runs', flows: [], runFilter: {}, runsPageFull: true,
-    runs: Array.from({length: 200}, (_, index) => run(300 - index))};
+    runs: Array.from({length: 200}, (_, index) => run(300 - index, {status: index === 150 ? 'running' : 'succeeded'}))};
+assert.equal(state.runs[150].id, 150);
 const refreshed = context._flowRefreshRuns(state);
 take('GET', '/api/flows/runs?limit=100').resolve(Array.from({length: 100}, (_, index) => run(301 - index)));
+await settle();
+assert.equal(state.runs.length, 200, 'Nothing is drawn until every page on screen has answered');
+take('GET', '/api/flows/runs?limit=100&before_id=202').resolve(Array.from({length: 100}, (_, index) => run(201 - index, {status: index === 51 ? 'failed' : 'succeeded'})));
 assert.equal(await refreshed, true);
-assert.equal(state.runs.length, 201);
-same([state.runs[0].id, state.runs[99].id, state.runs[100].id, state.runs[200].id], [301, 202, 201, 101]);
-assert.equal(new Set(state.runs.map(item => item.id)).size, 201);
+assert.equal(requests.length, 0, 'Two pages were on screen: two requests');
+same([state.runs.length, state.runs[0].id, state.runs[100].id, state.runs[199].id], [200, 301, 201, 102]);
+assert.equal(new Set(state.runs.map(item => item.id)).size, 200);
+same(state.runs.filter(item => item.id === 150).map(item => item.status), ['failed'], 'The run that ended on the older page shows its result');
+assert.equal(state.runsPageFull, true);
+// A last page that is not full ends the list.
+state.runs = Array.from({length: 130}, (_, index) => run(130 - index));
+const shorter = context._flowRefreshRuns(state);
+take('GET', '/api/flows/runs?limit=100').resolve(Array.from({length: 100}, (_, index) => run(131 - index)));
+await settle();
+take('GET', '/api/flows/runs?limit=100&before_id=32').resolve(Array.from({length: 31}, (_, index) => run(31 - index)));
+assert.equal(await shorter, true);
+same([state.runs.length, state.runsPageFull], [131, false]);
 delete elements['flow-runs-table'];
 
 // Resume and Retry view refresh stay on Run history instead of going back to the list.

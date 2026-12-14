@@ -12769,21 +12769,25 @@ async function _flowLoadRuns(append = false) {
     _flowDrawRuns(state);
 }
 
-// Bring the newest page up to date without dropping pages opened with "Show more".
+// Ask again for every page on screen, newest first: a run on a page opened with
+// "Show more" may have ended too, and the activity snapshot no longer lists it.
 async function _flowRefreshRuns(state) {
     const request = state.runsRequest = (state.runsRequest || 0) + 1;
-    const query = new URLSearchParams({limit: "100"});
-    if (state.runFilter?.flowId) query.set("flow_id", state.runFilter.flowId);
-    if (state.runFilter?.status) query.set("status", state.runFilter.status);
-    const page = await api(`/api/flows/runs?${query}`);
-    if (state !== window._flowsState || request !== state.runsRequest) return false;
-    if (state.runs.length <= 100 || !page.length) {
-        state.runs = page;
-        state.runsPageFull = page.length === 100;
-    } else {
-        const oldest = page[page.length - 1].id;
-        state.runs = [...page, ...state.runs.filter(run => run.id < oldest)];
+    const shown = state.runs.length;
+    let runs = [], full = false;
+    for (let pages = 0; pages < 10; pages++) {
+        const query = new URLSearchParams({limit: "100"});
+        if (state.runFilter?.flowId) query.set("flow_id", state.runFilter.flowId);
+        if (state.runFilter?.status) query.set("status", state.runFilter.status);
+        if (runs.length) query.set("before_id", runs[runs.length - 1].id);
+        const page = await api(`/api/flows/runs?${query}`);
+        if (state !== window._flowsState || request !== state.runsRequest) return false;
+        runs = runs.concat(page);
+        full = page.length === 100;
+        if (!full || runs.length >= shown) break;
     }
+    state.runs = runs;
+    state.runsPageFull = full;
     _flowDrawRuns(state);
     return true;
 }
