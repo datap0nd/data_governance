@@ -102,7 +102,8 @@ Only configure trusted scripts; never print secrets.
 The run log streams stdout and stderr and shows tracked child processes with
 state, CPU and memory. Optional lines `::stage::Loading stock`,
 `::progress::3/10` or `::progress::45%` update the stage and progress bar.
-Run history can be filtered by Flow and status. Console lines are capped at
+Run history can be filtered by Flow and status, and follows runs while it is
+open. Console lines are capped at
 2000 characters; each run retains its first 500 and latest 4500 lines, and
 console output for older runs is pruned after the newest 50 runs of a Flow.
 Known secret environment values are masked before storage, but scripts should

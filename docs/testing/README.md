@@ -8,6 +8,7 @@ templates and the result vocabulary.
 
 | Release | What to test | Results |
 | --- | --- | --- |
+| 2026-12-14: The Flows page stays current without a reload; HTML Reports schedule controls answer at once | [Test plan](releases/2026-12-14-flows-page-stays-current/test-plan.md) | [Test report](releases/2026-12-14-flows-page-stays-current/test-report.md) |
 | 2026-12-14: Pipelines shows what each HTML report reads, down to the Flows | [Test plan](releases/2026-12-14-html-report-sources-in-pipelines/test-plan.md) | [Test report](releases/2026-12-14-html-report-sources-in-pipelines/test-report.md) |
 | 2026-12-10: Update no longer stops on a file in use without naming it | [Test plan](releases/2026-12-10-update-merge-file-in-use/test-plan.md) | [Test report](releases/2026-12-10-update-merge-file-in-use/test-report.md) |
 | 2026-12-10: View refresh check accepts the MAINTAIN privilege | [Test plan](releases/2026-12-10-view-refresh-maintain/test-plan.md) | [Test report](releases/2026-12-10-view-refresh-maintain/test-report.md) |
