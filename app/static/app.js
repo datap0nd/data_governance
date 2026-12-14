@@ -11994,6 +11994,11 @@ function _flowHtmlWhen(flow) {
     return flow.html_report?.after_view ? "view" : "manual";
 }
 
+// "After a view refreshes" was chosen and no view yet: there is nothing to save.
+function _flowHtmlNeedsView(flow, pending) {
+    return pending?.when === "view" && !pending.view && !flow.html_report?.after_view;
+}
+
 // The whole Flow as the server stores it, with the changes made on its line.
 function _flowHtmlPayload(flow, changes = {}) {
     const when = changes.when ?? _flowHtmlWhen(flow);
@@ -12037,16 +12042,16 @@ function _flowHtmlRefreshCell(flow, views, pending, editable) {
     const when = pending?.when ?? _flowHtmlWhen(flow);
     const label = `aria-label="${esc(flow.name)}:`;
     const select = `<select class="flow-html-when" data-id="${flow.id}" data-flow-focus="html-when-${flow.id}" ${label} when to refresh" ${off}>${[..._FLOW_HTML_WHEN, ...(when === "monthly" ? [["monthly", `Monthly, day ${flow.schedule_day || 1}`]] : [])].map(([value, text]) => `<option value="${value}" ${value === when ? "selected" : ""}>${text}</option>`).join("")}</select>`;
-    const time = `<input type="time" class="flow-html-time" data-id="${flow.id}" data-flow-focus="html-time-${flow.id}" value="${esc(flow.schedule_time || "08:00")}" ${label} run time, Dubai" ${off}>`;
+    const time = `<input type="time" class="flow-html-time" data-id="${flow.id}" data-flow-focus="html-time-${flow.id}" value="${esc(pending?.time || flow.schedule_time || "08:00")}" ${label} run time, Dubai" ${off}>`;
     let extra = "";
     if (when === "daily") extra = `${time}<small>Dubai time</small>`;
     else if (when === "monthly") extra = `${time}<small>Dubai time. Months without that day are skipped.</small>`;
     else if (when === "weekly") {
-        const days = new Set(flow.schedule_days?.length ? flow.schedule_days : [_FLOW_WEEKDAYS[0]]);
-        extra = `<span class="flow-html-days">${_FLOW_WEEKDAYS.map(day => `<label><input type="checkbox" class="flow-html-day" data-id="${flow.id}" value="${day}" ${days.has(day) ? "checked" : ""} ${off}>${day.slice(0, 3)}</label>`).join("")}</span>${time}<small>Dubai time</small>`;
+        const days = new Set(pending?.days?.length ? pending.days : flow.schedule_days?.length ? flow.schedule_days : [_FLOW_WEEKDAYS[0]]);
+        extra = `<span class="flow-html-days">${_FLOW_WEEKDAYS.map(day => `<label><input type="checkbox" class="flow-html-day" data-id="${flow.id}" data-flow-focus="html-day-${flow.id}-${day}" value="${day}" ${days.has(day) ? "checked" : ""} ${off}>${day.slice(0, 3)}</label>`).join("")}</span>${time}<small>Dubai time</small>`;
     } else if (when === "view") {
         const saved = flow.html_report?.after_view;
-        const savedKey = pending?.when === "view" && !pending.view ? "" : _flowHtmlViewKey(saved);
+        const savedKey = _flowHtmlNeedsView(flow, pending) ? "" : _flowHtmlViewKey(pending?.view || saved);
         const options = [...views];
         if (saved && !options.some(view => view.key === _flowHtmlViewKey(saved))) options.unshift({...saved, key: _flowHtmlViewKey(saved)});
         const databases = new Set(options.map(view => view.database));
@@ -12054,7 +12059,7 @@ function _flowHtmlRefreshCell(flow, views, pending, editable) {
     }
     const more = when === flow.schedule_type ? (flow.additional_triggers || []).length : 0;
     if (more) extra += `<small>Plus ${more} more saved time${more === 1 ? "" : "s"}; choosing another option removes ${more === 1 ? "it" : "them"}.</small>`;
-    return `<div class="flow-html-refresh">${select}${extra}</div><small class="flow-html-saved" id="flow-html-saved-${flow.id}" role="status"></small>`;
+    return `<div class="flow-html-refresh">${select}${extra}</div><small class="flow-html-saved" id="flow-html-saved-${flow.id}" role="status">${pending?.saving ? "Saving…" : ""}</small>`;
 }
 
 function _flowHtmlLastHtml(flow, run) {
@@ -12087,7 +12092,9 @@ function _flowHtmlRowsHtml(state) {
         people: state.people || [], views: state.htmlViews || [], pending: state.htmlPending ||= new Map(),
         active: new Map(runs.filter(run => _FLOW_HTML_ACTIVE.includes(run.status)).map(run => [Number(run.flow_id), run])),
     };
-    const flows = (state.flows || []).filter(flow => flow.html_report).sort((a, b) => a.name.localeCompare(b.name));
+    const seen = new Set();
+    const flows = (state.flows || []).filter(flow => flow.html_report && !seen.has(flow.id) && seen.add(flow.id))
+        .sort((a, b) => a.name.localeCompare(b.name));
     return flows.map(flow => _flowHtmlRowHtml(flow, context)).join("")
         || '<tr><td colspan="5"><div class="flow-inline-empty">No HTML reports yet. Paste a repository link above to add the first one.</div></td></tr>';
 }
@@ -12163,17 +12170,47 @@ function _flowHtmlSay(text, level = "") {
     message.textContent = text;
 }
 
-// Redraw the lines, keeping the control the person is using.
-function _flowHtmlRedraw(savedId = null) {
+// The line whose control must not be replaced under the person: a time being typed, and,
+// for a redraw nobody asked for, a dropdown that may be open.
+function _flowHtmlHeldRow(unasked) {
+    const active = document.activeElement, body = document.getElementById("flow-html-rows");
+    if (!active || !body?.contains(active)) return null;
+    return active.type === "time" || (unasked && active.tagName === "SELECT") ? active.closest("tr") : null;
+}
+
+// Redraw the lines, keeping the control the person is using. `unasked` is a redraw the
+// person did not cause (a poll, a save that finished). True when a held line is now out of date.
+function _flowHtmlRedraw(savedId = null, unasked = false) {
     const state = window._flowsState, body = document.getElementById("flow-html-rows");
-    if (!state || !body) return;
-    const focusKey = body.contains(document.activeElement) ? document.activeElement.dataset.flowFocus : null;
-    body.innerHTML = _flowHtmlRowsHtml(state);
+    if (!state || !body) return false;
+    const html = _flowHtmlRowsHtml(state);
+    const held = _flowHtmlHeldRow(unasked);
+    const fresh = held && document.createElement("tbody");
+    if (fresh) fresh.innerHTML = html;
+    const rows = fresh ? [...fresh.children] : [];
+    const index = held ? rows.findIndex(row => row.dataset.flowId === held.dataset.flowId) : -1;
+    let stale = false;
+    if (index < 0) {
+        const focusKey = body.contains(document.activeElement) ? document.activeElement.dataset.flowFocus : null;
+        body.innerHTML = html;
+        if (focusKey) [...body.querySelectorAll("[data-flow-focus]")].find(item => item.dataset.flowFocus === focusKey)?.focus();
+    } else {
+        // Every other line is replaced; the held one keeps its controls and gets the cells beside them.
+        const twin = rows[index];
+        for (const row of [...body.children]) if (row !== held) row.remove();
+        rows.slice(0, index).forEach(row => body.insertBefore(row, held));
+        rows.slice(index + 1).forEach(row => body.appendChild(row));
+        for (const selector of [".flow-html-last", ".flow-row-actions", ".flow-html-saved"]) {
+            const from = twin.querySelector(selector), to = held.querySelector(selector);
+            if (from && to && to.innerHTML !== from.innerHTML) to.innerHTML = from.innerHTML;
+        }
+        stale = twin.querySelector(".flow-html-refresh")?.innerHTML !== held.querySelector(".flow-html-refresh")?.innerHTML;
+    }
     _bindFlowWorkspace();
     _flowBindHtmlReports();
-    if (focusKey) [...body.querySelectorAll("[data-flow-focus]")].find(item => item.dataset.flowFocus === focusKey)?.focus();
     const saved = savedId && document.getElementById(`flow-html-saved-${savedId}`);
-    if (saved) saved.textContent = "Saved";
+    if (saved && !state.htmlPending?.get(savedId)?.saving) saved.textContent = "Saved";
+    return stale;
 }
 
 // Activity every 2 s while a report is refreshing (5 s otherwise), as on the Flows list;
@@ -12182,6 +12219,11 @@ async function _flowHtmlPoll() {
     const state = window._flowsState;
     clearTimeout(state?.htmlTimer);
     if (!state || state.view !== "html" || !document.getElementById("flow-html-rows")) return;
+    // A hidden tab asks for nothing; coming back to it starts the poll again.
+    if (document.hidden) return;
+    // One request at a time: Run, Stop and the timer can all ask at once.
+    if (state.htmlPolling) { state.htmlPollAgain = true; return; }
+    state.htmlPolling = true;
     const connection = () => document.getElementById("flow-html-connection");
     try {
         const activity = await api("/api/flows/activity");
@@ -12190,14 +12232,16 @@ async function _flowHtmlPoll() {
         const signature = JSON.stringify([activity.active_runs.map(run => [run.id, run.status]), activity.latest_runs.map(run => [run.id, run.status])]);
         // Also every 30 s or so: a skipped scheduled refresh changes a line without any run.
         state.htmlTick = (state.htmlTick || 0) + 1;
-        const changed = signature !== state.htmlSignature || state.htmlTick % 8 === 0;
-        if (changed) state.flows = await api("/api/flows");
-        if (state !== window._flowsState || state.view !== "html") return;
+        let reloaded = false;
+        if (signature !== state.htmlSignature || state.htmlTick % 8 === 0) {
+            const edits = state.htmlEdits || 0;
+            const flows = await api("/api/flows");
+            if (state !== window._flowsState || state.view !== "html") return;
+            // A list asked for before a save or an added report finished may not hold it: ask again next time.
+            if (edits === (state.htmlEdits || 0)) { state.flows = flows; state.htmlSignature = signature; reloaded = true; }
+        }
         const rebuilt = _flowHtmlPatchLive(state);
-        // Never redraw under an open dropdown or a time being typed.
-        const busy = document.getElementById("flow-html-rows")?.contains(document.activeElement)
-            && ["SELECT", "INPUT"].includes(document.activeElement.tagName);
-        if (changed && !busy) { state.htmlSignature = signature; _flowHtmlRedraw(); }
+        if (reloaded || (state.htmlStale && !_flowHtmlHeldRow(true))) state.htmlStale = _flowHtmlRedraw(null, true);
         else if (rebuilt) { _bindFlowWorkspace(); _flowBindHtmlReports(); }
         else for (const {run, flow} of _flowHtmlActiveRuns(state)) {
             const cell = document.querySelector(`#flow-html-rows tr[data-flow-id="${flow.id}"] .flow-html-last`);
@@ -12206,20 +12250,62 @@ async function _flowHtmlPoll() {
         }
         if (connection()) connection().textContent = "";
     } catch (_) { if (connection()) connection().textContent = "Reconnecting…"; }
-    state.htmlTimer = setTimeout(_flowHtmlPoll, _flowHtmlActiveRuns(state).length ? 2000 : 5000);
+    finally { state.htmlPolling = false; }
+    if (state !== window._flowsState || state.view !== "html") return;
+    const again = state.htmlPollAgain;
+    state.htmlPollAgain = false;
+    state.htmlTimer = setTimeout(_flowHtmlPoll, again ? 0 : _flowHtmlActiveRuns(state).length ? 2000 : 5000);
 }
 
-async function _flowHtmlSave(flow, changes) {
+// A change on a line shows at once and is saved behind it. One save at a time for each
+// report: a change made meanwhile is sent when the first one has answered, so answers
+// cannot arrive out of order. `delay` waits for a time that is still being typed.
+function _flowHtmlSave(flow, changes, delay = 0) {
     const state = window._flowsState;
-    try {
-        const saved = await apiPut(`/api/flows/${flow.id}`, _flowHtmlPayload(flow, changes));
-        Object.assign(flow, saved);
-        state.htmlPending.delete(flow.id);
-        _flowHtmlRedraw(flow.id);
-    } catch (err) {
-        _flowHtmlSay(`${flow.name} not saved: ${err.message}`, "failure");
+    const entry = (state.htmlSaves ||= new Map()).get(flow.id) || {timer: null, inFlight: false, delay: 0};
+    state.htmlSaves.set(flow.id, entry);
+    const {saving: _saving, ...earlier} = state.htmlPending.get(flow.id) || {};
+    state.htmlPending.set(flow.id, {...earlier, ...changes, saving: true});
+    clearTimeout(entry.timer);
+    entry.delay = delay;
+    if (entry.inFlight) return;
+    if (delay) entry.timer = setTimeout(() => _flowHtmlSend(state, flow.id), delay);
+    else _flowHtmlSend(state, flow.id);
+}
+
+async function _flowHtmlSend(state, flowId) {
+    const entry = state.htmlSaves.get(flowId), sent = state.htmlPending.get(flowId);
+    const flow = state.flows.find(item => item.id === flowId);
+    if (!entry || !sent || !flow || entry.inFlight || _flowHtmlNeedsView(flow, sent)) return;
+    const {saving: _saving, ...changes} = sent;
+    entry.inFlight = true;
+    let saved = null, failure = null;
+    try { saved = await apiPut(`/api/flows/${flowId}`, _flowHtmlPayload(flow, changes)); }
+    catch (err) { failure = err; }
+    entry.inFlight = false;
+    state.htmlEdits = (state.htmlEdits || 0) + 1;
+    // The poll may have replaced the list while the save was on its way.
+    const current = state.flows.find(item => item.id === flowId);
+    if (saved && current) Object.assign(current, saved);
+    const latest = state.htmlPending.get(flowId);
+    if (failure) {
+        clearTimeout(entry.timer);
+        state.htmlPending.delete(flowId);
+        if (state !== window._flowsState) return;
+        _flowHtmlSay(`${flow.name} not saved: ${failure.message}`, "failure");
         _flowHtmlRedraw();
+        return;
     }
+    if (latest && latest !== sent) {
+        // Changed again meanwhile: save that too, unless it waits for a view to be chosen.
+        if (_flowHtmlNeedsView(current || flow, latest)) return;
+        clearTimeout(entry.timer);
+        entry.timer = setTimeout(() => _flowHtmlSend(state, flowId), entry.delay);
+        return;
+    }
+    state.htmlPending.delete(flowId);
+    if (state !== window._flowsState) return;
+    if (_flowHtmlRedraw(flowId, true)) state.htmlStale = true;
 }
 
 async function _flowOpenHtmlReports() {
@@ -12253,7 +12339,9 @@ function _flowBindHtmlReports() {
             const flow = await apiPostJson("/api/flows", _flowHtmlPayload({
                 name, owner_person_id: window._currentUser.person_id, html_report: {report_key: name, repository_url: link},
             }));
-            state.flows.push(flow);
+            // The poll may already have brought this report in while the answer was on its way.
+            state.htmlEdits = (state.htmlEdits || 0) + 1;
+            state.flows = [...state.flows.filter(item => item.id !== flow.id), flow];
             input.value = "";
             _flowHtmlRedraw();
             _flowHtmlSay(`${name} added with you as its owner. Press Run to refresh it now, or choose when it refreshes.`, "success");
@@ -12262,22 +12350,37 @@ function _flowBindHtmlReports() {
     };
     body.querySelectorAll(".flow-html-when").forEach(select => select.onchange = () => {
         const flow = flowOf(select);
+        if (!flow) return;
         if (select.value === "view" && !flow.html_report?.after_view) {
             // Nothing to save until a view is chosen.
             state.htmlPending.set(flow.id, {when: "view"});
             return _flowHtmlRedraw();
         }
+        // The days, the time or the view box of the new choice show before the save answers.
         _flowHtmlSave(flow, {when: select.value});
+        _flowHtmlRedraw();
     });
-    body.querySelectorAll(".flow-html-time").forEach(input => input.onchange = () => { if (input.value) _flowHtmlSave(flowOf(input), {time: input.value}); });
+    const saving = id => { const note = document.getElementById(`flow-html-saved-${id}`); if (note) note.textContent = "Saving…"; };
+    // A time is typed one part at a time: the box is left alone, and the save waits for a pause.
+    body.querySelectorAll(".flow-html-time").forEach(input => input.onchange = () => {
+        const flow = flowOf(input);
+        if (!flow || !input.value) return;
+        _flowHtmlSave(flow, {time: input.value}, 700);
+        saving(flow.id);
+    });
     body.querySelectorAll(".flow-html-day").forEach(input => input.onchange = () => {
         const days = [...body.querySelectorAll(`.flow-html-day[data-id="${input.dataset.id}"]:checked`)].map(item => item.value);
         if (!days.length) { input.checked = true; return _flowHtmlSay("A weekly refresh needs at least one day.", "attention"); }
-        _flowHtmlSave(flowOf(input), {when: "weekly", days});
+        const flow = flowOf(input);
+        if (!flow) return;
+        _flowHtmlSave(flow, {when: "weekly", days});
+        saving(flow.id);
     });
     body.querySelectorAll(".flow-html-view").forEach(select => select.onchange = () => {
-        const view = (state.htmlViews || []).find(item => item.key === select.value);
-        if (view) _flowHtmlSave(flowOf(select), {when: "view", view: {database: view.database, schema: view.schema, name: view.name}});
+        const view = (state.htmlViews || []).find(item => item.key === select.value), flow = flowOf(select);
+        if (!view || !flow) return;
+        _flowHtmlSave(flow, {when: "view", view: {database: view.database, schema: view.schema, name: view.name}});
+        saving(flow.id);
     });
     body.querySelectorAll(".flow-html-run").forEach(button => button.onclick = async () => {
         const flow = flowOf(button), script = state.htmlReports?.script_name || "refresh_and_deploy.py";
@@ -12290,8 +12393,10 @@ function _flowBindHtmlReports() {
         _flowHtmlPoll();
     });
     // Stop, Run history and Remove are the Flows list's own buttons; come back here afterwards.
-    body.querySelectorAll(".flow-delete").forEach(button => button.addEventListener("click", () => { window._flowsReturnView = "html"; }));
-    for (const button of document.getElementById("flow-workspace").getElementsByClassName("flow-stop")) button.addEventListener("click", () => setTimeout(_flowHtmlPoll, 1500));
+    // Bound once for each button: the buttons of the pane above outlive a redraw of the lines.
+    const once = (button, listener) => { if (button.dataset.htmlBound) return; button.dataset.htmlBound = "true"; button.addEventListener("click", listener); };
+    body.querySelectorAll(".flow-delete").forEach(button => once(button, () => { window._flowsReturnView = "html"; }));
+    for (const button of document.getElementById("flow-workspace").getElementsByClassName("flow-stop")) once(button, () => setTimeout(_flowHtmlPoll, 1500));
 }
 
 function _flowBuilderHtml(catalog, existing = null) {
@@ -12594,7 +12699,12 @@ function _flowRunsHtml(runs) {
     const state = window._flowsState || {};
     const filter = state.runFilter || {};
     const controls = `<div class="flow-panel-head flow-run-filters"><div><h2>Run history</h2><p>Filter by Flow and result.</p></div><label>Flow <select id="flow-runs-flow"><option value="">All Flows</option>${(state.flows || []).map(flow => `<option value="${flow.id}" ${Number(filter.flowId) === flow.id ? "selected" : ""}>${esc(flow.name)}</option>`).join("")}</select></label><label>Status <select id="flow-runs-status"><option value="">All statuses</option>${["queued", "claimed", "running", "succeeded", "failed", "cancelled"].map(value => `<option value="${value}" ${filter.status === value ? "selected" : ""}>${esc(value)}</option>`).join("")}</select></label></div>`;
-    if (!runs.length) return controls + '<div class="flow-inline-empty">No runs match these filters.</div>';
+    return `${controls}<div id="flow-runs-table">${_flowRunsTableHtml(runs)}</div>`;
+}
+
+function _flowRunsTableHtml(runs) {
+    const state = window._flowsState || {};
+    if (!runs.length) return '<div class="flow-inline-empty">No runs match these filters.</div>';
     const rows = runs.map(run => {
         const artifacts = Array.isArray(run.artifacts) ? run.artifacts : [];
         const total = run.timings?.find(item => item.phase === "total");
@@ -12619,22 +12729,121 @@ function _flowRunsHtml(runs) {
             && doneFiles > 0 && doneFiles < totalFiles;
         return `<tr><td>#${run.id}<small>${esc(timeAgo(run.created_at))}</small></td><td>${esc(run.flow_name)}</td><td>${_flowStatusBadge(run.status)}</td><td>${esc(run.requested_by || run.trigger_type)}</td><td>${esc(run.worker_id || "Waiting")}<small>${workerMode}</small></td><td>${duration === null ? "Pending" : _flowDuration(duration)}<small>${_flowTimingSummary(run.timings)}</small></td><td>${run.error ? `<span class="flow-error">${esc(run.error)}</span>` : esc(run.progress?.message || `${artifacts.length} file(s)`)}${run.view_refresh ? `<small>${run.view_refresh.deferred_to_pipeline ? "Materialized views refresh in the parent pipeline" : `Materialized views: ${run.view_refresh.completed} of ${run.view_refresh.total} refreshed${run.view_refresh.sql_committed ? " · SQL insertion committed" : ""}`}</small>` : ""}${run.email ? `<small class="flow-email-status ${esc(run.email.status || "none")}">${esc(_flowEmailStatusText(run.email))}</small>` : ""}${run.html_report ? `<small class="flow-html-mode-label">${esc(run.html_report.history)}</small>` : ""}${sourceType === "python" ? `<small>Exit: ${esc(run.live?.processes?.[0]?.exit_code ?? (run.status === "succeeded" ? 0 : "—"))} · Last stage: ${esc(run.live?.stage || "—")}</small>` : ""}</td><td class="flow-row-actions">${resumable ? `<button class="btn-sm flow-resume" data-id="${run.id}" title="Queue a run that skips the ${doneFiles} file(s) already saved">Resume · ${doneFiles} of ${totalFiles} saved</button>` : ""}${run.view_refresh?.retry?.status === "eligible" ? `<button class="btn-sm flow-retry-views" data-id="${run.id}" title="${esc(run.view_refresh.retry.message)}">Retry view refresh</button>` : ""}<a class="btn-sm btn-outline" href="/flow-runs/${run.id}" target="_blank" rel="noopener">Expanded logs</a></td></tr>`;
     }).join("");
-    return controls + `<div class="flow-table-wrap"><table class="flow-table"><thead><tr><th>Run</th><th>Flow</th><th>Status</th><th>Requested</th><th>Worker</th><th>Duration</th><th>Result</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>${state.runsPageFull ? '<p><button type="button" class="btn-secondary" id="flow-runs-more">Show more</button></p>' : ""}`;
+    return `<div class="flow-table-wrap"><table class="flow-table"><thead><tr><th>Run</th><th>Flow</th><th>Status</th><th>Requested</th><th>Worker</th><th>Duration</th><th>Result</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>${state.runsPageFull ? '<p><button type="button" class="btn-secondary" id="flow-runs-more">Show more</button></p>' : ""}`;
+}
+
+// Draw the runs held in the state. Only the table is replaced, and only when it would
+// read differently, so a filter stays open and a button is not swapped under the pointer.
+function _flowDrawRuns(state) {
+    if (state !== window._flowsState || state.view !== "runs") return;
+    const holder = document.getElementById("flow-runs-table");
+    if (!holder) {
+        document.getElementById("flow-workspace").innerHTML = _flowRunsHtml(state.runs);
+        state.runsTableHtml = _flowRunsTableHtml(state.runs);
+        _bindFlowWorkspace();
+        return;
+    }
+    const html = _flowRunsTableHtml(state.runs);
+    if (html === state.runsTableHtml) return;
+    state.runsTableHtml = html;
+    const focusId = holder.contains(document.activeElement) ? document.activeElement.id : "";
+    holder.innerHTML = html;
+    _bindFlowWorkspace();
+    if (focusId) document.getElementById(focusId)?.focus();
 }
 
 async function _flowLoadRuns(append = false) {
     const state = window._flowsState;
+    const request = state.runsRequest = (state.runsRequest || 0) + 1;
     const query = new URLSearchParams({limit: "100"});
     if (state.runFilter?.flowId) query.set("flow_id", state.runFilter.flowId);
     if (state.runFilter?.status) query.set("status", state.runFilter.status);
     if (append && state.runs.length) query.set("before_id", state.runs[state.runs.length - 1].id);
-    const page = await api(`/api/flows/runs?${query}`);
+    state.runsAsked = (state.runsAsked || 0) + 1;
+    let page;
+    try { page = await api(`/api/flows/runs?${query}`); } finally { state.runsAsked--; }
+    // Only the newest request may draw: an older answer can arrive after a newer one.
+    if (state !== window._flowsState || request !== state.runsRequest) return;
     state.runs = append ? [...state.runs, ...page] : page;
     state.runsPageFull = page.length === 100;
-    if (state.view === "runs") {
-        document.getElementById("flow-workspace").innerHTML = _flowRunsHtml(state.runs);
-        _bindFlowWorkspace();
+    _flowDrawRuns(state);
+}
+
+// Bring the newest page up to date without dropping pages opened with "Show more".
+async function _flowRefreshRuns(state) {
+    const request = state.runsRequest = (state.runsRequest || 0) + 1;
+    const query = new URLSearchParams({limit: "100"});
+    if (state.runFilter?.flowId) query.set("flow_id", state.runFilter.flowId);
+    if (state.runFilter?.status) query.set("status", state.runFilter.status);
+    const page = await api(`/api/flows/runs?${query}`);
+    if (state !== window._flowsState || request !== state.runsRequest) return false;
+    if (state.runs.length <= 100 || !page.length) {
+        state.runs = page;
+        state.runsPageFull = page.length === 100;
+    } else {
+        const oldest = page[page.length - 1].id;
+        state.runs = [...page, ...state.runs.filter(run => run.id < oldest)];
     }
+    _flowDrawRuns(state);
+    return true;
+}
+
+// Which runs exist and where each stands: when this changes, the run list is out of date.
+function _flowRunsSignature(activity) {
+    return JSON.stringify([activity.active_runs.map(run => [run.id, run.status]), activity.latest_runs.map(run => [run.id, run.status])]);
+}
+
+// Run history follows the runs while it is open. Every 5 s the light activity snapshot
+// moves the status and progress of the runs on screen; the runs themselves are asked for
+// again only when one was queued, started or ended.
+async function _flowRunsPoll() {
+    const state = window._flowsState;
+    clearTimeout(state?.runsTimer);
+    if (!state || state.view !== "runs" || currentPage !== "flows" || document.hidden) return;
+    if (state.runsPolling) return;
+    state.runsPolling = true;
+    try {
+        const activity = await api("/api/flows/activity");
+        if (state !== window._flowsState || state.view !== "runs") return;
+        state.activity = activity;
+        const signature = _flowRunsSignature(activity);
+        if (signature !== state.runsSignature) {
+            // A filter or "Show more" the person just used comes first; this waits a round.
+            if (!state.runsAsked && await _flowRefreshRuns(state)) state.runsSignature = signature;
+        } else {
+            const active = new Map(activity.active_runs.map(run => [run.id, run]));
+            for (const run of state.runs) {
+                const now = active.get(run.id);
+                if (now) Object.assign(run, {status: now.status, live: now.live, progress: now.progress, started_at: now.started_at});
+            }
+            _flowDrawRuns(state);
+        }
+    } catch (_) {
+        // The next round asks again; what is on screen stays.
+    } finally { state.runsPolling = false; }
+    if (state === window._flowsState && state.view === "runs") state.runsTimer = setTimeout(_flowRunsPoll, 5000);
+}
+
+// Resume and Retry view refresh queue a run: show it here, where the person is looking.
+async function _flowReloadRunsAfter(button) {
+    try { await _flowLoadRuns(); } catch (err) { toast("Run history could not load: " + err.message); }
+    if (button.isConnected) button.disabled = false;
+}
+
+// Opening Run history asks for the runs again: what the page loaded may be minutes old.
+// The activity snapshot is taken first, so a run that moves while the list is on its way
+// still reads as a change on the next round.
+async function _flowOpenRuns() {
+    const state = window._flowsState;
+    state.runsSignature = null;
+    let signature = null;
+    try { signature = _flowRunsSignature(await api("/api/flows/activity")); } catch (_) {}
+    if (state !== window._flowsState || state.view !== "runs") return;
+    try { await _flowLoadRuns(); state.runsSignature = signature; }
+    catch (err) { toast("Run history could not load: " + err.message); }
+    if (state !== window._flowsState || state.view !== "runs") return;
+    clearTimeout(state.runsTimer);
+    state.runsTimer = setTimeout(_flowRunsPoll, 5000);
 }
 
 async function renderFlows() {
@@ -12670,6 +12879,8 @@ function _flowShowView(view, payload = null) {
     if(outgoing){try{const values=_flowCollectBuilder();window._flowBuilderDrafts.set(Number(outgoing.dataset.id)||'new',values);}catch(_){}}
     if(view==='builder'&&payload?.id&&payload===window._flowsState?.flows?.find(f=>f.id===payload.id)&&window._flowBuilderDrafts.has(payload.id))payload={...payload,...window._flowBuilderDrafts.get(payload.id)};
     _flowStopActivityMonitor();
+    // A Remove that was cancelled on HTML Reports must not bring a later save back to that tab.
+    delete window._flowsReturnView;
     const state = window._flowsState;
     state.view = view;
     const workspace = document.getElementById("flow-workspace");
@@ -12692,13 +12903,14 @@ function _flowShowView(view, payload = null) {
         return;
     }
     clearTimeout(state.htmlTimer);
+    clearTimeout(state.runsTimer);
     if (view === "html") {
         workspace.innerHTML = '<p role="status">Loading HTML reports…</p>';
         _flowOpenHtmlReports().catch(error => { if (workspace.isConnected && state.view === "html") workspace.textContent = error.message; });
         return;
     }
     if (view === "catalog") workspace.innerHTML = _flowCatalogHtml(state.catalog, state.scans, state.estimates, state.workers);
-    else if (view === "runs") workspace.innerHTML = _flowRunsHtml(state.runs);
+    else if (view === "runs") { workspace.innerHTML = _flowRunsHtml(state.runs); state.runsTableHtml = _flowRunsTableHtml(state.runs); }
     else if (view === "source-picker") workspace.innerHTML = _flowSourcePickerHtml(state.catalog);
     else if (view === "builder") workspace.innerHTML = _flowBuilderHtml(state.catalog, payload);
     else workspace.innerHTML = _flowListHtml(state.flows.filter(flow => !flow.html_report), state.workers, state.catalog, state.activity?.active_runs || state.runs);
@@ -12713,6 +12925,7 @@ function _flowShowView(view, payload = null) {
         if (state.activity) _flowPatchActivity(state.activity);
         _flowRefreshActivity();
     }
+    if (view === "runs") _flowOpenRuns();
 }
 
 // One request across visits; an invalidated response can never patch a new view.
@@ -12750,6 +12963,7 @@ function _flowRefreshActivity() {
             state.activity = activity;
             _flowPatchActivity(activity);
             _flowRefreshScheduledDays(state, activity.schedule_date);
+            _flowFollowFlows(state, activity);
             const connection = document.getElementById("flow-activity-connection");
             if (connection) connection.textContent = "";
         } catch (_) {
@@ -12774,7 +12988,12 @@ function _flowRefreshActivity() {
 
 document.addEventListener("visibilitychange", () => {
     _flowStopActivityMonitor();
-    if (!document.hidden) _flowRefreshActivity();
+    if (document.hidden) return;
+    _flowRefreshActivity();
+    // HTML Reports and Run history stop asking while the tab is hidden, and catch up here.
+    if (currentPage !== "flows") return;
+    if (window._flowsState?.view === "html") _flowHtmlPoll();
+    if (window._flowsState?.view === "runs") _flowRunsPoll();
 });
 
 function _flowPatchActivity(activity) {
@@ -12821,6 +13040,59 @@ function _flowPatchActivity(activity) {
     _flowSyncExecutionRows(active);
     const workers = document.getElementById("flow-worker-count");
     if (workers) workers.textContent = `${activity.workers.online} online worker${activity.workers.online === 1 ? "" : "s"}`;
+}
+
+// True while redrawing the list would take something out of the person's hands.
+function _flowListInUse() {
+    const workspace = document.getElementById("flow-workspace"), active = document.activeElement;
+    if (!workspace) return true;
+    if (document.querySelector(".task-modal-overlay")) return true;
+    if (workspace.querySelector("details.flow-row-menu[open]")) return true;
+    return workspace.contains(active) && ["SELECT", "INPUT", "TEXTAREA"].includes(active.tagName);
+}
+
+// The activity snapshot moves runs; the Flows themselves (name, schedule, owner, switch, a
+// Flow added or deleted on another computer) are asked for again when a run ends or the set
+// of Flows changes, and the list is redrawn only if it would read differently and nobody is
+// using it. A change being saved from this page is never overwritten by an older answer.
+function _flowFollowFlows(state, activity) {
+    if (!Array.isArray(activity.latest_runs)) return;
+    const ended = run => run.id && !["queued", "claimed", "running"].includes(run.status) ? run.id : null;
+    const signature = JSON.stringify(activity.latest_runs.map(run => [run.flow_id, run.flow_name, ended(run)]));
+    if (state.flowsSignature === undefined) { state.flowsSignature = signature; return; }
+    const draw = () => {
+        if (state.view !== "list" || _flowListInUse()) return;
+        state.flowsStale = false;
+        _flowShowView("list");
+    };
+    if (signature === state.flowsSignature || state.flowsReload || state.flowWrites) {
+        if (state.flowsStale) draw();
+        return;
+    }
+    const edits = state.flowEdits || 0;
+    state.flowsReload = api("/api/flows").then(fresh => {
+        if (state !== window._flowsState || state.view !== "list" || state.flowWrites || edits !== (state.flowEdits || 0)) return;
+        const html = () => _flowListHtml(state.flows.filter(flow => !flow.html_report), state.workers, state.catalog, state.activity?.active_runs || state.runs);
+        const before = html();
+        const known = new Map(state.flows.map(flow => [flow.id, flow]));
+        state.flows = fresh.map(item => {
+            const flow = known.get(item.id);
+            if (!flow) return item;
+            // The run fields stay as the activity snapshot left them: it is the newer of the two.
+            const {last_status, last_run_at, last_result} = flow;
+            return Object.assign(flow, item, {last_status, last_run_at, last_result});
+        });
+        state.flowsSignature = signature;
+        if (html() !== before) { state.flowsStale = true; draw(); }
+    }).catch(() => {}).finally(() => { state.flowsReload = null; });
+}
+
+// A change to one Flow made from the list. While it is being saved, and for any list that
+// was asked for before it answered, the list is not replaced from the server.
+async function _flowWrite(state, request) {
+    state.flowWrites = (state.flowWrites || 0) + 1;
+    try { return await request(); }
+    finally { state.flowWrites--; state.flowEdits = (state.flowEdits || 0) + 1; }
 }
 
 // Scheduled days count from the Dubai date the Flows were loaded; reload them once it moves on.
@@ -13552,7 +13824,7 @@ function _bindFlowWorkspace() {
         const value = field === "owner_person_id" ? (select.value ? Number(select.value) : null) : select.value;
         select.disabled = true;
         try {
-            const updated = await apiPatch(`/api/flows/${flow.id}`, { [field]: value });
+            const updated = await _flowWrite(state, () => apiPatch(`/api/flows/${flow.id}`, { [field]: value }));
             Object.assign(flow, updated);
             if (field === "owner_person_id") {
                 const person = (state.people || []).find(item => item.id === value);
@@ -13619,7 +13891,7 @@ function _bindFlowWorkspace() {
         const classification = button.dataset.classification;
         button.disabled = true;
         try {
-            const updated = await apiPatch(`/api/flows/${flow.id}`, {classification});
+            const updated = await _flowWrite(state, () => apiPatch(`/api/flows/${flow.id}`, {classification}));
             Object.assign(flow, updated);
             toast(classification === 'draft' ? 'Flow moved to Draft flows.' : 'Flow moved to Production.');
             _flowShowView('list');
@@ -13704,31 +13976,33 @@ function _bindFlowWorkspace() {
     }
     document.querySelectorAll(".flow-scan-report").forEach(button => button.onclick = async () => { button.disabled = true; try { await apiPost(`/api/flows/reports/${button.dataset.id}/scan`); toast("Report refresh queued"); await navigate("flows"); } catch (err) { toast("Report refresh not queued: " + err.message); button.disabled = false; } });
     document.querySelectorAll(".flow-edit").forEach(button => button.onclick = () => _flowShowView("builder", state.flows.find(flow => flow.id === Number(button.dataset.id))));
-    document.querySelectorAll(".flow-history").forEach(button => button.onclick = async () => {
+    document.querySelectorAll(".flow-history").forEach(button => button.onclick = () => {
         state.runFilter = {flowId: Number(button.dataset.id), status: ""};
         _flowShowView("runs");
-        try { await _flowLoadRuns(); } catch (err) { toast("Run history could not load: " + err.message); }
     });
     const filterRuns = async () => {
         state.runFilter = {flowId: Number($("#flow-runs-flow")?.value) || null,
                            status: $("#flow-runs-status")?.value || ""};
         try { await _flowLoadRuns(); } catch (err) { toast("Run history could not load: " + err.message); }
     };
-    $("#flow-runs-flow")?.addEventListener("change", filterRuns);
-    $("#flow-runs-status")?.addEventListener("change", filterRuns);
-    $("#flow-runs-more")?.addEventListener("click", async event => {
-        event.currentTarget.disabled = true;
-        try { await _flowLoadRuns(true); } catch (err) { toast("More runs could not load: " + err.message); event.currentTarget.disabled = false; }
-    });
+    // Assigned, not added: the table under these is redrawn while the filters stay.
+    if ($("#flow-runs-flow")) $("#flow-runs-flow").onchange = filterRuns;
+    if ($("#flow-runs-status")) $("#flow-runs-status").onchange = filterRuns;
+    if ($("#flow-runs-more")) $("#flow-runs-more").onclick = async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try { await _flowLoadRuns(true); } catch (err) { toast("More runs could not load: " + err.message); }
+        if (button.isConnected) button.disabled = false;
+    };
     document.querySelectorAll(".flow-delete").forEach(button => button.onclick = () => {
         const flow = state.flows.find(item => item.id === Number(button.dataset.id));
         if (flow) _flowDeleteDialog(flow);
     });
-    document.querySelectorAll(".flow-enabled-switch").forEach(input => input.onchange = async () => { const enabled = input.checked; input.disabled = true; try { const updated = await apiPatch(`/api/flows/${input.dataset.id}/enabled`, { enabled }); const flow = state.flows.find(item => item.id === updated.id); Object.assign(flow, updated); input.disabled = false; toast(enabled ? "Flow activated" : "Flow paused"); } catch (err) { input.checked = !enabled; input.disabled = false; toast("Flow status not changed: " + err.message); } });
+    document.querySelectorAll(".flow-enabled-switch").forEach(input => input.onchange = async () => { const enabled = input.checked; input.disabled = true; try { const updated = await _flowWrite(state, () => apiPatch(`/api/flows/${input.dataset.id}/enabled`, { enabled })); const flow = state.flows.find(item => item.id === updated.id); Object.assign(flow, updated); input.disabled = false; toast(enabled ? "Flow activated" : "Flow paused"); } catch (err) { input.checked = !enabled; input.disabled = false; toast("Flow status not changed: " + err.message); } });
     document.querySelectorAll(".flow-run").forEach(button => button.onclick = async () => { const flow = state.flows.find(item => item.id === Number(button.dataset.id)); button.disabled = true; button.dataset.busy = "true"; try { await apiPost(`/api/flows/${button.dataset.id}/run`); toast(flow?.source_type === "python" ? (flow.python_run_mode === "run" ? "Run queued. The scripts start in the signed-in Windows session, as they would from PowerShell." : "Run queued. The worker will run the Python scripts in order.") : flow?.source_type === "file" ? "Run queued. The worker will read the configured file and force a new snapshot." : flow?.source_type === "outlook" ? "Run queued. The worker will check the signed-in user's Outlook Inbox." : flow?.browser_mode === "headed" ? "Run queued. The selected browser is opening in the BI desktop." : "Run queued for the background worker"); } catch (err) { toast("Run not queued: " + err.message); button.disabled = false; } finally { delete button.dataset.busy; button.disabled = false; _flowRefreshActivity(); } });
     document.querySelectorAll(".flow-stop").forEach(button => button.onclick = async () => { button.disabled = true; button.dataset.busy = "true"; try { const result = await apiPost(`/api/flows/${button.dataset.id}/stop`); toast(result.message || "Run stopped"); } catch (err) { toast("Run not stopped: " + err.message); button.disabled = false; } finally { delete button.dataset.busy; button.disabled = false; _flowRefreshActivity(); } });
-    document.querySelectorAll(".flow-retry-views").forEach(button => button.onclick = async () => { button.disabled = true; try { const result = await apiPost(`/api/flows/runs/${button.dataset.id}/retry-views`); toast(`View refresh queued - ${result.remaining_views} view(s) left; SQL insertion is not repeated`); await navigate("flows"); } catch (err) { toast("View refresh not queued: " + err.message); button.disabled = false; } });
-    document.querySelectorAll(".flow-resume").forEach(button => button.onclick = async () => { button.disabled = true; try { const result = await apiPost(`/api/flows/runs/${button.dataset.id}/resume`); toast(`Resume queued - skipping ${result.skipped_files} saved file(s)`); await navigate("flows"); } catch (err) { toast("Resume not queued: " + err.message); button.disabled = false; } });
+    document.querySelectorAll(".flow-retry-views").forEach(button => button.onclick = async () => { button.disabled = true; try { const result = await apiPost(`/api/flows/runs/${button.dataset.id}/retry-views`); toast(`View refresh queued - ${result.remaining_views} view(s) left; SQL insertion is not repeated`); } catch (err) { toast("View refresh not queued: " + err.message); button.disabled = false; return; } _flowReloadRunsAfter(button); });
+    document.querySelectorAll(".flow-resume").forEach(button => button.onclick = async () => { button.disabled = true; try { const result = await apiPost(`/api/flows/runs/${button.dataset.id}/resume`); toast(`Resume queued - skipping ${result.skipped_files} saved file(s)`); } catch (err) { toast("Resume not queued: " + err.message); button.disabled = false; return; } _flowReloadRunsAfter(button); });
     document.querySelectorAll('.flow-row-actions a[href^="/flow-runs/"]').forEach(link => {
         if (link.parentElement.querySelector(".ai-investigate-run")) return;
         const runId = Number(link.getAttribute("href").match(/\/flow-runs\/(\d+)/)?.[1]);

@@ -25,8 +25,11 @@ therefore also works by hand, from a clone someone pulled themselves.
   it becomes its owner. A link that is already in the list is refused.
 - **Refreshes**: choose on the line itself, without opening anything:
   **Manual only**, **Daily** (with a time), **Weekly** (with days and a time) or
-  **After a view refreshes** (with a materialized view from the list). Each
-  change is saved at once and the line says **Saved**. Times are Dubai time.
+  **After a view refreshes** (with a materialized view from the list). A
+  choice shows on the line at once with **Saving…**, then **Saved**; a change
+  the server refuses is put back and the reason is shown above the list. A
+  time is saved when typing pauses. Changes to one line are saved one after
+  another, so the last choice is the one kept. Times are Dubai time.
 - **Reports refreshing now**, at the top of the tab while anything is queued or
   running: each report with its status, the worker running it, the steps done
   and the current stage, updated in place every two seconds as on the Flows
@@ -38,6 +41,15 @@ therefore also works by hand, from a clone someone pulled themselves.
   active one; **Run history** has the stages and the console; **Remove** deletes
   the line after typing the report's name. Removing a line does not touch the
   repository on GitHub.
+
+The tab stays current without a page reload: a report added, changed or
+removed from another computer shows within about a minute, and a refresh
+that starts or ends shows within seconds. **Run history** asks for the runs
+each time it opens and, while it is open, follows them: a queued run, a worker
+taking it, its progress and its result appear in place. The Flows list picks up
+a Flow added, renamed, rescheduled or deleted elsewhere when the set of Flows
+changes or a run ends, and never redraws under an open menu, dropdown or
+dialog.
 
 Only the report's owner or the host PC can change or remove a line; anyone may
 run it or read its history. Other people's lines show the schedule as text.
