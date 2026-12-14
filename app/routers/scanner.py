@@ -9,6 +9,7 @@ import fastapi
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from app.config import TMDL_ROOT, DB_PATH, PGHOST, PGDATABASE, PGUSER
+from app import html_report_sources
 from app.database import get_db
 from app.local_access import require_app_access
 from app.routers.people import require_host
@@ -413,11 +414,16 @@ def _execute_postgres_lineage_job(job_id: int, generation: int | None) -> None:
         ),
     )
     try:
+        # Names an HTML report's repository reads are confirmed first, so the
+        # catalog scan below finds their views and tables already linked.
+        html_sources = html_report_sources.reconcile_quietly(report_id)
         result = scan_pg_dependencies(
             report_id=report_id,
             operation_id=job_id,
             cancel_generation=generation,
         )
+        if isinstance(result, dict) and html_sources is not None:
+            result["html_report_sources"] = html_sources
         scanner_modules.finish_module_run(
             module_run_id,
             status=result.get("status") or "completed",

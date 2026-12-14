@@ -290,3 +290,107 @@ def test_two_reports_cannot_share_one_local_folder(origin, tmp_path):
     (files / "keep.txt").write_text("keep me", encoding="utf-8")
     assert _run(origin, files, "--local-root", str(local), "--delete-after").returncode == runner.PULL_FAILED
     assert (files / "keep.txt").read_text(encoding="utf-8") == "keep me"
+
+
+# --- Reading the repository for the relations the report queries ---------------------
+
+QUERIES = '''\
+"""Refresh the report."""
+from os.path import join
+import pandas as pd
+
+TABLES = ["sales.daily_summary", "index.html", "data.json"]
+ORDERS = """SELECT o.id FROM Sales.Orders o
+            JOIN "Ops"."Weekly KPI" k ON k.id = o.id
+            LEFT JOIN analytics.public.mv_trade_in t ON true
+            CROSS JOIN generate_series(1, 3) g"""
+TOTALS = "select total from daily_totals"
+'''
+
+
+def _sources(output):
+    events = [json.loads(line.split(" ", 1)[1]) for line in output.splitlines() if line.startswith("METRONOME_SOURCE ")]
+    assert all(event["version"] == 1 and event["report"] == "demo_html" and event["found_by"] == "scan"
+               for event in events)
+    names = {item["name"]: item["file"] for event in events for item in event.get("relations", [])}
+    return names, [event for event in events if event.get("scan") == "complete"]
+
+
+def test_relation_names_are_read_as_postgresql_reads_them():
+    qualified, literal, plain = runner.relations_in(QUERIES)
+    # Unquoted names fold to lower case; quoted names keep their spelling.
+    assert qualified == {"sales.orders": 6, '"Ops"."Weekly KPI"': 7, "analytics.public.mv_trade_in": 8}
+    # A quoted "schema.relation" counts; a file name in quotes does not.
+    assert literal == {"sales.daily_summary": 5}
+    # Python imports and function calls are not relations.
+    assert plain == {"daily_totals": 10}
+    assert runner.relations_in("x = a.b\nprint(os.path)\n# from the docs\n") == ({}, {}, {})
+
+
+def test_the_pull_reports_what_the_repository_reads(origin, tmp_path):
+    seed = tmp_path / "seed"
+    (seed / "queries").mkdir()
+    (seed / "queries" / "orders.sql").write_text("select *\nfrom sales.returns r\n", encoding="utf-8")
+    (seed / "extract.py").write_text(QUERIES, encoding="utf-8")
+    (seed / "node_modules").mkdir()
+    (seed / "node_modules" / "lib.js").write_text('q = "select 1 from vendor.ignored"', encoding="utf-8")
+    (seed / "data.csv").write_text("from sales.not_code\n", encoding="utf-8")
+    _git("add", "-A", "-f", cwd=seed)
+    _git("commit", "-q", "-m", "Queries", cwd=seed)
+    _git("push", "-q", cwd=seed)
+    done = _run(origin, tmp_path / "repository")
+    assert done.returncode == 0, done.stderr
+    names, complete = _sources(done.stdout)
+    assert names == {
+        "sales.orders": "extract.py:6", '"Ops"."Weekly KPI"': "extract.py:7",
+        "analytics.public.mv_trade_in": "extract.py:8", "sales.returns": "queries/orders.sql:2",
+        "sales.daily_summary": "extract.py:5", "daily_totals": "extract.py:10",
+    }
+    assert len(complete) == 1 and complete[0]["files_read"] == 3 and complete[0]["dropped"] == 0
+    assert len(complete[0]["commit"]) == 40
+    assert "Read 6 relation name(s) from 3 file(s) for Pipelines." in done.stdout
+    # The names are reported before the script starts, and every line fits the console.
+    lines = done.stdout.splitlines()
+    assert max(index for index, line in enumerate(lines) if line.startswith("METRONOME_SOURCE ")) < next(
+        index for index, line in enumerate(lines) if line.startswith(f"Running {SCRIPT}"))
+    assert all(len(line) <= 2000 for line in lines)
+    # The stage record is unchanged: reading sources is not a stage and never fails a refresh.
+    assert _stages(done.stdout) == [
+        ("Pull repository", "started"), ("Pull repository", "succeeded"),
+        (f"Run {SCRIPT}", "started"), (f"Run {SCRIPT}", "succeeded"),
+    ]
+
+
+def test_reading_is_bounded_and_never_stops_a_refresh(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "repository"
+    folder.mkdir()
+    for index in range(6):
+        (folder / f"q{index}.sql").write_text(
+            "\n".join(f"select 1 from s{index}.t{row}" for row in range(120)), encoding="utf-8")
+    (folder / "big.sql").write_text("select 1 from big.table_one\n" + "-" * 6_000, encoding="utf-8")
+    monkeypatch.setattr(runner, "SCAN_MAX_FILE_BYTES", 5_000)
+    result = runner.read_relations(folder)
+    assert len(result["relations"]) == runner.SCAN_MAX_NAMES and result["dropped"] == 6 * 120 - runner.SCAN_MAX_NAMES
+    assert (result["files_read"], result["skipped"]) == (6, 1) and "big.table_one" not in result["relations"]
+    # Many names are sent as several lines, each short enough for the console.
+    runner.report_relations("demo_html", folder, "a" * 40)
+    printed = [line for line in capsys.readouterr().out.splitlines() if line.startswith("METRONOME_SOURCE ")]
+    assert len(printed) > 2 and all(len(line) <= 2000 for line in printed)
+    names, complete = _sources("\n".join(printed))
+    assert len(names) == runner.SCAN_MAX_NAMES and complete[0]["dropped"] == result["dropped"]
+
+    monkeypatch.setattr(runner, "SCAN_MAX_FILES", 2)
+    assert runner.read_relations(folder)["stopped"] == "only the first 2 files were read"
+    ticks = iter(range(0, 1000, 15))
+    assert "stopped after" in runner.read_relations(folder, clock=lambda: next(ticks))["stopped"]
+    # A reading that stopped early says so, so the server removes nothing on its account.
+    runner.report_relations("demo_html", folder, "a" * 40)
+    printed = [json.loads(line.split(" ", 1)[1]) for line in capsys.readouterr().out.splitlines()
+               if line.startswith("METRONOME_SOURCE ")]
+    assert [event["scan"] for event in printed if "scan" in event] == ["partial"]
+
+    def broken(_folder):
+        raise OSError("disk went away")
+    monkeypatch.setattr(runner, "read_relations", broken)
+    runner.report_relations("demo_html", folder, "a" * 40)
+    assert "were not read for Pipelines (OSError)" in capsys.readouterr().out

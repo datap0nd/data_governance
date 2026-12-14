@@ -1297,8 +1297,11 @@ def run_scan(
                 "postgres_lineage", scanner_job_id=operation_id, scan_run_id=scan_id
             )
             try:
+                from app import html_report_sources
                 from app.scanner.pg_deps import scan_pg_dependencies
 
+                # Confirm what HTML reports read before their views are scanned.
+                html_report_sources.reconcile_quietly()
                 dep_result = scan_pg_dependencies(
                     scan_run_id=scan_id,
                     operation_id=operation_id,

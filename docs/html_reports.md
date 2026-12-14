@@ -185,6 +185,10 @@ Rules for the script:
   previous run left behind, committed or not, are discarded. Keep nothing in
   Metronome's copy that is not pushed.
 - Optionally report progress with `METRONOME_STAGE` lines (below).
+- Write the relations you query with their schema (`FROM sales.daily_summary`),
+  so Pipelines can show what the report is built from. When the SQL is built at
+  run time, declare them with a `METRONOME_SOURCE` line
+  ([What the report reads](#what-the-report-reads)).
 
 `/llms.txt` on the running app carries a short version of this contract for an
 AI assistant writing the script.
@@ -205,6 +209,9 @@ never supplies a script path or arguments.
    them itself. The token is sent as a
    header for the repository's host only: it is in no command line, remote URL
    or file, and it is masked in the console.
+   Before the script starts, the pulled files are read for the relations the
+   report queries ([What the report reads](#what-the-report-reads)); this is
+   not a stage and cannot fail the run.
 2. **Run `refresh_and_deploy.py`** with the worker's Python, in the repository's
    top folder. The console records the commit and the script's SHA-256. If the
    account has no Git author configured, commits are made as `Metronome`.
@@ -264,9 +271,70 @@ Adding an HTML report creates or updates its entry in **Reports**: kind
   takes that archived entry back.
 - The Power BI sync never matches, refreshes or archives an HTML report, and
   Power BI usage is never attributed to one.
-- **Pipelines** shows the chain *Flow → HTML report → published site*.
-  Metronome does not read the script's data sources, so an HTML report's
-  lineage starts at its Flow.
+- **Pipelines** shows how the report is refreshed (*repository → Flow → HTML
+  report → published site*) and, under it, what the report reads: its tables
+  and views, the tables those views are built from, and the Flows that load
+  them. See [What the report reads](#what-the-report-reads).
+
+## What the report reads
+
+Metronome learns an HTML report's sources from three places:
+
+1. **The repository.** After every pull, before the script starts, Metronome
+   reads the pulled files for the PostgreSQL relations they query: names after
+   `FROM` and `JOIN`, and quoted `"schema.relation"` strings such as a list of
+   tables. It reads `.py`, `.sql`, `.ipynb`, `.r`, `.js`, `.mjs`, `.cjs`, `.ts`,
+   `.ps1`, `.sh`, `.bat`, `.cmd`, `.yaml`, `.yml`, `.toml`, `.json`, `.ini` and
+   `.cfg` files, skips `.git`, `node_modules`, `dist`, `build` and virtual
+   environments, and never changes a file. The console says how many names it
+   read.
+2. **The script.** A script that builds its SQL at run time, so that no file
+   spells the relation out, declares it with one stdout line (below).
+3. **The schedule.** A report set to refresh **after a view refreshes** reads
+   that view, and shows it before its first refresh.
+
+A name is only a candidate. It becomes a source when it is a relation Metronome
+already knows by its exact server, database, schema and name, or when the
+read-only catalog of the reporting database (`PGDATABASE`) confirms it exists.
+Anything else, such as `os.path`, a CTE name or a file name in quotes, is never
+turned into a source. The catalog check uses the probe account in a read-only
+session and reads `pg_class` only. A name without a schema is resolved through
+that account's search path, which is how the script, signed in as the same
+account, reads it.
+
+- Names are confirmed straight after a refresh, in the daily scan, and by
+  **Recheck lineage** on the Pipelines page. Until PostgreSQL has answered, a
+  name Metronome does not know yet is shown as not confirmed.
+- Each successful refresh replaces what the previous one found, so a query
+  removed from the repository leaves Pipelines at the next refresh. A failed
+  refresh still updates what the files show, and keeps what the script had
+  declared. A refresh that could not pull changes nothing.
+- A relation in another database links only when exactly one relation
+  Metronome knows carries that schema and name, or when the name is written
+  with its database (`database.schema.relation`).
+- Linked relations count as the report's sources everywhere: **Reports** shows
+  them, their freshness is probed, and the report's data health is the worse of
+  its latest refresh and its sources. A source someone linked by hand under
+  **Sources** is kept.
+- At most 400 names are kept per report; the page says when more were found.
+- Reading stops after 3,000 files or 20 seconds. A reading that stopped early
+  adds the names it found and removes none; the page says the list may be
+  incomplete.
+
+### Declaring a source from the script
+
+```text
+METRONOME_SOURCE {"version":1,"report":"sales_daily_html","relations":["sales.daily_summary","ops.weekly_kpi"]}
+```
+
+| Field | Rule |
+| --- | --- |
+| `version` | The number `1`. Another number is ignored and counted. |
+| `report` | The report's name as on its line. A line for another report is ignored. |
+| `relations` | A list of names: `relation`, `schema.relation` or `database.schema.relation`. Unquoted names are read in lower case, as PostgreSQL reads them; write `"Mixed Case"` in double quotes to keep the spelling. |
+
+Every field is untrusted, as with `METRONOME_STAGE`: a declared name is checked
+the same way as one read from a file, and no line can make a run succeed.
 
 ## Upgrading from the controller design
 
