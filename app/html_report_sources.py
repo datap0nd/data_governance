@@ -181,8 +181,10 @@ def apply_line(state: dict, text: str, report_key: str) -> bool:
         state["relations"][key] = {
             "file": html_reports.clean_text(place, MAX_EVIDENCE_CHARS), "found_by": found_by,
         }
-    if found_by == FOUND_BY_SCAN and payload.get("scan") == "complete":
-        state["complete"] = True
+    if found_by == FOUND_BY_SCAN and payload.get("scan") in ("complete", "partial"):
+        # "partial" is a reading that stopped at a limit: it adds names and removes none.
+        if payload["scan"] == "complete":
+            state["complete"] = True
         commit = payload.get("commit")
         if isinstance(commit, str) and _COMMIT.fullmatch(commit):
             state["commit"] = commit
@@ -460,7 +462,8 @@ def _write_report_tables(db, report_id: int, database: str, now: str) -> None:
                VALUES (?, ?, ?, ?, ?)
                ON CONFLICT(report_id, table_name) DO UPDATE SET
                    source_id=excluded.source_id, source_expression=excluded.source_expression,
-                   last_scanned=excluded.last_scanned""",
+                   last_scanned=excluded.last_scanned
+               WHERE report_tables.source_expression LIKE 'HTML report:%'""",
             (report_id, name, source_id, evidence, now),
         )
 

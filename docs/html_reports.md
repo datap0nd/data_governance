@@ -317,6 +317,9 @@ account, reads it.
   its latest refresh and its sources. A source someone linked by hand under
   **Sources** is kept.
 - At most 400 names are kept per report; the page says when more were found.
+- Reading stops after 3,000 files or 20 seconds. A reading that stopped early
+  adds the names it found and removes none; the page says the list may be
+  incomplete.
 
 ### Declaring a source from the script
 

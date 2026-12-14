@@ -338,7 +338,9 @@ def report_relations(report: str, folder: Path, commit: str) -> None:
             size += cost
         send()
         say(f"{SOURCE_PREFIX} " + json.dumps({
-            "version": 1, "report": report, "found_by": "scan", "scan": "complete",
+            "version": 1, "report": report, "found_by": "scan",
+            # A reading that stopped at a limit must not remove what an earlier one found.
+            "scan": "partial" if result["stopped"] else "complete",
             "commit": commit[:40], "files_read": result["files_read"], "dropped": result["dropped"],
         }, separators=(",", ":")))
         note = f"; {result['stopped']}" if result["stopped"] else ""

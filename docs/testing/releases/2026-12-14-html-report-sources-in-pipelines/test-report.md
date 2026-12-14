@@ -2,10 +2,11 @@
 
 - Plan: [test-plan.md](test-plan.md)
 - Change/PR: link in the PR's testing section
-- Evidence cutoff (UTC): 2026-12-14 13:56
-- Tested code revision: the commit that adds this package, on `main` at
-  `0adcba6` (tested as the working tree before commit; this package was
-  written after the checks and changes no code)
+- Evidence cutoff (UTC): 2026-12-14 14:02
+- Tested code revision: the branch head that carries this file, on `main` at
+  `0adcba6`. The pytest run below is of the working tree after the two review
+  fixes; the Node run and the browser walk are of `dfefc59`, before them (the
+  fixes change no page code)
 - Environment: Linux 6.18 (cloud container), Python 3.13.18 checkout-owned
   `.venv`, Node 22.23, Git 2.43.0, Playwright 1.63.0 driving the container's
   Chromium. No PostgreSQL server, no GitHub server, no Windows worker
@@ -54,9 +55,10 @@ target.
 
 | Check/case IDs | Command or procedure | Revision/environment | Result/counts/duration | Evidence |
 | --- | --- | --- | --- | --- |
-| S-01 to S-13 | The `python tools/check.py verify` command in the plan | Working tree on `0adcba6`, Linux | PASS: 332 passed, 0 failed, 0 skipped, 47.5 s. 2 warnings, both deprecation notices raised when the installed Starlette test client is imported | `.test-runs/20261214T135225977Z-7161-38761bd5/result.json` |
-| S-14 and the other Node contract tests | `for f in tests/*.mjs; do node "$f"; done` | Working tree on `0adcba6`, Node 22.23 | PASS: 31 of 32 files. `tests/test_gemini_extension.mjs` stops on a missing `pg` package in this container and does the same on unchanged `main` | Console output |
-| S-15 | Playwright script (outside the repository) against `uvicorn` on `127.0.0.1` with a scratch database holding four fictional HTML reports. The preview started the app without its background runtime | Working tree on `0adcba6`, Chromium, 1500 × 900 | PASS: every step below. One request failed with 500; see findings | Console output; five screenshots outside the repository |
+| S-01 to S-13 | The `python tools/check.py verify` command in the plan | Working tree on `dfefc59` with the two review fixes, Linux | PASS: 334 passed, 0 failed, 0 skipped, 50.9 s. 2 warnings, both deprecation notices raised when the installed Starlette test client is imported | `.test-runs/20261214T140032450Z-12164-8cb8e822/result.json` |
+| S-01 to S-13 without S-04a and S-04b, first run | The same command | Working tree on `0adcba6` before the review fixes | PASS: 332 passed, 0 failed, 0 skipped, 47.5 s, the same 2 warnings | `.test-runs/20261214T135225977Z-7161-38761bd5/result.json` |
+| S-14 and the other Node contract tests | `for f in tests/*.mjs; do node "$f"; done` | `dfefc59`, Node 22.23 | PASS: 31 of 32 files. `tests/test_gemini_extension.mjs` stops on a missing `pg` package in this container and does the same on unchanged `main` | Console output |
+| S-15 | Playwright script (outside the repository) against `uvicorn` on `127.0.0.1` with a scratch database holding four fictional HTML reports. The preview started the app without its background runtime | `dfefc59`, Chromium, 1500 × 900 | PASS: every step below. One request failed with 500; see findings | Console output; five screenshots outside the repository |
 
 ## Unperformed or blocked in-scope checks
 
@@ -98,6 +100,14 @@ Synthetic: fictional report, relation and Flow names.
   sidecar database; the endpoint is not part of this change and its own tests
   (`tests/test_pipeline_insights.py`) pass in the verifier run. Not retested in
   a preview with the runtime started.
+- The automated review of the PR's first commit (`dfefc59`) reported two
+  defects, both confirmed by reading the code. A reading that stopped at the
+  file or time limit was still marked complete, so names found by an earlier
+  refresh were removed. And a relation a person had linked by hand was taken
+  over when the report's files also queried it, then removed with the query.
+  Fixed: the runner marks such a reading `partial`, which adds and removes
+  nothing; a row that is not the reader's own is never rewritten. S-04a and
+  S-04b cover them and pass in the second pytest run.
 - The first version of the name reader took `import` for a relation in
   `JOIN`-then-newline-`import` text and missed a name directly followed by a
   closing quote. Both were found by S-10 while it was being written, fixed,

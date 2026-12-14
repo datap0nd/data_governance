@@ -270,6 +270,41 @@ def test_a_later_refresh_replaces_what_an_earlier_one_found(flow_db, queue):
     assert _tables(report_id)["Budget workbook"] == (14, "manual entry")   # a hand-made link is never removed
 
 
+def test_a_reading_that_stopped_early_removes_nothing(flow_db, queue):
+    _configure()
+    _warehouse()
+    saved = flows.create_flow(_flow(), _request())
+    report_id = _report_id(saved["id"])
+    with database.get_db() as db:
+        _source(db, 12, "sales", "orders")
+        _source(db, 13, "sales", "returns")
+    _refresh(saved["id"], [_line(["public.mv_trade_in_value", "sales.orders"]), _line(complete=True)])
+    # The next reading hit the file or time limit before it reached the query on sales.orders.
+    run_id = _refresh(saved["id"], [_line(["sales.returns"]),
+                                    _line(scan="partial", commit="89abcdef0123456789abcdef0123456789abcdef")])
+    assert set(_tables(report_id)) == {"public.mv_trade_in_value", "sales.orders", "sales.returns"}
+    with database.get_db() as db:
+        block = sources.lineage_block(db, report_id)
+    assert (block["run_id"], block["complete"], block["commit"][:8]) == (run_id, False, "89abcdef")
+
+
+def test_a_link_made_by_hand_stays_when_the_report_also_reads_it(flow_db, queue):
+    _configure()
+    _warehouse()
+    saved = flows.create_flow(_flow(), _request())
+    report_id = _report_id(saved["id"])
+    with database.get_db() as db:
+        _source(db, 12, "sales", "orders")
+        db.execute("""INSERT INTO report_tables (report_id, table_name, source_id, source_expression)
+                      VALUES (?, 'sales.orders', 12, 'manual entry')""", (report_id,))
+    _refresh(saved["id"], [_line(["sales.orders", "public.mv_trade_in_value"]), _line(complete=True)])
+    assert _tables(report_id)["sales.orders"] == (12, "manual entry")
+    # The query goes away; the link a person made does not.
+    _refresh(saved["id"], [_line(["public.mv_trade_in_value"]), _line(complete=True)])
+    assert _tables(report_id)["sales.orders"] == (12, "manual entry")
+    assert set(_tables(report_id)) == {"sales.orders", "public.mv_trade_in_value"}
+
+
 def test_lines_that_arrive_after_the_result_still_count(flow_db, queue):
     _configure()
     _warehouse()

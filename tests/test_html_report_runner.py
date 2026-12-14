@@ -383,6 +383,11 @@ def test_reading_is_bounded_and_never_stops_a_refresh(tmp_path, monkeypatch, cap
     assert runner.read_relations(folder)["stopped"] == "only the first 2 files were read"
     ticks = iter(range(0, 1000, 15))
     assert "stopped after" in runner.read_relations(folder, clock=lambda: next(ticks))["stopped"]
+    # A reading that stopped early says so, so the server removes nothing on its account.
+    runner.report_relations("demo_html", folder, "a" * 40)
+    printed = [json.loads(line.split(" ", 1)[1]) for line in capsys.readouterr().out.splitlines()
+               if line.startswith("METRONOME_SOURCE ")]
+    assert [event["scan"] for event in printed if "scan" in event] == ["partial"]
 
     def broken(_folder):
         raise OSError("disk went away")
