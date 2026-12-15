@@ -17,10 +17,9 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from app import config, database, github_tokens, html_reports, settings_registry, usage
+from app import config, database, github_tokens, html_reports, settings_registry
 from app.flow_script_live import LiveObserver
-from app.routers import flows, lineage, pipelines, reports, system_settings
-from app.scanner import control, pbi_sync
+from app.routers import flows, lineage, reports, system_settings
 from test_flows import _request, flow_db  # noqa: F401  (fixture)
 
 # Saving a Flow here is set-up, not the subject: see skip_flow_files in conftest.py.
@@ -631,7 +630,7 @@ def test_history_shows_the_stage_summary_for_refreshes_only(flow_db, tmp_path, q
     assert flows.list_runs(flow_id=saved["id"], status="failed", before_id=None, limit=10)[0]["id"] == run_id
 
 
-# --- Reports, lineage and the Power BI sync -------------------------------------------
+# --- Reports and lineage ----------------------------------------------------------------
 
 def _report(name):
     return next(item for item in reports.list_reports(include_archived=True) if item.name == name)
@@ -669,15 +668,10 @@ def test_reports_lists_each_html_report_with_its_refresh_health(flow_db, tmp_pat
     assert report.last_published == "2026-11-17T09:00:00"
     assert reports.get_report(report.id).kind == "html"
 
-    with pytest.raises(flows.HTTPException) as refused:
-        reports.refresh_report(report.id, _request())
-    assert refused.value.status_code == 409
     diagram = lineage.get_lineage_diagram(report.id)
-    assert diagram["report"]["kind"] == "html" and diagram["report"]["can_refresh"] is False
+    assert diagram["report"]["kind"] == "html"
     assert diagram["refresh_flow"]["name"] == "Trade-in value" and diagram["refresh_flow"]["report_key"] == KEY
     assert diagram["refresh_flow"]["last_published_at"] == "2026-11-17T09:00:00"
-    plan = pipelines.build_refresh_plan(report.id, "Analyst", probe_mvs=False)
-    assert any("refreshed by its own Flow" in item for item in plan["blockers"])
 
     moved = flows.update_flow(saved["id"], _flow(html_report=_report_block(report_key="smp_stock_cover_html")), _request())
     report = _report("Trade-in value")
@@ -694,13 +688,31 @@ def test_reports_lists_each_html_report_with_its_refresh_health(flow_db, tmp_pat
 
 def test_report_names_never_merge_and_a_deleted_flow_leaves_an_archived_report(flow_db, tmp_path):
     _configure(tmp_path)
+    # A report left from the retired Power BI catalog gives up its name: it is
+    # renamed and archived, never merged into the Flow's HTML report.
     with database.get_db() as db:
-        db.execute("INSERT INTO reports(name, tmdl_path) VALUES ('Sell-out Overview', 'x')")
+        retired = db.execute("INSERT INTO reports(name, owner) VALUES ('Stock cover', 'Omar Haddad')").lastrowid
+    stock = flows.create_flow(_flow(name="Stock cover", html_report=_report_block(
+        report_key="smp_stock_cover_html", repository_url="https://github.example.com/team/smp_stock_cover_html",
+    )), _request())
+    with database.get_db() as db:
+        rows = [tuple(row) for row in db.execute(
+            "SELECT id, name, report_kind, archived, refresh_flow_id, owner FROM reports ORDER BY id")]
+    html_id = _report("Stock cover").id
+    assert rows == [(retired, f"Stock cover (retired {retired})", "powerbi", 1, None, "Omar Haddad"),
+                    (html_id, "Stock cover", "html", 0, stock["id"], "Ana Costa")]
+    assert html_id != retired
+    assert [(item.name, item.kind) for item in reports.list_reports(include_archived=True)] == [("Stock cover", "html")]
+
+    # Another Flow's HTML report keeps its name: the save is refused, not merged.
+    with database.get_db() as db:
+        db.execute("UPDATE reports SET name='Sell-out Overview' WHERE id=?", (html_id,))
     with pytest.raises(flows.HTTPException) as refused:
         flows.create_flow(_flow(name="Sell-out Overview"), _request())
     assert refused.value.status_code == 409 and "already has a report named" in refused.value.detail
-    assert [item.kind for item in reports.list_reports(include_archived=True)] == ["powerbi"]
-    assert flows.list_flows() == []
+    assert [(item.name, item.kind, item.refresh_flow_id) for item in reports.list_reports(include_archived=True)] == [
+        ("Sell-out Overview", "html", stock["id"])]
+    assert [flow["id"] for flow in flows.list_flows()] == [stock["id"]]
 
     saved = flows.create_flow(_flow(), _request())
     flows.delete_flow(saved["id"], flows.FlowDeleteWrite(confirmation="Trade-in value"), _request())
@@ -713,27 +725,5 @@ def test_report_names_never_merge_and_a_deleted_flow_leaves_an_archived_report(f
     again = flows.create_flow(_flow(), _request())
     report = _report("Trade-in value")
     assert report.id is not None and report.archived is False and report.refresh_flow_id == again["id"]
-    assert len([item for item in reports.list_reports(include_archived=True) if item.kind == "html"]) == 1
-
-
-def test_power_bi_sync_and_usage_leave_html_reports_alone(flow_db, tmp_path):
-    _configure(tmp_path)
-    flows.create_flow(_flow(name="Alpha"), _request())
-    with database.get_db() as db:
-        db.execute("INSERT INTO reports(name, tmdl_path) VALUES ('Beta', 'x')")
-        assert "alpha" not in usage._db_report_map(db)
-    control.clear_pbi_callback_fence()
-    try:
-        result = pbi_sync.import_pbi_data({
-            "workspace": "Governed Workspace", "synced_at": datetime.now().isoformat(),
-            "reports": [{"report_name": "Beta", "dataset_id": "d-1", "web_url": "https://app.powerbi.test/beta",
-                         "schedule": {"enabled": False, "days": [], "times": [], "timezone": ""}, "last_refresh": None},
-                        {"report_name": "Alpha", "dataset_id": "d-2", "web_url": "https://app.powerbi.test/alpha",
-                         "schedule": {"enabled": False, "days": [], "times": [], "timezone": ""}, "last_refresh": None}],
-        })
-    finally:
-        control.clear_pbi_callback_fence()
-    assert result["status"] == "completed"
-    alpha = _report("Alpha")
-    assert alpha.archived is False and alpha.kind == "html" and alpha.powerbi_url is None
-    assert alpha.pbi_dataset_id is None
+    assert [(item.name, item.kind) for item in reports.list_reports(include_archived=True)] == [
+        ("Sell-out Overview", "html"), ("Trade-in value", "html")]

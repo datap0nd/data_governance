@@ -5,46 +5,26 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
-import fastapi
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
-from app.config import TMDL_ROOT, DB_PATH, PGHOST, PGDATABASE, PGUSER
+from app.config import DB_PATH, PGHOST, PGDATABASE, PGUSER
 from app import html_report_sources
 from app.database import get_db
 from app.local_access import require_app_access
 from app.routers.people import require_host
 from app.scanner.control import ScannerWorkCancelled, assert_not_cancelled
-from app.scanner.control import current_cancel_generation
+from app.scanner.control import current_cancel_generation, stop_scanner_work
 from app.scanner import jobs as scanner_jobs
 from app.scanner.runner import run_scan
 from app.scanner.prober import run_probe
-from app.scanner import pbi_auth
-from app.scanner.pbi_sync import (
-    _record_sync_run,
-    get_pending_pbi_sync,
-    latest_pbi_sync,
-    latest_successful_pbi_sync,
-    pbi_auth_mode,
-    pbi_sync_freshness,
-    rdp_console_guard_status,
-    stop_pbi_sync_processes,
-    trigger_pbi_sync,
-    trigger_pbi_sync_and_wait,
-    import_pbi_data,
-    import_pbi_usage_data,
-    trigger_pbi_usage_sync,
-)
-from app.scanner.walker import diagnose_reports_root
 from app.models import ScanRunOut
 from app.scanner.lifecycle import parse_components, redact_component_payload
 from app.scanner.lifecycle import (
     component_result,
     normalize_scan_status,
-    rollup_requested_component_status,
 )
 from app.scanner import modules as scanner_modules
 from app.scanner import notifications as scanner_notifications
-from app.usage import sync_usage_from_csv
 
 logger = logging.getLogger(__name__)
 
@@ -140,97 +120,22 @@ def shutdown_scanner_executor() -> None:
         executor.shutdown(wait=False, cancel_futures=True)
 
 
-def _execute_full_scan_job(
-    job_id: int,
-    generation: int | None,
-    stop_result: dict,
-    pbi_source: str = "manual_scanner_refresh",
-    launch_usage_sync: bool = False,
-) -> dict:
-    pbi_module_run_id = scanner_modules.create_module_run(
-        "power_bi_metadata", scanner_job_id=job_id
-    )
+def _execute_full_scan_job(job_id: int, generation: int | None, stop_result: dict | None = None) -> dict:
+    """Run the full scan for a pre-reserved durable job."""
     scanner_jobs.mark_running(
         job_id,
-        current_step="Syncing Power BI metadata",
-        message="Refreshing report metadata before local report discovery.",
+        current_step="Starting the scan",
+        message="Starting PostgreSQL lineage, schedules and the freshness probe.",
     )
     try:
-        try:
-            pbi_result = trigger_pbi_sync_and_wait(
-                pbi_source,
-                cancel_existing=False,
-                cancel_generation=generation,
-                operation_id=job_id,
-            )
-        except ScannerWorkCancelled:
-            raise
-        except Exception as exc:
-            logger.exception("Power BI metadata sync failed before local discovery")
-            pbi_result = {
-                "status": "failed",
-                "message": "Power BI metadata sync failed; local discovery continued.",
-                "error": str(exc),
-            }
-        pbi_status = (pbi_result.get("status") or "").lower()
-        normalized_pbi_status = normalize_scan_status(pbi_status)
-        pbi_requested = normalized_pbi_status not in {"skipped", "not_requested"}
-        pbi_component = component_result(
-            pbi_result,
-            requested=pbi_requested,
-        )
-        scanner_modules.finish_module_run(
-            pbi_module_run_id,
-            status=pbi_component.get("status") or "completed",
-            summary=pbi_result.get("message") or "Power BI metadata sync finished.",
-            details=pbi_component,
-            log=pbi_result.get("message"),
-        )
-        if normalized_pbi_status == "stopped":
-            scanner_jobs.finish_job(
-                job_id,
-                status="stopped",
-                result={
-                    "status": "stopped",
-                    "pbi_sync": pbi_result,
-                    "stop": stop_result,
-                },
-                message="Full refresh stopped during Power BI metadata sync.",
-            )
-            return scanner_jobs.get_job(job_id) or {
-                "status": "stopped",
-                "pbi_sync": pbi_result,
-            }
-        scanner_jobs.heartbeat(
-            job_id,
-            current_step="Starting local report scan",
-            message=(
-                "Starting PBIX/TMDL discovery with Power BI metadata available."
-                if normalized_pbi_status in {"completed", "skipped", "not_requested"}
-                else "Power BI metadata failed; continuing with local PBIX/TMDL discovery."
-            ),
-        )
         scan_result = run_scan(
             cancel_generation=generation,
             run_followup_probe=True,
             operation_id=job_id,
-            initial_components={"power_bi_metadata": pbi_component},
         )
-        if scan_result.get("scan_id"):
-            scanner_modules.attach_scan_run(
-                pbi_module_run_id, int(scan_result["scan_id"])
-            )
         scanner_notifications.notify_full_refresh_failures(job_id)
         return scan_result
     except ScannerWorkCancelled as exc:
-        current_module = scanner_modules.get_module_run(pbi_module_run_id)
-        if current_module and current_module.get("active"):
-            scanner_modules.finish_module_run(
-                pbi_module_run_id,
-                status="stopped",
-                summary=str(exc),
-                details={"status": "stopped", "message": str(exc)},
-            )
         scanner_jobs.finish_job(
             job_id,
             status="stopped",
@@ -240,14 +145,6 @@ def _execute_full_scan_job(
         return {"status": "stopped", "message": str(exc)}
     except Exception as exc:
         logger.exception("Background full scan failed")
-        current_module = scanner_modules.get_module_run(pbi_module_run_id)
-        if current_module and current_module.get("active"):
-            scanner_modules.finish_module_run(
-                pbi_module_run_id,
-                status="failed",
-                summary="Power BI metadata sync failed unexpectedly.",
-                details={"status": "failed", "error": str(exc)},
-            )
         scanner_jobs.finish_job(
             job_id,
             status="failed",
@@ -302,38 +199,6 @@ def _execute_probe_job(job_id: int, generation: int | None) -> None:
             message="Source probe failed; review server logs.",
         )
         scanner_notifications.notify_standalone_failure(module_run_id)
-
-
-def _execute_scan_only_job(job_id: int, generation: int | None) -> None:
-    """Run report discovery/probing for a pre-reserved durable job."""
-    scanner_jobs.mark_running(
-        job_id,
-        current_step="Starting local report scan",
-        message="Starting PBIX/TMDL discovery.",
-    )
-    try:
-        run_scan(
-            cancel_generation=generation,
-            run_followup_probe=True,
-            operation_id=job_id,
-        )
-        scanner_notifications.notify_full_refresh_failures(job_id)
-    except ScannerWorkCancelled as exc:
-        scanner_jobs.finish_job(
-            job_id,
-            status="stopped",
-            result={"status": "stopped", "message": str(exc)},
-            message=str(exc),
-        )
-    except Exception as exc:
-        logger.exception("Background report scan failed")
-        scanner_jobs.finish_job(
-            job_id,
-            status="failed",
-            result={"status": "failed", "error": str(exc)},
-            message="Report scan failed; review server logs.",
-        )
-        scanner_notifications.notify_full_refresh_failures(job_id)
 
 
 def _execute_postgres_cron_job(job_id: int, generation: int | None) -> None:
@@ -607,88 +472,6 @@ def _execute_weekly_pipeline_insights_job(
         return {"status": "stopped", "message": str(exc)}
 
 
-def _execute_report_catalog_job(job_id: int, generation: int | None) -> None:
-    """Run only local PBIX/TMDL discovery through the existing runner core."""
-    try:
-        run_scan(
-            cancel_generation=generation,
-            run_followup_probe=False,
-            run_followups=False,
-            operation_id=job_id,
-        )
-        failed = [
-            row for row in scanner_modules.runs_for_job(job_id)
-            if row["module_key"] == "report_catalog" and row["status"] == "failed"
-        ]
-        if failed:
-            scanner_notifications.notify_standalone_failure(int(failed[-1]["id"]))
-    except ScannerWorkCancelled:
-        raise
-    except Exception as exc:
-        logger.exception("Background report catalog scan failed")
-        scanner_jobs.finish_job(
-            job_id,
-            status="failed",
-            result={"status": "failed", "error": str(exc)},
-            message="PBIX/TMDL catalog scan failed; review Scanner details.",
-        )
-        scanner_notifications.notify_full_refresh_failures(job_id)
-
-
-def _execute_power_bi_metadata_job(job_id: int, generation: int | None) -> None:
-    module_run_id = scanner_modules.create_module_run(
-        "power_bi_metadata", scanner_job_id=job_id
-    )
-    scanner_jobs.mark_running(
-        job_id,
-        current_step="Syncing Power BI metadata",
-        message="Waiting for the Power BI metadata import to finish.",
-    )
-    try:
-        result = trigger_pbi_sync_and_wait(
-            "manual_scanner_module",
-            cancel_existing=False,
-            cancel_generation=generation,
-            operation_id=job_id,
-        )
-        status = normalize_scan_status(result.get("status"))
-        if status in {"not_requested", "skipped"}:
-            terminal = "skipped"
-        elif status == "stopped":
-            terminal = "stopped"
-        elif status == "completed":
-            terminal = "completed"
-        else:
-            terminal = "failed"
-        scanner_modules.finish_module_run(
-            module_run_id,
-            status=terminal,
-            summary=result.get("message") or "Power BI metadata sync finished.",
-            details=result,
-            log=result.get("message"),
-        )
-        scanner_jobs.finish_job(job_id, status=terminal, result=result)
-        scanner_notifications.notify_standalone_failure(module_run_id)
-    except ScannerWorkCancelled as exc:
-        scanner_modules.finish_module_run(
-            module_run_id, status="stopped", summary=str(exc),
-            details={"status": "stopped", "message": str(exc)},
-        )
-        scanner_jobs.finish_job(
-            job_id, status="stopped", result={"status": "stopped", "message": str(exc)}
-        )
-    except Exception as exc:
-        logger.exception("Power BI metadata module failed")
-        scanner_modules.finish_module_run(
-            module_run_id, status="failed", summary="Power BI metadata sync failed.",
-            details={"status": "failed", "error": str(exc)},
-        )
-        scanner_jobs.finish_job(
-            job_id, status="failed", result={"status": "failed", "error": str(exc)}
-        )
-        scanner_notifications.notify_standalone_failure(module_run_id)
-
-
 def _run_governance_subscans() -> dict:
     results = {}
     try:
@@ -759,117 +542,6 @@ def _execute_governance_job(job_id: int, generation: int | None) -> None:
         scanner_notifications.notify_standalone_failure(module_run_id)
 
 
-def _execute_usage_metadata_job(job_id: int, generation: int | None) -> None:
-    from app.scanner.pbi_sync import (
-        cached_account_available,
-        service_principal_configured,
-        trigger_pbi_usage_sync_and_wait,
-    )
-    from app.usage import sync_usage_from_csv_if_configured
-
-    module_run_id = scanner_modules.create_module_run(
-        "usage_metadata", scanner_job_id=job_id
-    )
-    scanner_jobs.mark_running(
-        job_id, current_step="Syncing usage metadata",
-        message="Importing configured files and Power BI activity.",
-    )
-    try:
-        try:
-            with get_db() as db:
-                csv_result = sync_usage_from_csv_if_configured(db)
-        except Exception as exc:
-            logger.exception("Configured usage import failed")
-            csv_result = {"status": "failed", "error": str(exc)}
-        assert_not_cancelled(generation, "Usage metadata sync")
-        try:
-            if service_principal_configured() or cached_account_available():
-                pbi_result = trigger_pbi_usage_sync_and_wait(
-                    cancel_existing=False,
-                    cancel_generation=generation,
-                    operation_id=job_id,
-                )
-            else:
-                pbi_result = {
-                    "status": "skipped",
-                    "reason": "Power BI headless authentication is not configured.",
-                }
-        except ScannerWorkCancelled:
-            raise
-        except Exception as exc:
-            logger.exception("Power BI usage metadata sync failed")
-            pbi_result = {"status": "failed", "error": str(exc)}
-        csv_result = csv_result if isinstance(csv_result, dict) else {
-            "status": "completed", "result": csv_result
-        }
-        pbi_result = pbi_result if isinstance(pbi_result, dict) else {
-            "status": "completed", "result": pbi_result
-        }
-        subscans = {
-            "csv_import": component_result(
-                csv_result, requested=normalize_scan_status(csv_result.get("status")) != "skipped"
-            ),
-            "power_bi_usage": component_result(
-                pbi_result, requested=normalize_scan_status(pbi_result.get("status")) != "skipped"
-            ),
-        }
-        failed = [
-            name for name, value in subscans.items()
-            if normalize_scan_status(value.get("status")) == "failed"
-        ]
-        warned = [
-            name for name, value in subscans.items()
-            if normalize_scan_status(value.get("status")) == "completed_with_warnings"
-        ]
-        status = rollup_requested_component_status(subscans, empty_status="skipped")
-        issue_names = failed or warned
-        issue_diagnostic = (
-            subscans[issue_names[0]].get("diagnostic")
-            if len(issue_names) == 1 and isinstance(subscans[issue_names[0]].get("diagnostic"), dict)
-            else None
-        )
-        summary = (
-            str(issue_diagnostic.get("operator_summary")) if issue_diagnostic else
-            "Failed sub-steps: " + ", ".join(failed) if failed else
-            "Completed with warnings: " + ", ".join(warned) if warned else
-            "No configured usage metadata inputs were requested." if status == "skipped" else
-            "Usage metadata synchronized."
-        )
-        result = {
-            "status": status,
-            "reason_code": (
-                "usage_metadata_substep_failed" if failed else
-                "usage_metadata_partial" if warned else
-                "usage_metadata_not_configured" if status == "skipped" else
-                "usage_metadata_completed"
-            ),
-            "operator_summary": summary,
-            "failed_subscans": failed,
-            "warning_subscans": warned,
-            **subscans,
-        }
-        if issue_diagnostic:
-            result["diagnostic"] = issue_diagnostic
-        scanner_modules.finish_module_run(
-            module_run_id, status=status, summary=summary, details=result,
-            log="\n".join(f"{name}: {value.get('status')}" for name, value in subscans.items()),
-        )
-        scanner_jobs.finish_job(job_id, status=status, result=result, message=summary)
-        scanner_notifications.notify_standalone_failure(module_run_id)
-    except ScannerWorkCancelled as exc:
-        scanner_modules.finish_module_run(
-            module_run_id, status="stopped", summary=str(exc),
-            details={"status": "stopped", "message": str(exc)},
-        )
-        scanner_jobs.finish_job(job_id, status="stopped", result={"status": "stopped", "message": str(exc)})
-    except Exception as exc:
-        logger.exception("Usage metadata module failed")
-        scanner_modules.finish_module_run(
-            module_run_id, status="failed", summary="Usage metadata sync failed.",
-            details={"status": "failed", "error": str(exc)},
-        )
-        scanner_jobs.finish_job(job_id, status="failed", result={"status": "failed", "error": str(exc)})
-        scanner_notifications.notify_standalone_failure(module_run_id)
 def _require_scan_access(request: Request):
     """Compatibility hook for scan actions that used to require elevated access."""
     require_app_access(request)
@@ -915,24 +587,6 @@ def get_scanner_job(job_id: int):
 def _legacy_module_run(module_key: str) -> dict | None:
     definition = scanner_modules.MODULES_BY_KEY[module_key]
     component_key = definition.get("legacy_component")
-    if module_key == "power_bi_metadata":
-        row = latest_pbi_sync("refresh")
-        if not row:
-            return None
-        return {
-            "id": f"legacy-pbi-{row.get('id')}",
-            "module_key": module_key,
-            "status": normalize_scan_status(row.get("status")),
-            "display_status": normalize_scan_status(row.get("status")),
-            "summary": row.get("message"),
-            "details": row,
-            "log": row.get("message"),
-            "trigger_source": "legacy",
-            "started_at": row.get("started_at"),
-            "finished_at": row.get("finished_at"),
-            "active": False,
-            "legacy": True,
-        }
     if not component_key:
         return None
     with get_db() as db:
@@ -989,13 +643,10 @@ def get_scanner_module_run(module_run_id: int):
 
 
 _MODULE_WORKERS = {
-    "power_bi_metadata": _execute_power_bi_metadata_job,
-    "report_catalog": _execute_report_catalog_job,
     "postgres_lineage": _execute_postgres_lineage_job,
     "postgres_schedules": _execute_postgres_cron_job,
     "source_freshness": _execute_probe_job,
     "governance": _execute_governance_job,
-    "usage_metadata": _execute_usage_metadata_job,
     "relation_samples": _execute_relation_samples_job,
     "pipeline_explanations": _execute_pipeline_explanations_job,
 }
@@ -1023,7 +674,7 @@ def start_scanner_module_run(module_key: str, request: Request):
             message="Another scanner module is active; wait for it or stop it first.",
         )
     job_id = int(job["id"])
-    stop_result = stop_pbi_sync_processes(
+    stop_result = stop_scanner_work(
         f"New {definition['label']} run started.",
         exclude_scanner_job_id=job_id,
     )
@@ -1088,7 +739,6 @@ def start_full_scan_job(request: Request):
         trigger_source="manual",
         current_step="Queued",
         message="Full scan accepted and waiting for its worker.",
-        context={"includes_pbi_sync": True},
     )
     if not created:
         same_job = job["job_type"] == "full_scan"
@@ -1104,7 +754,7 @@ def start_full_scan_job(request: Request):
         )
 
     job_id = int(job["id"])
-    stop_result = stop_pbi_sync_processes(
+    stop_result = stop_scanner_work(
         "New scanner refresh started.", exclude_scanner_job_id=job_id
     )
     _cancel_queued_jobs()
@@ -1125,7 +775,6 @@ def start_scheduled_full_scan_job() -> dict:
         trigger_source="scheduled",
         current_step="Queued",
         message="Scheduled full scan accepted and waiting for its worker.",
-        context={"includes_pbi_sync": True, "includes_usage_sync": True},
     )
     if not created:
         return _job_start_response(
@@ -1136,20 +785,13 @@ def start_scheduled_full_scan_job() -> dict:
         )
 
     job_id = int(job["id"])
-    stop_result = stop_pbi_sync_processes(
+    stop_result = stop_scanner_work(
         "New scheduled overall refresh started.",
         exclude_scanner_job_id=job_id,
     )
     _cancel_queued_jobs()
     generation = (stop_result.get("scanner") or {}).get("generation")
-    _submit_job(
-        job_id,
-        _execute_full_scan_job,
-        generation,
-        stop_result,
-        "scheduled_overall_refresh",
-        True,
-    )
+    _submit_job(job_id, _execute_full_scan_job, generation, stop_result)
     return _job_start_response(
         scanner_jobs.get_job(job_id),
         accepted=True,
@@ -1183,45 +825,6 @@ def start_scheduled_pipeline_insights_job(module_keys: tuple[str, ...]) -> dict:
     )
 
 
-def start_scheduled_scan_job(
-    *, cancel_generation: int | None = None, stop_existing: bool = True
-) -> dict:
-    """Submit scan-only scheduled work through the durable global lane."""
-    job, created = scanner_jobs.reserve_job(
-        "full_scan",
-        trigger_source="scheduled_scan",
-        current_step="Queued",
-        message="Scheduled report scan accepted and waiting for its worker.",
-        context={"includes_pbi_sync": False},
-    )
-    if not created:
-        return _job_start_response(
-            job,
-            accepted=False,
-            reused=job["job_type"] == "full_scan",
-            message="Scheduled report scan skipped because scanner work is already active.",
-        )
-
-    job_id = int(job["id"])
-    generation = cancel_generation
-    if stop_existing:
-        stop_result = stop_pbi_sync_processes(
-            "New scheduled scan started.",
-            exclude_scanner_job_id=job_id,
-        )
-        _cancel_queued_jobs()
-        generation = (stop_result.get("scanner") or {}).get("generation")
-    elif generation is None:
-        generation = current_cancel_generation()
-    _submit_job(job_id, _execute_scan_only_job, generation)
-    return _job_start_response(
-        scanner_jobs.get_job(job_id),
-        accepted=True,
-        reused=False,
-        message="Scheduled report scan started; live progress is on the Scanner page.",
-    )
-
-
 @router.post("/jobs/probe")
 def start_probe_job(request: Request):
     """Start a durable source probe without holding the browser request open."""
@@ -1246,7 +849,7 @@ def start_probe_job(request: Request):
         )
 
     job_id = int(job["id"])
-    stop_result = stop_pbi_sync_processes(
+    stop_result = stop_scanner_work(
         "New source probe started.", exclude_scanner_job_id=job_id
     )
     _cancel_queued_jobs()
@@ -1352,75 +955,13 @@ def list_probe_runs():
     return [dict(r) for r in rows]
 
 
-@router.post("/pbi-sync")
-def do_pbi_sync(request: Request):
-    """Launch PBI sync in the user's interactive session."""
+@router.post("/stop")
+def stop_scanner(request: Request):
+    """Stop running scanner work."""
     _require_scan_access(request)
-    return trigger_pbi_sync()
-
-
-@router.post("/pbi-sync/stop")
-def stop_pbi_sync(request: Request):
-    """Stop running scanner refresh work and PBI helper processes."""
-    _require_scan_access(request)
-    result = stop_pbi_sync_processes()
+    result = stop_scanner_work()
     _cancel_queued_jobs()
     return result
-
-
-@router.get("/pbi-sync/status")
-def pbi_sync_status():
-    """Return latest PBI sync status and freshness."""
-    try:
-        auth = pbi_auth.auth_status()
-    except Exception as exc:
-        auth = {"connected": False, "message": f"Could not read Power BI auth status: {exc}"}
-    return {
-        "auth_mode": pbi_auth_mode(),
-        "auth": auth,
-        "refresh": {
-            "latest_attempt": latest_pbi_sync("refresh"),
-            "latest_success": latest_successful_pbi_sync("refresh"),
-            "freshness": pbi_sync_freshness(),
-        },
-        "usage": {
-            "latest_attempt": latest_pbi_sync("usage"),
-            "latest_success": latest_successful_pbi_sync("usage"),
-        },
-        "pending": get_pending_pbi_sync(),
-        "rdp_guard": rdp_console_guard_status(),
-    }
-
-
-@router.get("/pbi-auth/status")
-def get_pbi_auth_status():
-    """Return saved Microsoft account sign-in state for headless PBI sync."""
-    return pbi_auth.auth_status()
-
-
-@router.post("/pbi-auth/connect")
-def start_pbi_auth(request: Request):
-    """Start a device-code sign-in; the code can be entered from any device."""
-    require_host(request, "Only the host PC can connect the Power BI account.")
-    try:
-        return pbi_auth.start_device_flow()
-    except Exception as exc:
-        logger.exception("Power BI connect failed")
-        return {"status": "failed", "message": f"Could not start the Microsoft sign-in: {exc}"}
-
-
-@router.post("/pbi-auth/disconnect")
-def disconnect_pbi_auth(request: Request):
-    """Forget the saved Microsoft account sign-in."""
-    require_host(request, "Only the host PC can disconnect the Power BI account.")
-    return pbi_auth.disconnect()
-
-
-@router.post("/pbi-import")
-def do_pbi_import(request: Request, data: dict = fastapi.Body(...)):
-    """Receive PBI data from the PS1 script and update the DB."""
-    _require_scan_access(request)
-    return import_pbi_data(data)
 
 
 def _scan_run_out(row) -> ScanRunOut:
@@ -1437,12 +978,6 @@ def list_scan_runs():
             "SELECT * FROM scan_runs ORDER BY started_at DESC LIMIT 20"
         ).fetchall()
     return [_scan_run_out(r) for r in rows]
-
-
-@router.get("/diagnose")
-def diagnose_scan():
-    """Step-by-step diagnostics of the scanner discovery logic."""
-    return diagnose_reports_root(TMDL_ROOT)
 
 
 @router.get("/runs/{run_id}", response_model=ScanRunOut)
@@ -1468,29 +1003,6 @@ def do_pg_cron(request: Request):
 
 class OpenPathRequest(BaseModel):
     path: str
-
-
-class PbiSyncRunStatus(BaseModel):
-    sync_type: str = "refresh"
-    status: str
-    message: str | None = None
-    details: dict | None = None
-
-
-@router.post("/pbi-sync/run-status")
-def record_pbi_sync_run_status(body: PbiSyncRunStatus, request: Request):
-    """Record status from a PowerShell sync process that failed before import."""
-    _require_scan_access(request)
-    sync_type = (body.sync_type or "refresh").strip().lower()
-    if sync_type not in {"refresh", "usage"}:
-        raise HTTPException(status_code=400, detail="sync_type must be refresh or usage")
-    status = (body.status or "").strip().lower()
-    if status not in {
-        "launched", "completed", "completed_with_warnings", "failed", "skipped", "stopped",
-    }:
-        raise HTTPException(status_code=400, detail="status is not valid")
-    _record_sync_run(sync_type, status, body.message, body.details)
-    return {"status": "recorded"}
 
 
 @router.post("/open-path")
@@ -1530,7 +1042,6 @@ def diagnostic_report():
     import os
     import platform
     from pathlib import Path
-    from app.config import REPORTS_PATH
 
     report = {}
 
@@ -1541,9 +1052,6 @@ def diagnostic_report():
         "db_path": DB_PATH,
         "db_exists": Path(DB_PATH).exists(),
         "db_size_kb": round(Path(DB_PATH).stat().st_size / 1024) if Path(DB_PATH).exists() else 0,
-        "tmdl_root": TMDL_ROOT,
-        "tmdl_root_exists": Path(TMDL_ROOT).is_dir() if TMDL_ROOT else False,
-        "reports_path": REPORTS_PATH,
         "pghost": PGHOST or "(not set)",
         "pgdatabase": PGDATABASE or "(not set)",
         "pguser": PGUSER or "(not set)",
@@ -1552,8 +1060,7 @@ def diagnostic_report():
     with get_db() as db:
         # ── Table Row Counts ──
         tables = [
-            "sources", "reports", "report_tables", "report_pages",
-            "report_visuals", "visual_fields", "report_measures", "report_columns",
+            "sources", "reports", "report_tables",
             "source_probes", "probe_runs", "scan_runs",
             "source_dependencies", "alerts", "actions", "checks",
             "upstream_systems", "tasks", "event_log", "people",
@@ -1698,39 +1205,3 @@ def diagnostic_report():
         report["probe_status_distribution"] = {r["status"]: r["count"] for r in probe_dist}
 
     return report
-
-
-@router.get("/pbi-usage-days")
-def get_usage_days():
-    """Return list of days already synced for PBI usage."""
-    with get_db() as db:
-        rows = db.execute("SELECT date FROM pbi_usage_days ORDER BY date").fetchall()
-    return [r["date"] for r in rows]
-
-
-@router.post("/pbi-usage-import")
-def import_pbi_usage(request: Request, data: dict = fastapi.Body(...)):
-    """Import PBI usage data from PS1 script."""
-    _require_scan_access(request)
-    return import_pbi_usage_data(data)
-
-
-@router.post("/pbi-usage-sync")
-def do_pbi_usage_sync(request: Request):
-    """Sync usage from configured CSVs, falling back to the legacy PS1 sync."""
-    _require_scan_access(request)
-    stop_result = stop_pbi_sync_processes("New Power BI usage sync started.")
-    generation = (stop_result.get("scanner") or {}).get("generation")
-    with get_db() as db:
-        csv_result = sync_usage_from_csv(db, force=True)
-        if csv_result.get("status") != "skipped":
-            csv_result["stop"] = stop_result
-            if csv_result.get("status") in {"completed", "success"}:
-                _record_sync_run(
-                    "usage",
-                    "completed",
-                    csv_result.get("message") or "Power BI usage CSV sync completed.",
-                    csv_result,
-                )
-            return csv_result
-    return trigger_pbi_usage_sync(cancel_existing=False, cancel_generation=generation)

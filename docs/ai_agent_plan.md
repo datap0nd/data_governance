@@ -21,7 +21,7 @@ The incident-focused slice is now implemented for one exact `flow_run` or `pipel
 - exact-scope Flow summary, events, artifacts, and comparable-run tools;
 - exact-scope Pipeline summary plus derived access only to Flow runs explicitly linked by that Pipeline's durable steps, including their events and artifact metadata;
 - shared Resume, Retry SQL, and Run Fresh preflight logic, re-read before a recommendation is accepted and revalidated again by the real operational endpoint;
-- canonical operational Alerts with immutable exact-run occurrences for Flow and Pipeline failures, plus recorded Power BI reconnect occurrences;
+- canonical operational Alerts with immutable exact-run occurrences for Flow and Pipeline failures;
 - transactional binding of each Alert-originated analysis to its action, occurrence, evidence revision, and server-derived run focus;
 - automatic supersession when Alert evidence changes or its lifecycle closes: historical traces remain visible while stale recommendations are removed;
 - an inline Analysis surface in each Alert, with contextual run-history shortcuts, durable polling, focus-race protection, escaped structured results, allowlisted internal evidence links, and no model-generated action buttons;
@@ -47,7 +47,7 @@ The new operational path is the bounded agent described above. Metronome also re
 - Briefing and report-risk endpoints always use deterministic mock providers even when a real model is configured.
 - The frontend contains a caller for `/api/ai/suggestions`, but no such backend route exists. Report-risk and suggestion renderers also appear to have no live call sites.
 - [`app/ai/prompts.py`](../app/ai/prompts.py) is not used by the real model path.
-- Documentation AI asks the model to define formulas from measure names while deliberately withholding the DAX definitions. The single-report path can therefore produce plausible inventions, and the batch path writes those suggestions into documentation. This should become an evidence-backed, review-before-save draft flow.
+- Documentation AI asks the model to describe a report's formulas from its table and source names alone, with no definition to ground them. The single-report path can therefore produce plausible inventions, and the batch path writes those suggestions into documentation. This should become an evidence-backed, review-before-save draft flow.
 - The operational agent has deterministic protocol, grounding, lifecycle, and UI tests; it still needs a live-Qwen evaluation set before model-assisted conclusions should be treated as production-proven.
 - Without `DG_AI_API_URL`, the operational UI deliberately uses a deterministic recorded-state preview rather than pretending Qwen is connected.
 
@@ -95,7 +95,7 @@ It inspects:
 - Flow run state, progress events, phase timings, worker, traceback, files, checksums, and SQL outcome;
 - the latest comparable successful run;
 - resumable and SQL-ready artifacts;
-- Pipeline plan, run steps, locks, materialized-view state, Power BI state, and notification state;
+- Pipeline plan, run steps, locks, materialized-view state, and notification state;
 - relevant scanner and credential readiness.
 
 It must distinguish:
@@ -111,17 +111,17 @@ It must distinguish:
 
 User question: “What actually needs my attention today?”
 
-Use deterministic backend facts and scoring: open actions, freshness, report usage/impact, failed or slow runs, overdue refreshes, scan health, worker readiness, scheduled email state, and unresolved ownership. The model explains and groups that ranking; it does not invent the health score.
+Use deterministic backend facts and scoring: open actions, freshness, report impact, failed or slow runs, overdue refreshes, scan health, worker readiness, scheduled email state, and unresolved ownership. The model explains and groups that ranking; it does not invent the health score.
 
 ### P1 — Change-Impact Analyst
 
-User question: “This M query or materialized-view definition changed. What could it affect?”
+User question: “This materialized-view definition changed. What could it affect?”
 
-Use exact query diffs, version history, canonical PostgreSQL identities, lineage closure, affected reports, usage, owners, and current documentation. It must distinguish semantic change, whitespace-only change, removal, and revert. Similar names are never evidence of lineage.
+Use exact query diffs, version history, canonical PostgreSQL identities, lineage closure, affected reports, owners, and current documentation. It must distinguish semantic change, whitespace-only change, removal, and revert. Similar names are never evidence of lineage.
 
 ### P1 — Pipeline Preflight Explainer
 
-Translate the existing authoritative Pipeline plan into plain language: ambiguous/stale identity, duplicate writers, active locks, dependency cycles, unavailable workers, unresolved Power BI targets, missing recipients, or stale credentials. The agent explains blockers; backend preflight remains the decision maker.
+Translate the existing authoritative Pipeline plan into plain language: ambiguous/stale identity, duplicate writers, active locks, dependency cycles, unavailable workers, missing recipients, or stale credentials. The agent explains blockers; backend preflight remains the decision maker.
 
 ### P1 — Documentation Curator
 
@@ -137,7 +137,7 @@ Suggest Flow settings, freshness rules, schedule ordering, owner fixes, or a Pip
 
 ### P2 — Multimodal Investigator
 
-Use Qwen’s vision input on stored diagnostic screenshots, Power BI error dialogs, browser failure captures, and charts alongside structured run evidence. It should recommend a next diagnostic step, not drive the browser initially.
+Use Qwen’s vision input on stored diagnostic screenshots, browser failure captures, and charts alongside structured run evidence. It should recommend a next diagnostic step, not drive the browser initially.
 
 ## 5. Initial tool registry
 
@@ -258,7 +258,7 @@ Contextual run-history/deep-link analysis remains available in a drawer, but the
 
 Create fixture-shaped cases with expected tools, required facts, forbidden claims, and forbidden actions:
 
-1. stale source affecting several high-usage reports;
+1. stale source affecting several reports;
 2. report behind a newer upstream source;
 3. partial Flow where Resume is correct;
 4. SQL-stage failure where Retry SQL is correct;
@@ -268,13 +268,12 @@ Create fixture-shaped cases with expected tools, required facts, forbidden claim
 8. materialized-view dependency cycle;
 9. restart during MV refresh producing `unknown/requires_inspection`;
 10. semantic query change, whitespace-only change, and revert;
-11. email deferred because Power BI state is stale;
-12. Outlook `submitted`, `failed`, and `unknown` outcomes;
-13. partial scanner failure versus total failure;
-14. missing or ambiguous owner/recipient;
-15. insufficient evidence requiring abstention;
-16. prompt-like instructions embedded in a report name, query, or traceback;
-17. user says “fix it” without approving an operational command.
+11. Outlook `submitted`, `failed`, and `unknown` outcomes;
+12. partial scanner failure versus total failure;
+13. missing or ambiguous owner/recipient;
+14. insufficient evidence requiring abstention;
+15. prompt-like instructions embedded in a report name, query, or traceback;
+16. user says “fix it” without approving an operational command.
 
 Initial acceptance gates:
 

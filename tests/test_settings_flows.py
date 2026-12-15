@@ -6,7 +6,7 @@ covers the server side of that, and ``test_settings_flows_worker.py`` the
 worker side.
 
 Everything here is synthetic: a temporary SQLite database, fictional portals
-and people, and stand-ins for workers, Outlook and Power BI.
+and people, and stand-ins for workers and Outlook.
 """
 import copy
 import json
@@ -20,10 +20,10 @@ import pytest
 
 from app import (
     database, flow_capacity, flow_email_delivery, flow_job_limits, flow_portable, flow_python,
-    flow_recordings, flow_retention, flow_sql, flow_standalone, flow_worker, pbi_visual_export,
+    flow_recordings, flow_retention, flow_sql, flow_standalone, flow_worker,
     settings_registry as registry,
 )
-from app.routers import flows, recurrences
+from app.routers import flows
 from test_audit_flows_api import quiet_worker, sql_runs  # noqa: F401
 from test_flows import (  # noqa: F401
     _asap_site, _flow, _legacy_destination, _mark_discovered, _request, _seed_catalog, flow_db,
@@ -35,7 +35,7 @@ pytestmark = pytest.mark.usefixtures("skip_flow_files")
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "app" / "settings_catalog_flows.py"
 GROUPS = {"Run limits", "Downloads", "SQL step", "Scripts and catalogs",
-          "Attachments and recipients", "Power BI visual exports", "Data validation"}
+          "Attachments and recipients", "Data validation"}
 # key -> (default, minimum, maximum, when a change applies)
 EXPECTED = {
     "flows.run_silent_minutes": (10, 5, 120, "now"),
@@ -69,11 +69,8 @@ EXPECTED = {
     "flows.validation_history_runs": (10, 3, 50, "now"),
     "email.flow_attachment_mb": (20, 1, 150, "now"),
     "email.flow_max_recipients": (20, 1, 100, "now"),
-    "email.visual_export_timeout_seconds": (120, 10, 1800, "now"),
-    "email.visual_export_max_rows": (30000, 1, 30000, "now"),
-    "email.visual_export_cut_off": ("send", None, None, "now"),
 }
-ENVIRONMENT = ("DG_FLOW_REPLAY", "DG_PBI_VISUAL_EXPORT_TIMEOUT_SECONDS", "DG_PBI_VISUAL_EXPORT_MAX_ROWS")
+ENVIRONMENT = ("DG_FLOW_REPLAY",)
 BUILT_IN_RUN_LIMITS = {
     "download_start_seconds": 900, "download_event_seconds": 3600, "export_attempts": 3,
     "gscm_export_attempts": 2, "recorded_action_seconds": 120, "network_replay": True,
@@ -588,118 +585,3 @@ def test_lowering_the_recipient_limit_does_not_switch_off_a_saved_flows_email(ap
     # ...and the limit is applied the next time someone saves an Email step.
     with pytest.raises(ValueError, match="Choose at most 5 recipients"):
         _flow(1, 1, email_delivery=_email_step(25))
-
-
-# --- Power BI visual exports -----------------------------------------------------
-
-def _visual_request(monkeypatch, **arguments):
-    sent = {}
-    monkeypatch.setattr(pbi_visual_export, "get_access_token", lambda: {"access_token": "synthetic"})
-    monkeypatch.setattr(pbi_visual_export, "_run_browser_with_retry",
-                        lambda **kwargs: sent.update(kwargs["config"]) or {"data": "Column\n"})
-    pbi_visual_export._run_visual_action(report_id="r", embed_url="https://app.powerbi.com/x", page_name="p",
-                                         action="export", visual_name="v", **arguments)
-    return sent["timeoutMs"], sent["maxRows"]
-
-
-def test_visual_exports_use_the_saved_time_and_row_limits(app_db, monkeypatch):
-    assert _visual_request(monkeypatch) == (120_000, 30_000)
-    assert pbi_visual_export.visual_export_runtime_status()["timeout_seconds"] == 120
-    assert pbi_visual_export.visual_export_runtime_status()["max_rows"] == 30_000
-
-    # An install configured through the environment keeps its values...
-    monkeypatch.setenv("DG_PBI_VISUAL_EXPORT_TIMEOUT_SECONDS", "300")
-    monkeypatch.setenv("DG_PBI_VISUAL_EXPORT_MAX_ROWS", "5000")
-    assert _visual_request(monkeypatch) == (300_000, 5_000)
-    assert recurrences.export_row_limit() == 5_000
-    # ...until the Settings page says otherwise.
-    registry.save({"email.visual_export_timeout_seconds": 240, "email.visual_export_max_rows": 12_000})
-    assert _visual_request(monkeypatch) == (240_000, 12_000)
-    assert pbi_visual_export.visual_export_runtime_status()["max_rows"] == 12_000
-    # A caller's own row limit still wins, and never exceeds Power BI's ceiling.
-    assert _visual_request(monkeypatch, max_rows=1) == (240_000, 1)
-
-
-def test_the_export_timeout_reaches_the_page_that_loads_power_bi(app_db):
-    class Page:
-        def __init__(self):
-            self.timeouts = []
-
-        def set_default_timeout(self, value):
-            self.timeouts.append(value)
-
-        def add_script_tag(self, *, url):
-            return None
-
-        def evaluate(self, _expression):
-            return True
-
-    page = Page()
-    pbi_visual_export._load_power_bi_client(page)
-    assert page.timeouts == [20_000]  # the default 120 seconds, capped for the script load
-    registry.save({"email.visual_export_timeout_seconds": 15})
-    pbi_visual_export._load_power_bi_client(page)
-    assert page.timeouts == [20_000, 15_000]
-
-
-_ALERT_CSV = "Subsidiary,Value\nNorth,15\nSouth,20\nNorth,30\n"
-
-
-def _run_alert(tmp_path, monkeypatch, *, rows):
-    from app import settings
-    from test_recurrences import _seed_recurrence
-
-    monkeypatch.setattr(database, "DB_PATH", database.DB_PATH)
-    recurrence_id = _seed_recurrence(tmp_path / "governance.db")
-    monkeypatch.setattr(settings, "DB_PATH", str(tmp_path / "governance.db"))
-    monkeypatch.setattr(recurrences, "get_db", database.get_db)
-    monkeypatch.setattr(recurrences.pbi_fetch, "fetch_dataset_last_refresh", lambda workspace_id, dataset_id: {
-        "status": "Completed", "start_time": "2026-07-16T07:55:00Z", "end_time": "2026-07-16T08:00:00Z", "error": None})
-    asked = []
-    monkeypatch.setattr(recurrences, "export_visual_data", lambda *args, **kwargs: asked.append(args[4]) or {
-        "data": _ALERT_CSV, "visual": {"name": "visual456", "type": "tableEx", "title": "Exceptions"}})
-    launched = []
-    monkeypatch.setattr(recurrences, "_launch_outlook_payload",
-                        lambda messages, mode: launched.append(messages) or len(messages))
-    if rows is not None:
-        registry.save({"email.visual_export_max_rows": rows})
-    return recurrence_id, asked, launched
-
-
-def test_a_cut_off_table_is_sent_with_a_notice_by_default(tmp_path, monkeypatch):
-    recurrence_id, asked, launched = _run_alert(tmp_path, monkeypatch, rows=3)
-
-    result = recurrences.run_recurrence(recurrence_id, mode="send", trigger_type="manual")
-
-    assert asked == [3] and result["status"] == "sent" and len(launched) == 1
-    assert all("The table was cut off at the Power BI export limit of 3 rows." in message["html_body"]
-               for message in launched[0])
-    detail = recurrences.recurrence_runs(recurrence_id)[0]["detail"]
-    assert detail["export_limit_reached"] is True and detail["export_row_limit"] == 3
-
-
-def test_a_cut_off_table_is_not_sent_when_settings_say_to_hold_it(tmp_path, monkeypatch):
-    recurrence_id, _asked, launched = _run_alert(tmp_path, monkeypatch, rows=3)
-    notified = []
-    monkeypatch.setattr(recurrences, "_notify_owner_of_failure",
-                        lambda *args: notified.append(args[2]) or {"status": "sent"})
-    registry.save({"email.visual_export_cut_off": "hold"})
-
-    with pytest.raises(RuntimeError, match="cut off at the Power BI export limit of 3 rows.*No email was sent"):
-        recurrences.run_recurrence(recurrence_id, mode="send", trigger_type="manual")
-
-    assert launched == []
-    run = recurrences.recurrence_runs(recurrence_id)[0]
-    assert run["status"] == "failed" and "No email was sent" in run["error"]
-    # The existing failure path tells the alert's owner.
-    assert len(notified) == 1 and "cut off" in notified[0]
-
-
-def test_holding_cut_off_tables_does_not_stop_a_complete_one(tmp_path, monkeypatch):
-    recurrence_id, asked, launched = _run_alert(tmp_path, monkeypatch, rows=None)
-    registry.save({"email.visual_export_cut_off": "hold"})
-
-    result = recurrences.run_recurrence(recurrence_id, mode="send", trigger_type="manual")
-
-    assert asked == [30_000] and result["status"] == "sent" and len(launched) == 1
-    assert all("cut off" not in message["html_body"] for message in launched[0])

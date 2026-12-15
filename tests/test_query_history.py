@@ -8,12 +8,9 @@ from app.query_history import (
     observe_query,
     report_artifact_key,
 )
-from app.asset_visibility import get_active_source_ids
 from app.routers.actions import list_actions
 from app.routers.query_history import compare_query_versions, report_query_history
 from app.scanner import pg_deps, runner
-from app.scanner.tmdl_parser import ParsedTable, SourceInfo
-from app.scanner.walker import DiscoveredReport
 from app.source_identity import upsert_postgres_identity
 
 
@@ -27,34 +24,23 @@ def query_db(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _pg_source(expression: str, table: str = "reporting.shared_table") -> SourceInfo:
-    return SourceInfo(
-        source_type="postgresql",
-        server="warehouse",
-        database="analytics",
-        sql_table=table,
-        raw_expression=expression,
-    )
-
-
-def _report(name: str, owner: str, expressions: dict[str, str]) -> DiscoveredReport:
-    return DiscoveredReport(
-        name=name,
-        tmdl_path=f"C:/{name}",
-        report_owner=owner,
-        tables=[
-            ParsedTable(
-                table_name=table_name,
-                m_expression=expression,
-                source=_pg_source(expression),
-            )
-            for table_name, expression in expressions.items()
-        ],
+def _observe_m(db, table_name: str, query_text: str | None, detected_at: str):
+    """One observation of a report table's M expression (report 1)."""
+    return observe_query(
+        db,
+        artifact_kind=REPORT_M_KIND,
+        artifact_key=report_artifact_key(1, table_name),
+        report_id=1,
+        source_id=None,
+        artifact_name=table_name,
+        language="m",
+        query_text=query_text,
+        scan_run_id=None,
+        detected_at=detected_at,
     )
 
 
 def _stub_scan_side_effects(monkeypatch):
-    from app import usage
     from app.routers import documentation, schedules
     from app.scanner import pg_cron
 
@@ -62,88 +48,40 @@ def _stub_scan_side_effects(monkeypatch):
         "status": "completed", "changed_queries": 0, "query_change_log": "",
     })
     monkeypatch.setattr(pg_cron, "scan_pg_cron", lambda: {"status": "completed"})
-    monkeypatch.setattr(usage, "sync_usage_from_csv_if_configured", lambda db: {"status": "skipped"})
     monkeypatch.setattr(schedules, "run_schedule_discrepancy_scan", lambda persist=True: {"status": "completed"})
     monkeypatch.setattr(documentation, "sync_documentation_completeness_actions", lambda: {"status": "completed"})
 
 
-def test_shared_source_change_is_attributed_to_only_the_changed_report(query_db, monkeypatch):
-    reports = [
-        _report("Report A", "Owner A", {"Shared": "let Source = 1 in Source"}),
-        _report("Report B", "Owner B", {"Shared": "let Source = 2 in Source"}),
-    ]
-    monkeypatch.setattr(runner, "walk_reports_root", lambda root: reports)
-    _stub_scan_side_effects(monkeypatch)
-
-    baseline = runner.run_scan(str(query_db), run_followup_probe=False)
-    assert baseline["changed_queries"] == 0
-
-    reports[1] = _report("Report B", "Owner B", {"Shared": "let Source = 3 in Source"})
-    changed = runner.run_scan(str(query_db), run_followup_probe=False)
-    assert changed["changed_queries"] == 1
+def test_multiple_m_changes_ignore_whitespace(query_db):
+    def observe(db, expressions, detected_at):
+        return [
+            _observe_m(db, table_name, expression, detected_at)
+            for table_name, expression in expressions.items()
+        ]
 
     with database.get_db() as db:
-        action = db.execute(
-            """SELECT a.report_id, a.source_id, a.assigned_to, r.name
-               FROM actions a JOIN reports r ON r.id = a.report_id
-               WHERE a.type='changed_query' AND a.status='open'"""
-        ).fetchone()
-        versions = db.execute(
-            """SELECT qv.artifact_name, qv.report_id, qv.action_id
-               FROM query_versions qv WHERE qv.is_baseline=0"""
+        db.execute("INSERT INTO reports (id, name, archived) VALUES (1, 'Grouped Report', 0)")
+        observe(db, {
+            "One": "let\n    Source = 1\nin\n    Source",
+            "Two": "let Source = 2 in Source",
+        }, "2026-08-01T10:00:00+00:00")
+
+        # Outer/trailing whitespace and CRLF changes normalize away.
+        unchanged = observe(db, {
+            "One": "  \r\n  let\r\n    Source = 1   \r\nin\r\n    Source\r\n  ",
+            "Two": "let Source = 2 in Source",
+        }, "2026-08-02T10:00:00+00:00")
+        assert sum(item.changed for item in unchanged) == 0
+
+        changed = observe(db, {
+            "One": "let\n    Source = 10\nin\n    Source",
+            "Two": "// keep this comment\nlet Source = 20 in Source",
+        }, "2026-08-03T10:00:00+00:00")
+        assert sum(item.changed for item in changed) == 2
+        recorded = db.execute(
+            "SELECT artifact_name FROM query_versions WHERE is_baseline=0 ORDER BY artifact_name"
         ).fetchall()
-    assert dict(action) == {
-        "report_id": 2,
-        "source_id": None,
-        "assigned_to": "Owner B",
-        "name": "Report B",
-    }
-    assert len(versions) == 1
-    assert versions[0]["report_id"] == 2
-    assert versions[0]["artifact_name"] == "Shared"
-    api_action = next(action for action in list_actions(status="open") if action.type == "changed_query")
-    assert api_action.asset_type == "report"
-    assert api_action.asset_name == "Report B"
-    assert [change.artifact_name for change in api_action.query_changes] == ["Shared"]
-
-
-def test_multiple_m_changes_group_into_one_report_action_and_ignore_whitespace(query_db, monkeypatch):
-    reports = [_report("Grouped Report", "Owner", {
-        "One": "let\n    Source = 1\nin\n    Source",
-        "Two": "let Source = 2 in Source",
-    })]
-    monkeypatch.setattr(runner, "walk_reports_root", lambda root: reports)
-    _stub_scan_side_effects(monkeypatch)
-    runner.run_scan(str(query_db), run_followup_probe=False)
-
-    # Outer/trailing whitespace and CRLF changes normalize away.
-    reports[0] = _report("Grouped Report", "Owner", {
-        "One": "  \r\n  let\r\n    Source = 1   \r\nin\r\n    Source\r\n  ",
-        "Two": "let Source = 2 in Source",
-    })
-    unchanged = runner.run_scan(str(query_db), run_followup_probe=False)
-    assert unchanged["changed_queries"] == 0
-
-    reports[0] = _report("Grouped Report", "Owner", {
-        "One": "let\n    Source = 10\nin\n    Source",
-        "Two": "// keep this comment\nlet Source = 20 in Source",
-    })
-    changed = runner.run_scan(str(query_db), run_followup_probe=False)
-    assert changed["changed_queries"] == 2
-    with database.get_db() as db:
-        actions = db.execute(
-            "SELECT id FROM actions WHERE type='changed_query' AND status='open'"
-        ).fetchall()
-        linked = db.execute(
-            "SELECT artifact_name FROM query_versions WHERE action_id=? ORDER BY artifact_name",
-            (actions[0]["id"],),
-        ).fetchall()
-        scan_count = db.execute(
-            "SELECT changed_queries FROM scan_runs ORDER BY id DESC LIMIT 1"
-        ).fetchone()["changed_queries"]
-    assert len(actions) == 1
-    assert [row["artifact_name"] for row in linked] == ["One", "Two"]
-    assert scan_count == 2
+    assert [row["artifact_name"] for row in recorded] == ["One", "Two"]
 
 
 def test_query_history_supports_reverts_and_same_artifact_diff(query_db):
@@ -222,127 +160,29 @@ def test_query_history_supports_reverts_and_same_artifact_diff(query_db):
     assert report_query_history(1)[0].versions[-1].id == first.version_id
 
 
-def test_m_query_removal_restoration_and_rerun_are_ordered_and_idempotent(query_db, monkeypatch):
-    reports = [_report("Removal Report", "Owner", {"Sales": "let Source = 1 in Source"})]
-    monkeypatch.setattr(runner, "walk_reports_root", lambda root: reports)
-    _stub_scan_side_effects(monkeypatch)
-    assert runner.run_scan(str(query_db), run_followup_probe=False)["changed_queries"] == 0
+def test_m_query_removal_restoration_and_rerun_are_ordered_and_idempotent(query_db):
+    with database.get_db() as db:
+        db.execute("INSERT INTO reports (id, name, archived) VALUES (1, 'Removal Report', 0)")
+        assert not _observe_m(db, "Sales", "let Source = 1 in Source", "2026-08-01T10:00:00+00:00").changed
 
-    reports[0] = DiscoveredReport(
-        name="Removal Report",
-        tmdl_path="C:/Removal Report",
-        report_owner="Owner",
-        tables=[ParsedTable(table_name="Sales", m_expression=None, source=None)],
-    )
-    assert runner.run_scan(str(query_db), run_followup_probe=False)["changed_queries"] == 1
+        assert _observe_m(db, "Sales", None, "2026-08-02T10:00:00+00:00").changed
 
-    reports[0] = _report("Removal Report", "Owner", {"Sales": "let Source = 1 in Source"})
-    assert runner.run_scan(str(query_db), run_followup_probe=False)["changed_queries"] == 1
-    assert runner.run_scan(str(query_db), run_followup_probe=False)["changed_queries"] == 0
+        assert _observe_m(db, "Sales", "let Source = 1 in Source", "2026-08-03T10:00:00+00:00").changed
+        assert not _observe_m(db, "Sales", "let Source = 1 in Source", "2026-08-04T10:00:00+00:00").changed
 
     history = report_query_history(1)[0].versions
     assert len(history) == 3
     assert [version.is_baseline for version in history] == [False, False, True]
-    with database.get_db() as db:
-        actions = db.execute(
-            "SELECT status FROM actions WHERE type='changed_query' ORDER BY id"
-        ).fetchall()
-    assert [row["status"] for row in actions] == ["resolved", "open"]
-
-
-def test_missing_table_in_complete_snapshot_is_unlinked_and_audited(query_db, monkeypatch):
-    reports = [_report("Catalog Report", "Owner", {
-        "Current": "let Source = 1 in Source",
-        "Removed": "let Source = 2 in Source",
-    })]
-    monkeypatch.setattr(runner, "walk_reports_root", lambda root: reports)
-    _stub_scan_side_effects(monkeypatch)
-    baseline = runner.run_scan(str(query_db), run_followup_probe=False)
-    assert baseline["reports_scanned"] == 1
-
-    reports[0] = _report(
-        "Catalog Report", "Owner", {"Current": "let Source = 1 in Source"}
-    )
-    changed = runner.run_scan(str(query_db), run_followup_probe=False)
-
-    assert changed["changed_queries"] == 1
-    assert changed["retired_report_tables"] == 1
-    with database.get_db() as db:
-        removed = db.execute(
-            """SELECT source_id, source_expression FROM report_tables
-               WHERE report_id=1 AND table_name='Removed'"""
-        ).fetchone()
-        active_source_ids = get_active_source_ids(db)
-        action = db.execute(
-            """SELECT notes FROM actions
-               WHERE report_id=1 AND type='changed_query' AND status='open'"""
-        ).fetchone()
-        removed_versions = db.execute(
-            """SELECT query_text, is_baseline FROM query_versions
-               WHERE artifact_key=? ORDER BY id""",
-            (report_artifact_key(1, "Removed"),),
-        ).fetchall()
-    assert dict(removed) == {"source_id": None, "source_expression": None}
-    assert len(active_source_ids) == 1
-    assert "Removed from the authoritative model: Removed" in action["notes"]
-    assert [row["query_text"] for row in removed_versions] == [
-        "let Source = 2 in Source", "",
-    ]
-    assert runner.run_scan(str(query_db), run_followup_probe=False)["changed_queries"] == 0
-
-    reports[0] = _report("Catalog Report", "Owner", {
-        "Current": "let Source = 1 in Source",
-        "Removed": "let Source = 2 in Source",
-    })
-    restored = runner.run_scan(str(query_db), run_followup_probe=False)
-    assert restored["changed_queries"] == 1
-    with database.get_db() as db:
-        assert db.execute(
-            "SELECT source_id FROM report_tables WHERE report_id=1 AND table_name='Removed'"
-        ).fetchone()["source_id"] is not None
-
-
-def test_incomplete_snapshot_preserves_last_trusted_table_links(query_db, monkeypatch):
-    reports = [_report(
-        "Preserved Report", "Owner", {"Sales": "let Source = 1 in Source"}
-    )]
-    monkeypatch.setattr(runner, "walk_reports_root", lambda root: reports)
-    _stub_scan_side_effects(monkeypatch)
-    runner.run_scan(str(query_db), run_followup_probe=False)
-
-    reports[0] = DiscoveredReport(
-        name="Preserved Report",
-        tmdl_path="C:/Preserved Report",
-        tables=[],
-        discovery={
-            "snapshot_complete": False,
-            "issues": ["PBIX model table enumeration failed"],
-        },
-    )
-    preserved = runner.run_scan(str(query_db), run_followup_probe=False)
-
-    assert preserved["status"] == "completed_with_warnings"
-    assert preserved["reports_scanned"] == 0
-    assert preserved["reports_discovered"] == 1
-    assert preserved["catalog_reports_active"] == 1
-    assert preserved["reports_preserved_incomplete"] == 1
-    with database.get_db() as db:
-        row = db.execute(
-            "SELECT source_id, source_expression FROM report_tables WHERE report_id=1"
-        ).fetchone()
-    assert row["source_id"] is not None
-    assert row["source_expression"] == "let Source = 1 in Source"
 
 
 def test_mv_changes_are_included_in_overall_scan_count_and_log(query_db, monkeypatch):
-    monkeypatch.setattr(runner, "walk_reports_root", lambda root: [])
     _stub_scan_side_effects(monkeypatch)
     monkeypatch.setattr(pg_deps, "scan_pg_dependencies", lambda scan_run_id=None, **_kwargs: {
         "status": "completed",
         "changed_queries": 1,
         "query_change_log": "CHANGED MV QUERY: public.sales_mv",
     })
-    result = runner.run_scan(str(query_db), run_followup_probe=False)
+    result = runner.run_scan(run_followup_probe=False)
     assert result["changed_queries"] == 1
     with database.get_db() as db:
         scan = db.execute(

@@ -4,7 +4,6 @@ from fastapi import APIRouter, HTTPException, Request
 from app.database import get_db
 from app.routers.eventlog import log_event, get_actor
 from app.models import SourceOut, SourceUpdate, FreshnessRuleRequest
-from app.usage import get_source_usage_map, sync_usage_from_csv_if_configured
 from app.asset_visibility import get_active_source_ids
 from app.config import FLOW_TIMEZONE
 from app.freshness_inheritance import (
@@ -42,10 +41,9 @@ def _row_value(r, key: str, default=None):
     return r[key] if key in r.keys() else default
 
 
-def _source_out_from_row(r, usage: dict | None = None) -> SourceOut:
+def _source_out_from_row(r) -> SourceOut:
     custom_days = _row_value(r, "custom_fresh_days") or None
     rule_type = _row_value(r, "freshness_rule_type") or ("custom" if custom_days else None)
-    usage = usage or {}
     return SourceOut(
         id=r["id"],
         name=r["name"],
@@ -73,8 +71,6 @@ def _source_out_from_row(r, usage: dict | None = None) -> SourceOut:
         upstream_name=_row_value(r, "upstream_name"),
         upstream_refresh_day=_row_value(r, "upstream_refresh_day"),
         linked_task_count=r["linked_task_count"] if "linked_task_count" in r.keys() else 0,
-        views_30d=usage.get("views_30d"),
-        unique_users_30d=usage.get("unique_users_30d"),
         archived=bool(r["archived"]),
         created_at=r["created_at"],
         updated_at=r["updated_at"],
@@ -252,7 +248,6 @@ def _freshness_rule_from_schedule(schedule: str | None) -> dict | None:
 @router.get("", response_model=list[SourceOut])
 def list_sources(include_archived: bool = False):
     with get_db() as db:
-        sync_usage_from_csv_if_configured(db)
         active_source_ids = get_active_source_ids(db)
         archive_filter = "" if include_archived else "WHERE s.archived = 0"
         rows = db.execute(f"""
@@ -283,13 +278,12 @@ def list_sources(include_archived: bool = False):
             {archive_filter}
             ORDER BY s.name
         """).fetchall()
-        usage_map = get_source_usage_map(db)
 
     visible_rows = [
         r for r in rows
         if (include_archived or r["id"] in active_source_ids)
     ]
-    return [_source_out_from_row(r, usage_map.get(r["id"])) for r in visible_rows]
+    return [_source_out_from_row(r) for r in visible_rows]
 
 
 @router.post("/auto-assign-owners")
@@ -382,7 +376,6 @@ def auto_set_source_freshness_rules(request: Request):
 @router.get("/{source_id}", response_model=SourceOut)
 def get_source(source_id: int):
     with get_db() as db:
-        sync_usage_from_csv_if_configured(db)
         r = db.execute("""
             SELECT s.*,
                    sp.status AS latest_status,
@@ -409,9 +402,7 @@ def get_source(source_id: int):
     if not r:
         raise HTTPException(status_code=404, detail="Source not found")
 
-    with get_db() as db:
-        usage_map = get_source_usage_map(db)
-    return _source_out_from_row(r, usage_map.get(source_id))
+    return _source_out_from_row(r)
 
 
 @router.patch("/{source_id}", response_model=SourceOut)

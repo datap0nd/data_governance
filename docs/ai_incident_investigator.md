@@ -21,7 +21,7 @@ paragraph is better than confident generic advice.
 | Data-quality issue | Row-count/value trend and failing check | Inspect the named field/check and upstream producer |
 | Dependency issue | Exact lineage and first stale/failed upstream | Repair or refresh the first abnormal dependency |
 | Configuration issue | Current configuration conflicts with observed target/schedule | Review the named setting and proposed correction |
-| External-service issue | Explicit remote/API/Power BI/Outlook failure evidence | Check the named service/session and preserve local work |
+| External-service issue | Explicit remote/API/Outlook failure evidence | Check the named service/session and preserve local work |
 | No current issue | Current evidence directly contradicts the detector snapshot | Re-probe/reconcile; never auto-close from AI output |
 | Insufficient evidence | No supported causal distinction is possible | Ask for the single missing fact that separates hypotheses |
 
@@ -45,17 +45,14 @@ paragraph is better than confident generic advice.
 - Worker heartbeat, resource ownership and transaction/rollback result.
 - Server-computed recovery eligibility; the model cannot invent a replay path.
 
-### Pipeline and dependencies
+### Dependencies
 
-- Planned stage order and exact linked Flow/SQL/view/report identities.
-- First failed or skipped stage, then the downstream stages that did not run.
+- Exact linked Flow/SQL/view/report identities.
 - Current lineage, source activity and materialized-view/report refresh state.
 - Concurrent work and locks that explain waiting without treating it as failure.
 
-### Power BI and notification
+### Notification
 
-- Dataset/report identity, last successful refresh and current API error.
-- Whether upstream data is actually newer than the report.
 - Outlook `submitted` is a handoff only; delivery requires separate evidence.
 
 ### Data quality and definition changes

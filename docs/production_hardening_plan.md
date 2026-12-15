@@ -68,10 +68,10 @@ The proposed values are review prompts, not approved commitments. Restoring an o
 | R-02 | The server listens on plaintext `0.0.0.0`; credentials and privileged operations cross that boundary. | [`setup.ps1`](../setup.ps1#L364-L382), [`app/routers/flows.py`](../app/routers/flows.py#L1445-L1455) | Immediate containment, then authenticated TLS |
 | R-03 | Unauthenticated `.py`, `.ps1`, and `.exe` uploads can execute with inherited environment secrets and potentially elevated task rights. | [`app/routers/flows.py`](../app/routers/flows.py#L2044-L2067), [`app/flow_worker.py`](../app/flow_worker.py#L4596-L4635), [`setup.ps1`](../setup.ps1#L430-L438) | Signed/allowlisted transforms in a least-privilege execution boundary |
 | R-04 | Workers self-identify and can claim or forge work without credentials. | [`app/routers/flows.py`](../app/routers/flows.py#L3486-L3642) | Authenticated worker identities and per-job lease tokens |
-| R-05 | Scheduled email and recurrence runs say `sent` after task launch rather than receipt reconciliation. | [`app/routers/email_schedules.py`](../app/routers/email_schedules.py#L599-L622), [`app/routers/recurrences.py`](../app/routers/recurrences.py#L1191-L1221) | One durable delivery outbox with `pending`, `submitted`, `failed`, and `unknown` |
+| R-05 | Scheduled email runs say `sent` after task launch rather than receipt reconciliation. | [`app/routers/email_schedules.py`](../app/routers/email_schedules.py#L599-L622) | One durable delivery outbox with `pending`, `submitted`, `failed`, and `unknown` |
 | R-06 | SQLite uses WAL, but backup copies only the main file and can omit committed pages. | [`app/database.py`](../app/database.py#L1391-L1397), [`app/scanner/runner.py`](../app/scanner/runner.py#L56-L72) | SQLite online backup, verification, rotation, off-host copy, restore drill |
-| R-07 | DPAPI failure stores Power BI tokens as base64 plaintext. | [`app/scanner/pbi_auth.py`](../app/scanner/pbi_auth.py#L164-L173) | Fail-closed protected storage and rotation of affected tokens |
-| R-08 | Schedulers, locks, futures, and cancellation are process-local. | [`app/main.py`](../app/main.py#L374-L507), [`app/routers/recurrences.py`](../app/routers/recurrences.py#L63-L64), [`app/routers/pipelines.py`](../app/routers/pipelines.py#L58-L61) | Enforced singleton first; durable jobs, occurrences, and leases next |
+| R-07 | A Power BI token cache written by an earlier version can hold tokens as base64 plaintext; it was written that way when DPAPI failed. | `pbi_token.json` in the code folder of an install that used the Power BI sign-in. The application neither reads nor writes it. | Removal of any leftover cache file and rotation of affected tokens |
+| R-08 | Schedulers, locks, futures, and cancellation are process-local. | [`app/main.py`](../app/main.py#L374-L507) | Enforced singleton first; durable jobs, occurrences, and leases next |
 | R-09 | Vercel uses ephemeral state while app startup launches background Windows-oriented services. | Addressed 2026-11-11: the serverless entry point `api/index.py` is removed and [`vercel.json`](../vercel.json) only switches off Git deployments. The Vercel project itself still has to be disconnected in Vercel's dashboard. | Remove production Vercel target or make it explicitly read-only |
 | R-10 | The frontend accumulates global handlers and sometimes reports success without checking HTTP status. | [`app/static/app.js`](../app/static/app.js#L3574-L3589), [`app/static/app.js`](../app/static/app.js#L4417-L4457) | Immediate regression fixes, then one API client and explicit page lifecycle |
 | R-11 | Production HTTP, browser, migration, and restore boundaries are weakly tested. | [`.github/workflows/tests.yml`](../.github/workflows/tests.yml#L20-L40) | API integration, worker contract, browser, migration, recovery, and failure-injection coverage |
@@ -116,7 +116,7 @@ Dedicated operational database
       ▼
 Windows execution agents
       ├── Outlook / COM
-      ├── Power BI and browser adapters
+      ├── browser adapters
       ├── approved filesystem roots
       └── explicitly scoped source/target database adapters
 ```
@@ -216,14 +216,14 @@ The ranges are intentionally broad. The senior reviewer should replace them afte
   - Add Windows Firewall rules limiting direct port 8000 access.
   - Inventory every legitimate caller before changing reachability.
 - **M0-02 Dangerous endpoint containment**
-  - Install one server-side maintenance policy that denies every mutation and external-effect route by default, including Flow/Pipeline execution and SQL work, transform upload, update, credential enrollment, email, open-path and worker control.
+  - Install one server-side maintenance policy that denies every mutation and external-effect route by default, including Flow execution and SQL work, transform upload, update, credential enrollment, email, open-path and worker control.
   - Maintain a short, explicit, tested temporary allowlist for essential local workflows; audit every permitted invocation.
 - **M0-03 Transform containment**
   - Stop accepting executable uploads.
   - Inventory existing transform paths, owners, hashes, Flow dependencies and required permissions.
   - Quarantine unknown or unowned transforms pending review.
 - **M0-04 Secret incident check**
-  - Scan Power BI caches for `"format": "plain"` without logging token material.
+  - Scan any Power BI token cache left by an earlier version for `"format": "plain"` without logging token material.
   - Inventory every credential reachable by the web and worker accounts: Power BI, database, email, browser profiles, API, proxy, update, service-account and environment secrets.
   - Revoke/rotate material that may have been exposed; verify old credentials fail and record the incident decision without copying secrets into the report.
 - **M0-05 Recoverable pre-change snapshot**
@@ -348,12 +348,12 @@ Authentication is enforced before any shadow period. Only RBAC decisions may run
   - For every retryable mutation, write a uniquely constrained authoritative ledger in the same target PostgreSQL transaction as append or managed snapshot.
   - If a target/mode cannot share that transaction, classify disconnect or lost-response outcomes as `unknown`, advertise the action as non-auto-retryable, and require reconciliation rather than claiming idempotency.
 - **M1B-02 Truthful Outlook state**
-  - Move recurrences, email schedules, generic sends and pipelines onto one dispatch/outbox service.
+  - Move email schedules and generic sends onto one dispatch/outbox service.
   - Use `queued -> launched -> draft_created | submitted_to_outlook | failed | partial_unknown | unknown` and persist per-message identity/evidence.
   - Link every dispatch to its source operation and the minimal final-form schedule occurrence introduced by the migration prerequisite.
   - Store a dispatch-token hash; validate the authenticated agent/attempt, token, mode, immutable payload hash, per-message identity and expected/submitted counts.
   - Persist partial evidence, but make partial/mismatched outcomes non-replayable pending operator reconciliation.
-  - Keep pipeline/Flow execution outcome and notification outcome orthogonal and visible; notification failure must not rewrite an otherwise successful data operation.
+  - Keep Flow execution outcome and notification outcome orthogonal and visible; notification failure must not rewrite an otherwise successful data operation.
   - Rename UI semantics from delivered/sent to submitted where appropriate.
   - Backfill old `sent` records as `legacy_unverified` rather than receipt-confirmed.
 - **M1B-03 Backup implementation**
@@ -370,18 +370,17 @@ Authentication is enforced before any shadow period. Only RBAC decisions may run
 - **M1B-05 Frontend truth fixes**
   - Guard and clean up global document listeners.
   - Make every mutation check HTTP status before showing success.
-  - Fix object-detail error decoding so pipeline blockers and remediation are visible.
-  - Poll the exact launched Power BI/scanner attempt, not unrelated historical state.
+  - Poll the exact launched scanner attempt, not unrelated historical state.
 - **M1B-06 Side-effect boundary restrictions**
   - Restrict open-path to configured local roots.
   - Reject unapproved private, loopback, link-local or redirected portal destinations.
   - Redact secrets and proxy userinfo from diagnostics and tracebacks.
 - **M1B-07 Identity containment and review queue**
   - Disable ambiguous name-based routing and automatic archival when canonical identity is not unique.
-  - Add an admin API/UI queue for ambiguous people, ownership and Power BI report matches; record resolution actor, evidence and chosen canonical ID.
+  - Add an admin API/UI queue for ambiguous people and ownership matches; record resolution actor, evidence and chosen canonical ID.
   - Pause affected schedules/Flows by default until ambiguity is resolved.
 - **M1B-08 In-flight cutover plan**
-  - Define a drain/freeze boundary for running Flows, pipelines, scans, queued Outlook tasks/receipts, due schedules and queued SQL handoffs before switching to the new operation/outbox statuses.
+  - Define a drain/freeze boundary for running Flows, scans, queued Outlook tasks/receipts, due schedules and queued SQL handoffs before switching to the new operation/outbox statuses.
   - Map each active legacy record deterministically, reconcile orphan receipts, preserve `next_run_at`, and document rollback treatment for every mapped state.
 
 ### Exit criteria
@@ -389,7 +388,7 @@ Authentication is enforced before any shadow period. Only RBAC decisions may run
 - Successful append and managed-snapshot Flow SQL handoffs return success and an operation/commit state.
 - For transactionally supported modes, reusing a SQL mutation idempotency key cannot apply the same mutation twice; unsupported/ambiguous modes become `unknown` and block automatic retry.
 - Disconnect tests before commit, after commit/before response and across restart/retry produce the documented commit state without unsafe replay.
-- A forced Outlook failure never records receipt-confirmed submission. Pipeline/data execution and notification statuses remain separate.
+- A forced Outlook failure never records receipt-confirmed submission. Data execution and notification statuses remain separate.
 - Tokenless, forged, stale, cross-attempt and mismatched Outlook receipts cannot produce success. Partial item evidence is retained as `partial_unknown` and is not auto-replayed.
 - A clean host restores or deliberately rebuilds/reissues every item in the recovery-set inventory, then passes integrity, schema, count/hash and controlled read/write smoke tests.
 - DPAPI failure cannot create a plaintext token cache.
@@ -411,7 +410,7 @@ Authentication is enforced before any shadow period. Only RBAC decisions may run
 - Clean-host recovery and restore-quarantine/reconciliation drills pass.
 - The production environment installs from the reviewed locked dependency set, and the M1 release is staged with a schema-compatible fallback or declared forward-repair boundary.
 - Sanitized liveness/startup/traffic/degraded health, structured request/action logs and alerts for backup failure, disk pressure, stale receipts, identity failure and second-scheduler startup are operational.
-- Critical authenticated journeys—login/logout, role denial, Flow/Pipeline error recovery, send/receipt state and destructive confirmation—pass keyboard-only and have zero critical/serious axe violations.
+- Critical authenticated journeys—login/logout, role denial, Flow error recovery, send/receipt state and destructive confirmation—pass keyboard-only and have zero critical/serious axe violations.
 - Backup failure, stale receipt, expired identity and second-scheduler startup alert/drill reach the accountable owner within the approved threshold.
 - Accepted workflows and residual restrictions are listed. Restart-sensitive scheduled effects remain paused or explicitly risk-accepted until Milestone 2.
 - The release point-of-no-return and code/schema compatibility window are documented.
@@ -437,7 +436,7 @@ The product, security and operations owners jointly record `approve`, `approve w
   - Make routers translate HTTP only; schedulers call services rather than router internals.
 - **M2-03 Durable operations**
   - Standardize operation status such as `queued`, `running`, `cancel_requested`, `waiting_receipt`, `succeeded`, `failed`, `cancelled`, `too_late`, and `unknown`.
-  - Return `202 Accepted` plus operation ID for scans, syncs, data-quality work, Flows, pipelines and sends.
+  - Return `202 Accepted` plus operation ID for scans, data-quality work, Flows and sends.
   - Expose status/events by polling first; add SSE only if it materially improves operator experience.
   - Return server-calculated `allowed_actions`; UI cancel/retry/resume controls must follow effect-specific state rules and never offer retry for an unreconciled unknown effect.
 - **M2-04 Occurrence materialization**
@@ -459,10 +458,10 @@ The product, security and operations owners jointly record `approve`, `approve w
 - **M2-08 Canonical time model**
   - Store event instants as UTC.
   - Store schedule wall time with IANA timezone and explicit DST/month-end policy.
-  - Centralize next-occurrence calculation for Flows, email schedules and recurrences.
+  - Centralize next-occurrence calculation for Flows and email schedules.
   - During migration, record the former host timezone, preview old/new next occurrences, pause ambiguous changes, require operator confirmation and preserve the prior `next_run_at` for rollback analysis.
 - **M2-09 Canonical identities**
-  - Add immutable foreign keys for people/ownership and canonical Power BI tenant/workspace/report identity.
+  - Add immutable foreign keys for people/ownership.
   - Backfill alongside existing names through the audited M1B review queue; affected automation remains paused until resolved.
 - **M2-10 Immutable execution snapshots and scoped configuration revisions**
   - Make the critical-path guarantee a frozen, hashed job snapshot for every execution.
@@ -579,7 +578,7 @@ This work begins in Milestone 1 and continues alongside the architecture path.
   - Give every page explicit bind/unbind ownership for listeners, timers and outstanding requests.
   - Extract router/lifecycle, table, dialog, toast, status and operation primitives.
 - **UI-04 Incremental module split**
-  - Split Flows, Pipelines, Recurrences and Scanner first.
+  - Split Flows, Pipelines and Scanner first.
   - Introduce ES modules/TypeScript and a small build pipeline only after behavior tests protect the seams.
   - Preserve routes, terminology and visual design unless semantics are currently inaccurate.
 - **UI-05 Operation experience**
@@ -651,7 +650,7 @@ Product/service, security and operations owners jointly record final approval fo
 | Database integration | Real Flow SQL transaction behavior, migration snapshots, unique occurrence keys, claims, leases and retention |
 | Worker contract | Registration/authentication, capability matching, claim/fencing token, heartbeat, revoke, stolen/replayed/cross-job token, lease expiry, reassignment race, stale completion and forged updates |
 | Outlook integration | Draft, submitted, partial, failed, forged, tokenless, stale/cross-attempt/duplicate, timeout, process-loss boundaries and unknown receipt paths |
-| Browser E2E | Authentication/roles; create/edit/delete; Flow draft/publish/run/cancel/resume; pipeline blocker recovery; scanner reload; email pending/submitted/unknown |
+| Browser E2E | Authentication/roles; create/edit/delete; Flow draft/publish/run/cancel/resume; scanner reload; email pending/submitted/unknown |
 | Accessibility | Keyboard-only journeys, focus order/traps/restoration, navigation announcements and axe checks |
 | Recovery | Clean-host SQLite restore/rebuild set, restore quarantine and effect reconciliation, PostgreSQL PITR, named snapshot migrations, failed-upgrade rollback/forward-repair and agent profile/config recovery |
 | Failure injection | API kill, scheduler double-start, partitioned worker continuing after lease loss, network timeout, lost receipt, before/after-commit disconnect, disk pressure and expired credentials |
@@ -696,7 +695,7 @@ Every rollout must define:
 - Do not reinterpret historical `sent` as receipt-confirmed; mark it `legacy_unverified`.
 - Convert validated current Flows/configurations into published revision 1 with the same behavior and snapshot hash. Missing, quarantined or unresolved dependencies become blocked drafts/inactive.
 - Preserve occurrence and idempotency keys across every migration and cutover.
-- For each operation/outbox/control-database cutover, pause scheduling/new claims, drain or classify in-flight Flows/pipelines/scans/SQL handoffs, map pending Outlook tasks/receipts, reconcile orphans and preserve next-run values.
+- For each operation/outbox/control-database cutover, pause scheduling/new claims, drain or classify in-flight Flows/scans/SQL handoffs, map pending Outlook tasks/receipts, reconcile orphans and preserve next-run values.
 - Validate counts, foreign keys, hashes, pending jobs, leases, outbox entries and next occurrence times before reopening.
 - Preserve the previous database read-only until the rollback window expires.
 - Use forward repair after new-version writes cross a non-reversible boundary unless reverse migration has been tested.
@@ -742,7 +741,7 @@ No phase is complete if its operational owner has not accepted the runbook and r
 - No full rewrite.
 - No big-bang React or visual redesign.
 - No Kubernetes, message broker, multi-region deployment or premature service fleet.
-- No immediate replacement of working GSCM/ASAP/Power BI automation logic.
+- No immediate replacement of working GSCM/ASAP automation logic.
 - No claim of exactly-once Outlook delivery or recipient delivery confirmation.
 - No automatic replay of unknown SQL, file or email effects.
 - No simultaneous SQLite-to-PostgreSQL migration while durable semantics are still being invented.

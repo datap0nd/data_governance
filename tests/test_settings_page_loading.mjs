@@ -39,7 +39,7 @@ const listEnd = source.indexOf("\n];", listStart);
 // The stand-in scope leaves the name "pages" alone, so the list lands there.
 const listed = { scope, pages: null };
 vm.runInNewContext(`with (scope) { pages = ${source.slice(listStart + "const settingsSubpages = ".length, listEnd + 2)} }`, listed);
-assert.equal(listed.pages.length, 4);
+assert.equal(listed.pages.length, 3);
 for (const page of listed.pages) {
     assert.equal(typeof page.render, "function", `${page.id} is drawn by a function of app.js`);
     assert.equal(typeof page.bind, "function", `${page.id} is wired by a function of app.js`);

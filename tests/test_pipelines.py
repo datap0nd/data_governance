@@ -1,5 +1,5 @@
+import json
 from datetime import datetime, timezone
-from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -7,6 +7,11 @@ from fastapi import HTTPException
 import app.database as database
 import app.settings as settings
 from app.database import get_db
+from app.flow_diagnostics import (
+    build_flow_diagnostics,
+    diagnostic_blocker_messages,
+    included_flow_ids,
+)
 from app.routers import pipelines
 from app.source_identity import (
     exact_identity_rows,
@@ -30,12 +35,8 @@ def _seed_pipeline(pipeline_db, monkeypatch):
     server = "warehouse.example.test"
     database_name = "analytics"
     with get_db() as db:
-        db.execute("UPDATE app_settings SET value='1' WHERE key='pipeline_full_refresh_enabled'")
         db.execute(
-            "INSERT INTO people(id, name, role, email) VALUES (1, 'Report Owner', 'owner', 'owner@example.test')"
-        )
-        db.execute(
-            "INSERT INTO reports(id, name, owner) VALUES (1, 'inflow outflow', ' Report Owner ')"
+            "INSERT INTO reports(id, name, owner, report_kind) VALUES (1, 'inflow outflow', ' Report Owner ', 'html')"
         )
         for source_id, name in (
             (10, "bi_reporting.inflow_outflow_mv"),
@@ -82,27 +83,21 @@ def _seed_pipeline(pipeline_db, monkeypatch):
             )
 
     monkeypatch.setattr(pipelines, "UPLOAD_PGHOST", server)
-    monkeypatch.setattr(
-        pipelines,
-        "configuration_status",
-        lambda: {"configured": True, "missing": [], "host": server, "default_database": database_name},
-    )
-    monkeypatch.setattr(pipelines, "_probe_materialized_views", lambda _mvs: ([], []))
-    monkeypatch.setattr(
-        pipelines,
-        "resolve_report_dataset",
-        lambda _workspace, name: {
-            "workspace": {"id": "11111111-1111-1111-1111-111111111111", "name": "Workspace"},
-            "report_id": "22222222-2222-2222-2222-222222222222",
-            "report_name": name,
-            "dataset_id": "33333333-3333-3333-3333-333333333333",
-            "web_url": "https://app.powerbi.test/report",
-        },
+
+
+def _report_flow_diagnostics(db):
+    """Flow diagnostics for the seeded report: its source and what that reads."""
+    return build_flow_diagnostics(
+        db,
+        [10, 11, 12],
+        server=pipelines._flow_server_identity(),
+        report_root_source_ids=[10],
+        report_id=1,
     )
 
 
 def _sql_job(table: str, *, database_name: str = "analytics", schema: str = "bi_reporting"):
-    return pipelines._json({
+    return json.dumps({
         "sql_handoff": {
             "enabled": True,
             "database": database_name,
@@ -168,73 +163,7 @@ def test_flow_backfill_requires_one_exact_identity(pipeline_db, monkeypatch):
     assert confirmed == {"status": "confirmed", "source_id": 1, "matches": [1]}
 
 
-def test_inflow_outflow_plan_selects_both_flows_and_orders_mv(pipeline_db, monkeypatch):
-    _seed_pipeline(pipeline_db, monkeypatch)
-    plan = pipelines.build_refresh_plan(1, "Requester", probe_mvs=True)
-    assert plan["blockers"] == []
-    assert [flow["name"] for flow in plan["flows"]] == ["inflow", "outflow"]
-    assert [mv["relation"] for mv in plan["materialized_views"]] == ["inflow_outflow_mv"]
-    assert plan["recipient"]["source"] == "report_owner"
-    assert plan["powerbi"]["dataset_id"] == "33333333-3333-3333-3333-333333333333"
-
-
-def test_plan_never_refreshes_materialized_view_on_same_named_wrong_endpoint(
-    pipeline_db,
-    monkeypatch,
-):
-    _seed_pipeline(pipeline_db, monkeypatch)
-    monkeypatch.setattr(pipelines, "UPLOAD_PGPORT", "5433")
-    with get_db() as db:
-        # Flow outputs are genuinely on the configured non-default endpoint;
-        # the report MV remains on the same hostname's default-port cluster.
-        db.execute(
-            """UPDATE source_postgres_identities
-                  SET server_name='warehouse.example.test:5433'
-                WHERE source_id IN (11, 12, 99)"""
-        )
-
-    plan = pipelines.build_refresh_plan(1, "Requester", probe_mvs=False)
-
-    assert plan["materialized_views"] == []
-    assert any(
-        "Materialized view 'bi_reporting.inflow_outflow_mv' is on "
-        "warehouse.example.test, but the Pipeline refresh connection targets "
-        "warehouse.example.test:5433" in blocker
-        for blocker in plan["blockers"]
-    )
-
-
-def test_ordinary_view_in_report_lineage_is_not_refreshed_as_mv(
-    pipeline_db, monkeypatch
-):
-    _seed_pipeline(pipeline_db, monkeypatch)
-    with get_db() as db:
-        db.execute(
-            "UPDATE source_postgres_identities SET relation_kind='view' WHERE source_id=10"
-        )
-
-    plan = pipelines.build_refresh_plan(1, "Requester", probe_mvs=False)
-
-    assert plan["blockers"] == []
-    assert [flow["name"] for flow in plan["flows"]] == ["inflow", "outflow"]
-    assert plan["materialized_views"] == []
-
-
-def test_mv_order_collapses_paths_through_ordinary_views():
-    ordered, cycle = pipelines._topological_mvs(
-        {10, 30},
-        [
-            (10, 20),  # downstream MV -> ordinary view
-            (20, 30),  # ordinary view -> upstream MV
-            (30, 40),  # upstream MV -> base table
-        ],
-    )
-
-    assert cycle == []
-    assert ordered == [30, 10]
-
-
-def test_plan_uses_unique_effective_flow_target_without_mutating(pipeline_db, monkeypatch):
+def test_diagnostics_use_unique_effective_flow_target_without_mutating(pipeline_db, monkeypatch):
     _seed_pipeline(pipeline_db, monkeypatch)
     original_timestamp = "2001-02-03T04:05:06+00:00"
     with get_db() as db:
@@ -243,12 +172,15 @@ def test_plan_uses_unique_effective_flow_target_without_mutating(pipeline_db, mo
             (original_timestamp,),
         )
 
-    plan = pipelines.build_refresh_plan(1, "Requester", probe_mvs=False)
+    with get_db() as db:
+        diagnostics = _report_flow_diagnostics(db)
+        target_resource_key = pipelines._flow_target_key_for_id(db, 20)
 
-    inflow = next(flow for flow in plan["flows"] if flow["id"] == 20)
-    assert inflow["target_source_id"] == 11
-    assert inflow["persisted_target_source_id"] is None
-    assert inflow["target_resource_key"] == (
+    inflow = next(item for item in diagnostics["items"] if item["id"] == 20)
+    assert inflow["executable"] is True
+    assert inflow["effective_source_id"] == 11
+    assert inflow["persisted_source_id"] is None
+    assert target_resource_key == (
         "warehouse.example.test|analytics|bi_reporting|inflow"
     )
     with get_db() as db:
@@ -259,7 +191,7 @@ def test_plan_uses_unique_effective_flow_target_without_mutating(pipeline_db, mo
     assert row["updated_at"] == original_timestamp
 
 
-def test_plan_preserves_valid_stored_selection_when_exact_identity_is_duplicated(
+def test_diagnostics_preserve_valid_stored_selection_when_exact_identity_is_duplicated(
     pipeline_db, monkeypatch
 ):
     _seed_pipeline(pipeline_db, monkeypatch)
@@ -273,15 +205,17 @@ def test_plan_preserves_valid_stored_selection_when_exact_identity_is_duplicated
             schema="bi_reporting", relation="inflow", verified_at=now,
         )
 
-    plan = pipelines.build_refresh_plan(1, "Requester", probe_mvs=False)
+    with get_db() as db:
+        diagnostics = _report_flow_diagnostics(db)
 
-    assert plan["blockers"] == []
-    inflow = next(flow for flow in plan["flows"] if flow["id"] == 20)
-    assert inflow["target_source_id"] == 11
-    assert inflow["persisted_target_source_id"] == 11
+    assert diagnostic_blocker_messages(diagnostics) == []
+    inflow = next(item for item in diagnostics["items"] if item["id"] == 20)
+    assert inflow["executable"] is True
+    assert inflow["effective_source_id"] == 11
+    assert inflow["persisted_source_id"] == 11
 
 
-def test_plan_detects_duplicate_physical_target_across_distinct_source_ids(
+def test_duplicate_physical_target_across_distinct_source_ids_has_one_resource_key(
     pipeline_db, monkeypatch
 ):
     _seed_pipeline(pipeline_db, monkeypatch)
@@ -303,16 +237,14 @@ def test_plan_detects_duplicate_physical_target_across_distinct_source_ids(
                VALUES (23, 'inflow duplicate writer', 10, 10, 'C:\\Exports', 'x.csv',
                        1, 'append', 'analytics', 'bi_reporting', 'inflow', 13, 'headless')"""
         )
+        first_key = pipelines._flow_target_key_for_id(db, 20)
+        duplicate_key = pipelines._flow_target_key_for_id(db, 23)
 
-    plan = pipelines.build_refresh_plan(1, "Requester", probe_mvs=False)
-
-    assert any(
-        "Multiple selected Flows write one output" in blocker
-        for blocker in plan["blockers"]
-    )
+    assert first_key == "warehouse.example.test|analytics|bi_reporting|inflow"
+    assert duplicate_key == first_key
 
 
-def test_plan_blocks_standalone_run_on_same_physical_target(pipeline_db, monkeypatch):
+def test_standalone_run_on_same_physical_target_blocks_flow_output(pipeline_db, monkeypatch):
     _seed_pipeline(pipeline_db, monkeypatch)
     now = datetime.now(timezone.utc).isoformat()
     with get_db() as db:
@@ -337,13 +269,16 @@ def test_plan_blocks_standalone_run_on_same_physical_target(pipeline_db, monkeyp
             (_sql_job("inflow"),),
         )
         active_run_id = int(cursor.lastrowid)
+        # Flow 20 writes the same relation through another source row.
+        target_key = pipelines._flow_target_key_for_id(db, 20)
+        active = pipelines.active_flow_target_run(db, target_key)
+        with pytest.raises(HTTPException) as exc:
+            pipelines.assert_flow_target_available(db, target_key)
 
-    plan = pipelines.build_refresh_plan(1, "Requester", probe_mvs=False)
-
-    assert any(
-        f"standalone inflow writer' run #{active_run_id}" in blocker
-        for blocker in plan["blockers"]
-    )
+    assert int(active["id"]) == active_run_id
+    assert int(active["flow_id"]) == 23
+    assert exc.value.status_code == 409
+    assert f"standalone inflow writer' run #{active_run_id}" in str(exc.value.detail)
 
 
 def test_legacy_host_only_active_job_matches_current_non_default_port(
@@ -352,7 +287,7 @@ def test_legacy_host_only_active_job_matches_current_non_default_port(
 ):
     _seed_pipeline(pipeline_db, monkeypatch)
     monkeypatch.setattr(pipelines, "UPLOAD_PGPORT", "5433")
-    legacy_job = pipelines._json(
+    legacy_job = json.dumps(
         {
             "sql_handoff": {
                 "enabled": True,
@@ -397,7 +332,7 @@ def test_legacy_host_only_active_job_matches_current_non_default_port(
     assert explicit_other_port != current_key
 
 
-def test_plan_uses_active_run_job_target_after_flow_configuration_changes(
+def test_active_run_job_target_is_used_after_flow_configuration_changes(
     pipeline_db, monkeypatch
 ):
     _seed_pipeline(pipeline_db, monkeypatch)
@@ -416,140 +351,16 @@ def test_plan_uses_active_run_job_target_after_flow_configuration_changes(
             (_sql_job("inflow"),),
         )
         active_run_id = int(cursor.lastrowid)
-
-    plan = pipelines.build_refresh_plan(1, "Requester", probe_mvs=False)
-
-    assert any(
-        f"reconfigured writer' run #{active_run_id}" in blocker
-        for blocker in plan["blockers"]
-    )
-
-
-def test_topological_sort_is_upstream_first_and_blocks_cycle():
-    ordered, cycle = pipelines._topological_mvs({1, 2, 3}, [(1, 2), (2, 3)])
-    assert ordered == [3, 2, 1]
-    assert cycle == []
-    _ordered, cycle = pipelines._topological_mvs({1, 2}, [(1, 2), (2, 1)])
-    assert cycle
-
-
-def test_preview_confirmation_persists_steps_and_reserves_resources(pipeline_db, monkeypatch):
-    _seed_pipeline(pipeline_db, monkeypatch)
-    with get_db() as db:
-        db.execute(
-            "UPDATE flows SET sql_target_source_id=NULL, updated_at='2001-01-01' WHERE id=20"
-        )
-        db.execute("UPDATE flows SET updated_at='2002-02-02' WHERE id=21")
-    request = SimpleNamespace(state=SimpleNamespace(actor="Requester"))
-    preview = pipelines.refresh_plan(1, request)
-    with get_db() as db:
-        assert db.execute(
-            "SELECT sql_target_source_id FROM flows WHERE id=20"
-        ).fetchone()[0] is None
-    run = pipelines.create_pipeline_run(
-        1, pipelines.RunCreate(plan_token=preview["plan_token"]), request
-    )
-    assert run["status"] == "queued"
-    assert [step["step_type"] for step in run["steps"]] == [
-        "flow", "flow", "mv", "powerbi", "notification"
-    ]
-    assert {lock["resource_type"] for lock in run["resource_locks"]} == {
-        "report", "dataset", "flow", "flow_target", "mv"
-    }
-    inflow_step = next(
-        step for step in run["steps"]
-        if step["step_type"] == "flow" and step["entity_id"] == "20"
-    )
-    assert inflow_step["details"]["target_source_id"] == 11
-    assert inflow_step["details"]["target"] == {
-        "server": "warehouse.example.test",
-        "database": "analytics",
-        "schema": "bi_reporting",
-        "table": "inflow",
-    }
-    with get_db() as db:
-        flow = db.execute(
-            "SELECT sql_target_source_id, updated_at FROM flows WHERE id=20"
-        ).fetchone()
-        assert flow["sql_target_source_id"] == 11
-        assert flow["updated_at"] != "2001-01-01"
-        assert db.execute(
-            "SELECT updated_at FROM flows WHERE id=21"
-        ).fetchone()[0] == "2002-02-02"
+        # The saved Flow no longer names the inflow table; its running job does.
+        assert pipelines._flow_target_key_for_id(db, 23) != pipelines._flow_target_key_for_id(db, 20)
+        target_key = pipelines._flow_target_key_for_id(db, 20)
+        active = pipelines.active_flow_target_run(db, target_key)
         with pytest.raises(HTTPException) as exc:
-            pipelines.assert_resource_unlocked(db, "flow", "20")
+            pipelines.assert_no_active_flow_target_run(db, target_key)
+
+    assert int(active["id"]) == active_run_id
     assert exc.value.status_code == 409
-
-
-def test_run_confirmation_rolls_back_if_effective_target_cannot_be_persisted(
-    pipeline_db, monkeypatch
-):
-    _seed_pipeline(pipeline_db, monkeypatch)
-    request = SimpleNamespace(state=SimpleNamespace(actor="Requester"))
-    preview = pipelines.refresh_plan(1, request)
-    original_reconcile = pipelines.reconcile_flow_target
-
-    def conflicting_reconcile(db, flow_id, *, server):
-        if flow_id == 20:
-            db.execute("UPDATE flows SET sql_target_source_id=12 WHERE id=20")
-            return {"status": "target_changed", "source_id": 11, "matches": [11]}
-        return original_reconcile(db, flow_id, server=server)
-
-    monkeypatch.setattr(pipelines, "reconcile_flow_target", conflicting_reconcile)
-    with pytest.raises(HTTPException) as exc:
-        pipelines.create_pipeline_run(
-            1, pipelines.RunCreate(plan_token=preview["plan_token"]), request
-        )
-    assert exc.value.status_code == 409
-    with get_db() as db:
-        assert db.execute("SELECT COUNT(*) FROM pipeline_runs").fetchone()[0] == 0
-        assert db.execute(
-            "SELECT sql_target_source_id FROM flows WHERE id=20"
-        ).fetchone()[0] == 11
-
-
-def test_run_confirmation_rechecks_active_target_inside_write_transaction(
-    pipeline_db, monkeypatch
-):
-    _seed_pipeline(pipeline_db, monkeypatch)
-    request = SimpleNamespace(state=SimpleNamespace(actor="Requester"))
-    preview = pipelines.refresh_plan(1, request)
-    original_build = pipelines.build_refresh_plan
-    inserted = []
-
-    def build_then_queue_racing_flow(*args, **kwargs):
-        plan = original_build(*args, **kwargs)
-        if not inserted:
-            with get_db() as db:
-                db.execute(
-                    """INSERT INTO flows
-                           (id, name, site_id, report_id, target_folder, filename_template,
-                            sql_handoff_enabled, sql_mode, sql_database, sql_schema, sql_table,
-                            browser_mode)
-                       VALUES (23, 'racing writer', 10, 10, 'C:\\Exports', 'x.csv',
-                               0, 'append', 'analytics', 'bi_reporting', 'outflow', 'headless')"""
-                )
-                cursor = db.execute(
-                    """INSERT INTO flow_runs(flow_id, trigger_type, status, job_json)
-                       VALUES (23, 'manual', 'queued', ?)""",
-                    (_sql_job("inflow"),),
-                )
-                inserted.append(int(cursor.lastrowid))
-        return plan
-
-    monkeypatch.setattr(pipelines, "build_refresh_plan", build_then_queue_racing_flow)
-    with pytest.raises(HTTPException) as exc:
-        pipelines.create_pipeline_run(
-            1, pipelines.RunCreate(plan_token=preview["plan_token"]), request
-        )
-
-    assert exc.value.status_code == 409
-    assert "racing writer" in str(exc.value.detail)
-    with get_db() as db:
-        assert db.execute("SELECT COUNT(*) FROM pipeline_runs").fetchone()[0] == 0
-        assert db.execute(
-            "SELECT status FROM flow_runs WHERE id=?", (inserted[0],)
-        ).fetchone()[0] == "queued"
+    assert f"reconfigured writer' run #{active_run_id}" in str(exc.value.detail)
 
 
 def test_flow_resource_check_honors_physical_target_lock(pipeline_db, monkeypatch):
@@ -573,15 +384,11 @@ def test_flow_resource_check_honors_physical_target_lock(pipeline_db, monkeypatc
     assert "Flow output" in str(exc.value.detail)
 
 
-def test_file_flow_is_visible_candidate_but_not_auto_executed_without_sql_credentials(
-    pipeline_db, monkeypatch
-):
+def test_file_flow_is_visible_candidate_but_not_executable(pipeline_db, monkeypatch):
     with get_db() as db:
-        db.execute("UPDATE app_settings SET value='1' WHERE key='pipeline_full_refresh_enabled'")
         db.execute(
-            "INSERT INTO people(id, name, role, email) VALUES (1, 'Owner', 'owner', 'owner@example.test')"
+            "INSERT INTO reports(id, name, owner, report_kind) VALUES (1, 'Workbook report', 'Owner', 'html')"
         )
-        db.execute("INSERT INTO reports(id, name, owner) VALUES (1, 'Workbook report', 'Owner')")
         db.execute(
             """INSERT INTO sources(id, name, type, connection_info, archived)
                VALUES (30, 'daily.xlsx', 'excel', 'C:/Exports/daily.xlsx', 0)"""
@@ -604,35 +411,19 @@ def test_file_flow_is_visible_candidate_but_not_auto_executed_without_sql_creden
                        'DAILY.xlsx', 0, 'headless')"""
         )
 
-    monkeypatch.setattr(
-        pipelines,
-        "configuration_status",
-        lambda: {
-            "configured": False,
-            "missing": ["DG_UPLOAD_PGUSER", "DG_UPLOAD_PGPASSWORD"],
-            "host": "",
-            "default_database": "",
-        },
-    )
-    monkeypatch.setattr(
-        pipelines,
-        "resolve_report_dataset",
-        lambda _workspace, name: {
-            "workspace": {"id": "workspace", "name": "Workspace"},
-            "report_id": "report",
-            "report_name": name,
-            "dataset_id": "dataset",
-            "web_url": "https://app.powerbi.test/report",
-        },
-    )
-    request = SimpleNamespace(state=SimpleNamespace(actor="Owner"))
+    with get_db() as db:
+        diagnostics = build_flow_diagnostics(
+            db,
+            [30],
+            server=pipelines._flow_server_identity(),
+            report_root_source_ids=[30],
+            report_id=1,
+        )
 
-    preview = pipelines.refresh_plan(1, request)
-
-    assert preview["blockers"] == []
-    assert preview["flows"] == []
+    assert diagnostic_blocker_messages(diagnostics) == []
+    assert included_flow_ids(diagnostics) == set()
     diagnostic = next(
-        item for item in preview["flow_diagnostics"]["items"] if item["id"] == 30
+        item for item in diagnostics["items"] if item["id"] == 30
     )
     assert diagnostic["target_kind"] == "file"
     assert diagnostic["match_strategy"] == "exact_path"
@@ -647,221 +438,8 @@ def test_file_flow_is_visible_candidate_but_not_auto_executed_without_sql_creden
         },
         "sql_handoff": {"enabled": False},
     }) == r"file|c:\exports\daily.xlsx"
-    with get_db() as db, pytest.raises(HTTPException) as legacy_exc:
-        pipelines._confirm_flow_targets_for_run(db, {
-            "source_ids": [30],
-            "flows": [{
-                "id": 30,
-                "name": "Daily workbook Flow",
-                "target_kind": "file",
-                "target_source_id": 30,
-                "target_resource_key": r"file|c:\exports\daily.xlsx",
-            }],
-        })
-    assert legacy_exc.value.status_code == 409
-    assert "cannot be run automatically" in str(legacy_exc.value.detail)
-
-    run = pipelines.create_pipeline_run(
-        1,
-        pipelines.RunCreate(plan_token=preview["plan_token"]),
-        request,
-    )
-
-    assert run["status"] == "queued"
-    assert not any(step["step_type"] == "flow" for step in run["steps"])
     with get_db() as db:
-        locks = {
-            (row["resource_type"], row["resource_key"])
-            for row in db.execute(
-                "SELECT resource_type, resource_key FROM pipeline_resource_locks WHERE run_id=?",
-                (run["id"],),
-            ).fetchall()
-        }
         saved_link = db.execute(
             "SELECT sql_target_source_id FROM flows WHERE id=30"
         ).fetchone()[0]
-    assert ("flow_target", r"file|c:\exports\daily.xlsx") not in locks
     assert saved_link is None
-
-
-def test_recipient_falls_back_only_to_unique_valid_requester(pipeline_db):
-    with get_db() as db:
-        db.execute("INSERT INTO reports(id, name, owner) VALUES (1, 'Report', 'Missing Owner')")
-        db.execute("INSERT INTO people(name, role, email) VALUES ('Requester', 'analyst', 'one@example.test')")
-        report = db.execute("SELECT * FROM reports WHERE id=1").fetchone()
-        recipient, error = pipelines._resolve_recipient(db, report, " requester ")
-        db.execute("INSERT INTO people(name, role, email) VALUES ('REQUESTER', 'analyst', 'two@example.test')")
-        blocked, blocked_error = pipelines._resolve_recipient(db, report, "requester")
-    assert error == ""
-    assert recipient["source"] == "requester"
-    assert blocked is None
-    assert "matched 2" in blocked_error
-
-
-def test_mv_stage_commits_each_view_and_reports_partial_success(pipeline_db, monkeypatch):
-    monkeypatch.setattr(pipelines, "UPLOAD_PGHOST", "warehouse.example.test")
-    with get_db() as db:
-        db.execute("INSERT INTO reports(id, name) VALUES (1, 'MV test')")
-        cursor = db.execute(
-            """INSERT INTO pipeline_runs
-                   (report_id, status, stage, plan_hash, plan_json, dataset_id)
-               VALUES (1, 'refreshing_mvs', 'refreshing_mvs', 'hash', '{}', 'dataset')"""
-        )
-        run_id = int(cursor.lastrowid)
-        for sequence, relation in enumerate(("upstream_mv", "downstream_mv")):
-            db.execute(
-                """INSERT INTO pipeline_run_steps
-                       (run_id, step_type, sequence_no, entity_name, details_json)
-                   VALUES (?, 'mv', ?, ?, ?)""",
-                (
-                    run_id, sequence, relation,
-                    pipelines._json({
-                        "server": "warehouse.example.test",
-                        "database": "analytics",
-                        "schema": "bi",
-                        "relation": relation,
-                    }),
-                ),
-            )
-
-    events = []
-
-    class Result:
-        def scalar_one(self):
-            return 42
-
-    class Connection:
-        def execute(self, statement):
-            sql = str(statement)
-            events.append(sql)
-            if "REFRESH MATERIALIZED VIEW" in sql and "downstream_mv" in sql:
-                raise RuntimeError("lock timeout while another refresh is active")
-            return Result()
-
-    class Begin:
-        def __enter__(self):
-            events.append("BEGIN")
-            return Connection()
-
-        def __exit__(self, exc_type, exc, traceback):
-            events.append("ROLLBACK" if exc else "COMMIT")
-            return False
-
-    class Engine:
-        def begin(self):
-            return Begin()
-
-        def dispose(self):
-            events.append("DISPOSE")
-
-    monkeypatch.setattr(pipelines, "_engine", lambda _database: Engine())
-    pipelines._run_mv_stage(run_id)
-
-    with get_db() as db:
-        run = db.execute("SELECT status, error FROM pipeline_runs WHERE id=?", (run_id,)).fetchone()
-        steps = db.execute(
-            "SELECT status, row_count, row_count_status, details_json, error FROM pipeline_run_steps WHERE run_id=? ORDER BY sequence_no",
-            (run_id,),
-        ).fetchall()
-    assert run["status"] == "failed"
-    assert steps[0]["status"] == "succeeded"
-    assert steps[0]["row_count"] == 42
-    assert pipelines._loads(steps[0]["details_json"], {})["committed"] is True
-    assert steps[1]["status"] == "failed"
-    assert "lock timeout" in steps[1]["error"]
-    assert events.count("COMMIT") == 2  # first refresh commit, then its separate COUNT(*)
-    assert "ROLLBACK" in events
-
-
-def test_mv_stage_refuses_queued_job_after_physical_endpoint_changes(
-    pipeline_db,
-    monkeypatch,
-):
-    monkeypatch.setattr(pipelines, "UPLOAD_PGHOST", "new.internal")
-    monkeypatch.setattr(pipelines, "UPLOAD_PGPORT", "5433")
-    with get_db() as db:
-        db.execute("INSERT INTO reports(id, name) VALUES (1, 'MV endpoint test')")
-        cursor = db.execute(
-            """INSERT INTO pipeline_runs
-                   (report_id, status, stage, plan_hash, plan_json, dataset_id)
-               VALUES (1, 'refreshing_mvs', 'refreshing_mvs', 'hash', '{}', 'dataset')"""
-        )
-        run_id = int(cursor.lastrowid)
-        db.execute(
-            """INSERT INTO pipeline_run_steps
-                   (run_id, step_type, sequence_no, entity_name, details_json)
-               VALUES (?, 'mv', 0, 'inflow_outflow_mv', ?)""",
-            (
-                run_id,
-                pipelines._json({
-                    "server": "old.internal",
-                    "database": "analytics",
-                    "schema": "bi",
-                    "relation": "inflow_outflow_mv",
-                }),
-            ),
-        )
-
-    monkeypatch.setattr(
-        pipelines,
-        "_engine",
-        lambda _database: (_ for _ in ()).throw(
-            AssertionError("wrong endpoint must never be opened")
-        ),
-    )
-
-    pipelines._run_mv_stage(run_id)
-
-    with get_db() as db:
-        run = db.execute(
-            "SELECT status, error FROM pipeline_runs WHERE id=?",
-            (run_id,),
-        ).fetchone()
-        step = db.execute(
-            "SELECT status, error FROM pipeline_run_steps WHERE run_id=?",
-            (run_id,),
-        ).fetchone()
-    assert run["status"] == "failed"
-    assert step["status"] == "failed"
-    assert "endpoint changed" in run["error"]
-    assert "endpoint changed" in step["error"]
-
-
-def test_restart_during_mv_marks_unknown_and_never_replays(pipeline_db, monkeypatch):
-    with get_db() as db:
-        db.execute("INSERT INTO reports(id, name) VALUES (1, 'Restart test')")
-        cursor = db.execute(
-            """INSERT INTO pipeline_runs
-                   (report_id, status, stage, plan_hash, plan_json, dataset_id)
-               VALUES (1, 'refreshing_mvs', 'refreshing_mvs', 'hash',
-                       '{"materialized_views":[]}', 'dataset')"""
-        )
-        run_id = int(cursor.lastrowid)
-        db.execute(
-            """INSERT INTO pipeline_run_steps
-                   (run_id, step_type, sequence_no, status, entity_name, operation_token)
-               VALUES (?, 'mv', 0, 'running', 'possibly committed MV', 'old-process-token')""",
-            (run_id,),
-        )
-        db.execute(
-            "INSERT INTO pipeline_resource_locks(resource_type, resource_key, run_id) VALUES ('mv', 'key', ?)",
-            (run_id,),
-        )
-    pipelines._futures.clear()
-    monkeypatch.setattr("app.routers.email.reconcile_outlook_dispatches", lambda: {})
-
-    pipelines.pipeline_tick()
-
-    with get_db() as db:
-        run = db.execute(
-            "SELECT status, requires_inspection FROM pipeline_runs WHERE id=?", (run_id,)
-        ).fetchone()
-        step = db.execute(
-            "SELECT status FROM pipeline_run_steps WHERE run_id=?", (run_id,)
-        ).fetchone()
-        lock = db.execute(
-            "SELECT 1 FROM pipeline_resource_locks WHERE run_id=?", (run_id,)
-        ).fetchone()
-    assert (run["status"], run["requires_inspection"]) == ("failed", 1)
-    assert step["status"] == "unknown"
-    assert lock is None

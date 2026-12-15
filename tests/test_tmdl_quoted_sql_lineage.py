@@ -5,7 +5,7 @@ import pytest
 import app.database as database
 from app.database import get_db
 from app.flow_diagnostics import build_flow_diagnostics, included_flow_ids
-from app.routers import lineage, pipelines
+from app.routers import lineage
 from app.scanner import pg_deps
 from app.scanner.report_source_identities import reconcile_report_postgres_identities
 from app.scanner.tmdl_parser import (
@@ -375,7 +375,17 @@ def test_quoted_report_source_connects_flow_through_view_and_partitioned_table(
     assert result["deps_created"] == 2
     assert result["report_identity_reconciliation"]["claimed"] == 1
     with get_db() as db:
-        source_ids, edges = pipelines._source_closure(db, 1)
+        saved_target = db.execute(
+            "SELECT sql_target_source_id FROM flows WHERE id=20"
+        ).fetchone()[0]
+    # The diagram follows every dependency reachable from the report.
+    diagram = lineage.get_lineage_diagram(1)
+    source_ids = sorted(source["id"] for source in diagram["sources"])
+    edges = [
+        (dependency["source_id"], dependency["depends_on_id"])
+        for dependency in diagram["source_deps"]
+    ]
+    with get_db() as db:
         identities = {
             row["relation_name"]: (int(row["source_id"]), row["relation_kind"])
             for row in db.execute(
@@ -386,9 +396,6 @@ def test_quoted_report_source_connects_flow_through_view_and_partitioned_table(
             ).fetchall()
         }
         diagnostics = build_flow_diagnostics(db, source_ids, server=server)
-        saved_target = db.execute(
-            "SELECT sql_target_source_id FROM flows WHERE id=20"
-        ).fetchone()[0]
 
     assert identities["inflow_outflow_mv"] == (10, "materialized_view")
     assert identities["asap_stage"][1] == "view"
@@ -400,7 +407,6 @@ def test_quoted_report_source_connects_flow_through_view_and_partitioned_table(
     assert identities["asap_import"][0] in source_ids
     assert saved_target == identities["asap_import"][0]
     assert included_flow_ids(diagnostics) == {20}
-    diagram = lineage.get_lineage_diagram(1)
     assert [flow["name"] for flow in diagram["flows"]] == ["ASAP import"]
     assert diagram["flows"][0]["target_source_ids"] == [identities["asap_import"][0]]
 

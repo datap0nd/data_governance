@@ -3,8 +3,7 @@ import sqlite3
 import pytest
 
 from app import database
-from app.routers import flows, pipelines
-from app.scanner import pbi_sync
+from app.routers import flows
 from app.scanner.findings import sync_managed_actions
 
 
@@ -248,90 +247,4 @@ def test_flow_failure_alert_tracks_exact_runs_owner_and_resolves_on_success(aler
         flows._sync_flow_failure_actions(db, "2026-08-27T12:00:00+00:00")
         assert db.execute(
             "SELECT status FROM actions WHERE id=?", (action["id"],)
-        ).fetchone()[0] == "resolved"
-
-
-def test_pipeline_failure_alert_persists_during_retry_then_resolves_on_success(alert_db):
-    with database.get_db() as db:
-        db.execute(
-            "INSERT INTO reports(id, name, owner) VALUES (1, 'Sales', 'Report Owner')"
-        )
-        first_run = db.execute(
-            """INSERT INTO pipeline_runs(report_id, plan_hash, plan_json)
-               VALUES (1, 'hash-1', '{}')"""
-        ).lastrowid
-    pipelines._fail_pipeline(first_run, "Flow stage failed")
-
-    with database.get_db() as db:
-        action = db.execute(
-            """SELECT id, status, assigned_to, evidence_revision FROM actions
-               WHERE fingerprint='pipeline_failed:1'"""
-        ).fetchone()
-        assert dict(action) == {
-            "id": action["id"],
-            "status": "open",
-            "assigned_to": "Report Owner",
-            "evidence_revision": 1,
-        }
-        assert db.execute(
-            "SELECT focus_type, focus_id FROM action_occurrences WHERE action_id=?",
-            (action["id"],),
-        ).fetchone()[:] == ("pipeline_run", str(first_run))
-        retry_run = db.execute(
-            """INSERT INTO pipeline_runs(report_id, plan_hash, plan_json)
-               VALUES (1, 'hash-2', '{}')"""
-        ).lastrowid
-        pipelines._sync_pipeline_failure_actions(db, "2026-08-27T13:00:00+00:00")
-        assert db.execute(
-            "SELECT status FROM actions WHERE id=?", (action["id"],)
-        ).fetchone()[0] == "open"
-
-    pipelines._succeed_pipeline(retry_run)
-    with database.get_db() as db:
-        assert db.execute(
-            "SELECT status FROM actions WHERE id=?", (action["id"],)
-        ).fetchone()[0] == "resolved"
-
-
-def test_powerbi_reconnect_is_canonical_action_and_legacy_read_row(alert_db):
-    pbi_sync._create_reconnect_alert(
-        "Power BI sign-in expired or was revoked: reconnect required.", 77
-    )
-    with database.get_db() as db:
-        action = db.execute(
-            """SELECT id, status, evidence_revision FROM actions
-               WHERE type='pbi_reconnect'"""
-        ).fetchone()
-        assert action["status"] == "open"
-        assert action["evidence_revision"] == 1
-        occurrence = db.execute(
-            "SELECT focus_type, focus_id FROM action_occurrences WHERE action_id=?",
-            (action["id"],),
-        ).fetchone()
-        assert occurrence[:] == ("pbi_sync", "77")
-        assert db.execute(
-            """SELECT COUNT(*) FROM alerts
-               WHERE message LIKE 'Power BI sign-in%' AND resolution_status IS NULL"""
-        ).fetchone()[0] == 1
-
-        pbi_sync._resolve_reconnect_alerts(db, "2026-08-27T14:00:00+00:00")
-        assert db.execute(
-            "SELECT status FROM actions WHERE id=?", (action["id"],)
-        ).fetchone()[0] == "resolved"
-        assert db.execute(
-            """SELECT resolution_status FROM alerts
-               WHERE message LIKE 'Power BI sign-in%'"""
-        ).fetchone()[0] == "resolved"
-
-    pbi_sync._create_reconnect_alert(
-        "Power BI sign-in expired during usage sync: reconnect required.", 78
-    )
-    pbi_sync.import_pbi_usage_data({"entries": [], "days_synced": []})
-    with database.get_db() as db:
-        assert db.execute(
-            "SELECT status FROM actions WHERE type='pbi_reconnect' ORDER BY id DESC LIMIT 1"
-        ).fetchone()[0] == "resolved"
-        assert db.execute(
-            """SELECT resolution_status FROM alerts
-               WHERE message LIKE 'Power BI sign-in%' ORDER BY id DESC LIMIT 1"""
         ).fetchone()[0] == "resolved"

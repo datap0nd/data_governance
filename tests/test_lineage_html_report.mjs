@@ -50,8 +50,8 @@ for (const step of ["Repository", "Flow", "HTML report", "Published site"]) asse
 assert.match(chain, /Trade-in &lt;value&gt;/, "Report names are escaped");
 assert.match(chain, /What this report reads\./);
 
-// The diagram ends at the report instead of Power BI tables and visuals.
-const defs = [{ key: "upstreams" }, { key: "flows" }, { key: "mv_upstream_1" }, { key: "sources" }, { key: "tables" }, { key: "visuals" }];
+// The diagram ends at the report, after the sources it reads.
+const defs = [{ key: "upstreams" }, { key: "flows" }, { key: "mv_upstream_1" }, { key: "sources" }];
 same(context.columns(defs).map(col => col.key), ["upstreams", "flows", "mv_upstream_1", "sources", "html_report"]);
 assert.equal(context.columns(defs).at(-1).label, "HTML report");
 
@@ -69,8 +69,8 @@ assert.equal(context.evidence({ html_source: { found_by: "script", evidence: "" 
 assert.equal(context.evidence({ html_source: { found_by: "schedule" } }), "the report is set to refresh after this materialized view");
 assert.equal(context.evidence({}), "linked to this report by hand under Sources");
 
-// The renderer uses them: an HTML report with tables gets the diagram, with source -> report edges.
-assert.match(source, /if \(htmlReport && tableNodes\.length === 0\) \{\s*container\.innerHTML = _lineageHtmlReportHtml\(data\);/);
+// The renderer uses them: a report with tables gets the diagram, with source -> report edges.
+assert.match(source, /if \(tableNodes\.length === 0\) \{\s*container\.innerHTML = _lineageHtmlReportHtml\(data\);/);
 assert.match(source, /add\(`source-\$\{t\.source_id\}`, "html-report", true/);
 assert.match(source, /_lineageHtmlColumnDefs\(_lineageColumnDefs\(colState, upstreamColumnDefs\)\)/);
 

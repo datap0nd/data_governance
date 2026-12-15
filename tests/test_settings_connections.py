@@ -13,9 +13,8 @@ from app.routers import system_settings
 
 SECRET = "s3cr3t-Pa55 word!"
 FILE_NAMES = ("PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "DG_UPLOAD_PGHOST", "DG_UPLOAD_PGPORT",
-              "DG_UPLOAD_PGDATABASE", "DG_UPLOAD_PGUSER", "DG_UPLOAD_PGPASSWORD", "DG_PBI_WORKSPACE",
-              "DG_PBI_CLIENT_SECRET", "DG_GITHUB_TOKEN", "bio_path", "BIO_PATH", "DG_TMDL_ROOT", "DG_REPORTS_PATH",
-              "DG_DEFAULT_REPORTS_PATH", "usage_files_path", "USAGE_FILES_PATH", "DG_USAGE_FILES_PATH", "DG_PYTHON_EXE")
+              "DG_UPLOAD_PGDATABASE", "DG_UPLOAD_PGUSER", "DG_UPLOAD_PGPASSWORD", "DG_PBI_PROXY",
+              "DG_GITHUB_TOKEN", "DG_PYTHON_EXE")
 
 
 @pytest.fixture
@@ -67,12 +66,12 @@ def test_a_saved_connection_reaches_the_file_config_and_importing_modules_at_onc
     sys.modules[importer.__name__] = importer
     try:
         changed = registry.save({"conn.probe_host": "pg.example.internal", "conn.probe_port": 6543,
-                                 "conn.probe_user": "metronome_ro", "conn.pbi_workspace": "Supply Chain BI"})
-        assert {item["key"] for item in changed} == {"conn.probe_host", "conn.probe_port", "conn.probe_user", "conn.pbi_workspace"}
+                                 "conn.probe_user": "metronome_ro", "conn.proxy": "http://proxyhost:8080"})
+        assert {item["key"] for item in changed} == {"conn.probe_host", "conn.probe_port", "conn.probe_user", "conn.proxy"}
         text = installed.read_text(encoding="utf-8")
         assert 'PGHOST="pg.example.internal"' in text and 'PGPORT="6543"' in text and text.startswith("# Metronome settings\n")
-        assert (config.PGHOST, config.PGPORT, config.PGUSER, config.PBI_WORKSPACE) == (
-            "pg.example.internal", "6543", "metronome_ro", "Supply Chain BI")
+        assert (config.PGHOST, config.PGPORT, config.PGUSER, config.OUTBOUND_PROXY) == (
+            "pg.example.internal", "6543", "metronome_ro", "http://proxyhost:8080")
         # The upload host falls back to the probe host, and modules that imported either follow.
         assert (config.UPLOAD_PGHOST, importer.PGHOST, importer.UPLOAD_PGHOST) == (
             "pg.example.internal", "pg.example.internal", "pg.example.internal")
@@ -98,35 +97,33 @@ def test_reset_and_empty_remove_the_line_and_fall_back(installed, monkeypatch):
 
 
 def test_where_a_value_comes_from_is_named(installed, monkeypatch):
-    monkeypatch.setitem(config._STARTING_ENVIRONMENT, "DG_PBI_WORKSPACE", "from the service")
-    os.environ["DG_PBI_WORKSPACE"] = "from the service"
+    monkeypatch.setitem(config._STARTING_ENVIRONMENT, "DG_PBI_PROXY", "http://from-the-service:8080")
+    os.environ["DG_PBI_PROXY"] = "http://from-the-service:8080"
     seen = rows(system_settings.get_settings(host()))
-    assert (seen["conn.pbi_workspace"]["value"], seen["conn.pbi_workspace"]["source_text"]) == (
-        "from the service", "From the Windows environment")
+    assert (seen["conn.proxy"]["value"], seen["conn.proxy"]["source_text"]) == (
+        "http://from-the-service:8080", "From the Windows environment")
     assert seen["conn.probe_host"]["source_text"] == "Not set"
-    registry.save({"conn.pbi_workspace": "Supply Chain BI"})
+    registry.save({"conn.proxy": "http://proxyhost:8080"})
     seen = rows(system_settings.get_settings(host()))
-    assert (seen["conn.pbi_workspace"]["value"], seen["conn.pbi_workspace"]["source_text"]) == ("Supply Chain BI", "Set here")
-    registry.save({"conn.pbi_workspace": None})
-    assert rows(system_settings.get_settings(host()))["conn.pbi_workspace"]["value"] == "from the service"
+    assert (seen["conn.proxy"]["value"], seen["conn.proxy"]["source_text"]) == ("http://proxyhost:8080", "Set here")
+    registry.save({"conn.proxy": None})
+    assert rows(system_settings.get_settings(host()))["conn.proxy"]["value"] == "http://from-the-service:8080"
 
 
 def test_folders_write_the_name_that_wins_and_show_the_folder_in_force(installed, monkeypatch):
-    monkeypatch.setitem(config._STARTING_ENVIRONMENT, "DG_REPORTS_PATH", r"\\share\old reports")
-    os.environ["DG_REPORTS_PATH"] = r"\\share\old reports"
+    monkeypatch.setitem(config._STARTING_ENVIRONMENT, "DG_PYTHON_EXE", r"\\share\old python\python.exe")
+    os.environ["DG_PYTHON_EXE"] = r"\\share\old python\python.exe"
     config.refresh()
-    assert registry.get("folders.reports") == r"\\share\old reports"
-    registry.save({"folders.reports": r"D:\BI\Reports", "folders.usage": r"D:\BI\Usage exports",
-                   "folders.python": r"C:\Python313\python.exe"})
-    assert (config.REPORTS_PATH, config.USAGE_FILES_PATH) == (r"D:\BI\Reports", r"D:\BI\Usage exports")
-    # The scanner's root follows; a Windows path is only absolute on Windows.
-    assert config.TMDL_ROOT.endswith(r"D:\BI\Reports")
+    assert registry.get("folders.python") == r"\\share\old python\python.exe"
+    registry.save({"folders.python": r"C:\Python313\python.exe"})
+    assert registry.get("folders.python") == r"C:\Python313\python.exe"
     assert os.environ["DG_PYTHON_EXE"] == r"C:\Python313\python.exe"
     with pytest.raises(registry.SettingsRejected) as refused:
-        registry.save({"folders.reports": "Reports"})
-    assert "Enter a full path" in refused.value.errors["folders.reports"]
-    registry.save({"folders.reports": ""})
-    assert config.REPORTS_PATH == r"\\share\old reports"
+        registry.save({"folders.python": "python.exe"})
+    assert "Enter a full path" in refused.value.errors["folders.python"]
+    registry.save({"folders.python": ""})
+    assert registry.get("folders.python") == r"\\share\old python\python.exe"
+    assert os.environ["DG_PYTHON_EXE"] == r"\\share\old python\python.exe"
 
 
 def test_a_password_is_written_applied_and_never_returned_or_logged(installed):
@@ -396,9 +393,9 @@ def test_a_batch_that_needs_a_missing_settings_file_saves_nothing_at_all(install
     before = registry.get("scan.daily_time")
     monkeypatch.setattr(config, "ENV_FILE", None)
     with pytest.raises(registry.SettingsRejected) as rejected:
-        registry.save({"scan.daily_time": "09:45", "folders.reports": str(tmp_path)})
-    assert list(rejected.value.errors) == ["folders.reports"]
-    assert "settings file" in rejected.value.errors["folders.reports"]
+        registry.save({"scan.daily_time": "09:45", "folders.python": str(tmp_path)})
+    assert list(rejected.value.errors) == ["folders.python"]
+    assert "settings file" in rejected.value.errors["folders.python"]
     assert registry.get("scan.daily_time") == before
 
 

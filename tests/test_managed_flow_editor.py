@@ -84,7 +84,7 @@ def test_editor_method_output_and_failure_recovery(editor_url, tmp_path):
         page.locator('#flow-record-review').click()
         assert page.evaluate('previewRecordingSettings.name') == 'My orders'
         page.locator('#flow-step-toggle-destination').click()
-        expect(page.locator('#flow-output-mode-help')).to_contain_text('Power BI')
+        expect(page.locator('#flow-output-mode-help')).to_contain_text('Use this file path in Excel')
         page.locator('#flow-filename').fill('orders_{date}.xlsx')
         expect(page.locator('.flow-filename-preview')).to_contain_text('Remove date')
         page.locator('#flow-filename').fill('orders_{export}.xlsx')

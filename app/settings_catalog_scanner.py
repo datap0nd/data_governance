@@ -15,16 +15,14 @@ at the moment of use.
 from __future__ import annotations
 
 from app import data_overview, freshness
-from app.scanner import jobs, pbi_fetch, pbi_sync, pbix_parser, prober, runner, walker
+from app.scanner import jobs, prober, runner
 from app.settings_registry import Setting, register, subscribe
 
 # --- Scanner ---------------------------------------------------------------------
 
 SCHEDULE = "Schedule"
-READS = "What a scan reads"
 TROUBLE = "When a scan has trouble"
 POSTGRES = "Read-only PostgreSQL checks"
-POWER_BI = "Power BI"
 
 register(Setting(
     key="scan.late_start_hours", section="scanner", group=SCHEDULE,
@@ -41,35 +39,6 @@ register(Setting(
          "again this often until its late-start time runs out.",
 ))
 
-
-def _folder_names(names: list[str]) -> list[str]:
-    for name in names:
-        if "/" in name or "\\" in name:
-            raise ValueError(f"{name} is a path. Enter the folder's own name only.")
-    return names
-
-
-register(Setting(
-    key="scan.folder_depth", section="scanner", group=READS, label="Folder levels searched for reports",
-    # A model export sits two folders below its report, or three when the
-    # reports folder has a "reports" subfolder; fewer levels would hide them.
-    kind="int", default=walker.MAX_DISCOVERY_DEPTH, minimum=3, maximum=10, unit="levels",
-    applies="next_scan",
-    help="How many folders below the reports folder the scanner opens; reports stored deeper than this "
-         "are not found.",
-))
-register(Setting(
-    key="scan.skip_folders", section="scanner", group=READS, label="Folder names to skip", kind="list",
-    default=list(walker.SKIPPED_FOLDER_NAMES), max_items=100, applies="next_scan",
-    placeholder="Archive, Old versions", check=_folder_names,
-    help="A folder with one of these names is not opened, wherever it sits under the reports folder; "
-         "capital letters do not matter. Separate names with commas.",
-))
-register(Setting(
-    key="scan.max_pbix_mb", section="scanner", group=READS, label="Largest .pbix file the scanner opens",
-    kind="int", default=pbix_parser.MAX_PBIX_MB, minimum=0, maximum=102400, unit="MB", applies="next_scan",
-    help="A larger file is left unread and its report keeps what the last scan found; 0 means no limit.",
-))
 
 register(Setting(
     key="scan.stalled_after_seconds", section="scanner", group=TROUBLE, label="Show a scan as stalled after",
@@ -97,31 +66,6 @@ register(Setting(
          "hold up the whole scan.",
 ))
 
-register(Setting(
-    key="pbi.request_timeout_seconds", section="scanner", group=POWER_BI,
-    label="Wait for an answer from Power BI", kind="int", default=pbi_fetch.REQUEST_TIMEOUT_SECONDS,
-    minimum=10, maximum=600, unit="seconds",
-    help="A request to Power BI that gets no answer in this time is treated as failed.",
-))
-register(Setting(
-    key="pbi.sync_wait_minutes", section="scanner", group=POWER_BI, label="Wait for a Power BI sync to finish",
-    kind="int", default=pbi_sync.PBI_SYNC_WAIT_TIMEOUT_SECONDS // 60, minimum=1, maximum=240,
-    unit="minutes", applies="next_scan",
-    help="A refresh waits this long for the Power BI sync it started, then reports the sync as failed.",
-))
-register(Setting(
-    key="pbi.usage_days", section="scanner", group=POWER_BI, label="Days of report views to fetch",
-    kind="int", default=pbi_fetch.USAGE_DAYS_BACK, minimum=1, maximum=90, unit="days",
-    env=("DG_PBI_USAGE_DAYS_BACK",), applies="next_scan",
-    help="Each usage sync asks Power BI for report views from this many past days that are not stored yet.",
-))
-register(Setting(
-    key="pbi.activity_pages_per_day", section="scanner", group=POWER_BI, label="Pages of activity read per day",
-    kind="int", default=pbi_fetch.MAX_ACTIVITY_PAGES_PER_DAY, minimum=1, maximum=5000, unit="pages",
-    applies="next_scan",
-    help="A day with more activity than this is left incomplete and fetched again at the next sync.",
-))
-
 # --- Freshness and alerts --------------------------------------------------------
 
 OUTDATED = "Outdated sources"
@@ -139,13 +83,6 @@ register(Setting(
     choices=prober.FRESHNESS_ALERT_SEVERITIES, choice_labels=("Critical", "Warning"), applies="next_scan",
     help="Used for alerts raised from the next freshness check on; alerts that are already open keep "
          "their level.",
-))
-register(Setting(
-    key="freshness.report_lag_hours", section="freshness", group=OUTDATED,
-    label="A report may be behind its source by", kind="int", default=prober.REPORT_LAG_HOURS,
-    minimum=0, maximum=168, unit="hours", applies="next_scan",
-    help="A report that last refreshed more than this long before its newest source data gets a "
-         "schedule alert.",
 ))
 register(Setting(
     key="freshness.probe_history_days", section="freshness", group=OUTDATED,

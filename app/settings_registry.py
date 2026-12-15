@@ -49,8 +49,8 @@ EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 # (id, name, one-line description). The order is the order on the page.
 SECTIONS = (
     ("connections", "Connections", "The databases and services Metronome signs in to. Passwords can be replaced or cleared, never shown."),
-    ("folders", "Folders", "Where Metronome reads reports and keeps Flow files on the host PC."),
-    ("scanner", "Scanner", "When scans run, what they read, and how long they wait on PostgreSQL and Power BI."),
+    ("folders", "Folders", "Where Metronome keeps Flow files on the host PC."),
+    ("scanner", "Scanner", "When scans run and how long they wait on PostgreSQL."),
     ("freshness", "Freshness and alerts", "The thresholds that decide when a source is outdated and what gets flagged."),
     ("flows", "Flows", "Workers, run limits and timeouts. Worker limits are copied into each run when it is queued, so a change never alters a run already in progress."),
     ("email", "Email", "Whether Metronome sends email through Outlook on the host PC, and the limits it keeps."),
@@ -67,7 +67,6 @@ SECTION_LINKS = {
     "connections": (
         ("SQL users and passwords", "users", "Each person's SQL identity for Flow writes."),
         ("AI assistant endpoint and key", "ai", ""),
-        ("Power BI sign-in", "scanner", "Connect or disconnect the saved Microsoft account."),
         ("Portal site addresses", "flows", "Under Catalog."),
     ),
     "folders": (("Flows root and enforced paths", "paths", "Shows which Flows a change would affect."),),

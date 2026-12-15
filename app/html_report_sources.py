@@ -23,9 +23,8 @@ exists. Anything else (``os.path``, a CTE name, a file name in quotes) is kept
 as "not a relation" and never becomes a source. The catalog is read with the
 probe account in a read-only session: ``pg_class`` and ``to_regclass`` only.
 
-Linked relations are written to ``report_tables``, the same place a Power BI
-report's tables live, so Pipelines, source health, freshness and Flow matching
-treat an HTML report like any other report: its sources, the views and tables
+Linked relations are written to ``report_tables``, so Pipelines, source
+health, freshness and Flow matching see the whole chain: its sources, the views and tables
 those are built from, and the Flows that load them.
 """
 from __future__ import annotations

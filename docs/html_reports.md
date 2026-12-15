@@ -3,8 +3,7 @@
 An **HTML report** is a static report kept in its own Git repository and
 published as a site (for example GitHub Pages on the company's GitHub).
 **Flows > HTML Reports** refreshes such reports. Each report is one line, and
-the report also appears in **Reports** and **Pipelines** next to the Power BI
-reports.
+the report also appears in **Reports** and **Pipelines**.
 
 A refresh does two things, in this order:
 
@@ -73,12 +72,12 @@ sign-in of the Windows account.
 
 The list holds the materialized views Metronome knows from the PostgreSQL scan.
 The report is queued each time **Metronome itself** refreshes that view: after a
-Flow's SQL insertion, from a source's **Refresh** button, or in a full pipeline
-refresh. A view refreshed by something outside Metronome (a database job, a
-person in a SQL client) does not start anything, because Metronome does not see
-it. A report that cannot be queued at that moment (already running, owner
-without a token) is skipped with the reason on its line; the view refresh that
-triggered it is never failed by it.
+Flow's SQL insertion or from a source's **Refresh** button. A view refreshed by
+something outside Metronome (a database job, a person in a SQL client) does not
+start anything, because Metronome does not see it. A report that cannot be
+queued at that moment (already running, owner without a token) is skipped with
+the reason on its line; the view refresh that triggered it is never failed by
+it.
 
 ## Setting up
 
@@ -272,17 +271,15 @@ stages).
 
 ## Reports and lineage
 
-Adding an HTML report creates or updates its entry in **Reports**: kind
-**HTML**, the report's name, its repository link, its schedule and its owner.
+Adding an HTML report creates or updates its entry in **Reports**: the
+report's name, its repository link, its schedule and its owner.
 
 - **Data health** is the latest finished refresh (succeeded is healthy, failed
   or stopped is degraded), or unknown before the first one.
-- A name that another report already uses is refused, so a Power BI report and
-  an HTML report are never merged. Removing the line archives its report entry
-  with its links, documentation and tasks; adding the same repository again
-  takes that archived entry back.
-- The Power BI sync never matches, refreshes or archives an HTML report, and
-  Power BI usage is never attributed to one.
+- A name that another HTML report already uses is refused, so two reports are
+  never merged. Removing the line archives its report entry with its links,
+  documentation and tasks; adding the same repository again takes that
+  archived entry back.
 - **Pipelines** shows how the report is refreshed (*repository → Flow → HTML
   report → published site*) and, under it, what the report reads: its tables
   and views, the tables those views are built from, and the Flows that load

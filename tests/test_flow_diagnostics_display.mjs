@@ -277,11 +277,9 @@ assert.doesNotMatch(source, /for \(const flow of legacyFlowNodes\)/,
     "Legacy suggestions must render in diagnostics, never as graph cards");
 assert.match(
     source,
-    /\["flows", "visuals", "tables"\]\.includes\(col\.key\)/,
+    /columnDefs\.filter\(col => colHtml\[col\.key\] \|\| col\.key === "flows"\)/,
     "An enabled Flows column must remain visible when it has zero cards",
 );
-assert.match(source, /const flowDiagnostics = _flowDiagnosticsHtml\(plan\)/,
-    "The full-refresh preview must use the same Flow diagnostic summary");
 assert.match(source, /apiPost\(`\/api\/scanner\/jobs\/postgres-lineage\$\{reportQuery\}`\)/,
     "Recheck lineage must start the durable focused PostgreSQL lineage job");
 assert.match(source, /id="lineage-recheck"[^>]*>Recheck lineage<\/button>/,

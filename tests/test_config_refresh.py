@@ -26,9 +26,9 @@ def settings_file(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "_env_file_signature", None)
     monkeypatch.setattr(config, "_STARTING_ENVIRONMENT", {
         key: value for key, value in os.environ.items()
-        if key not in {"PGHOST", "PGPORT", "DG_UPLOAD_PGHOST", "DG_UPLOAD_PGUSER", "DG_UPLOAD_PGPASSWORD", "DG_PBI_WORKSPACE"}
+        if key not in {"PGHOST", "PGPORT", "DG_UPLOAD_PGHOST", "DG_UPLOAD_PGUSER", "DG_UPLOAD_PGPASSWORD", "DG_PBI_PROXY"}
     })
-    for name in ("PGHOST", "PGPORT", "DG_UPLOAD_PGHOST", "DG_UPLOAD_PGUSER", "DG_UPLOAD_PGPASSWORD", "DG_PBI_WORKSPACE"):
+    for name in ("PGHOST", "PGPORT", "DG_UPLOAD_PGHOST", "DG_UPLOAD_PGUSER", "DG_UPLOAD_PGPASSWORD", "DG_PBI_PROXY"):
         monkeypatch.delenv(name, raising=False)
     # Whatever a test changes is put back, in config and in every module refresh touched.
     before = {name: getattr(config, name) for name in config.LIVE_NAMES}
@@ -92,13 +92,13 @@ def test_a_module_given_its_own_value_on_purpose_is_left_alone(settings_file):
 
 
 def test_a_name_removed_from_the_file_falls_back_to_what_the_process_started_with(settings_file, monkeypatch):
-    monkeypatch.setitem(config._STARTING_ENVIRONMENT, "DG_PBI_WORKSPACE", "from the service environment")
-    settings_file.write_text("PGHOST=first-host\nDG_PBI_WORKSPACE=from the file\n", encoding="utf-8")
+    monkeypatch.setitem(config._STARTING_ENVIRONMENT, "DG_PBI_PROXY", "http://proxy-from-the-service:8080")
+    settings_file.write_text("PGHOST=first-host\nDG_PBI_PROXY=http://proxy-from-the-file:8080\n", encoding="utf-8")
     config.refresh()
-    assert config.PBI_WORKSPACE == "from the file"
+    assert config.OUTBOUND_PROXY == "http://proxy-from-the-file:8080"
     settings_file.write_text("", encoding="utf-8")
     config.refresh()
-    assert config.PBI_WORKSPACE == "from the service environment"
+    assert config.OUTBOUND_PROXY == "http://proxy-from-the-service:8080"
     assert config.PGHOST == ""
     assert "PGHOST" not in os.environ
 
@@ -126,13 +126,13 @@ def test_a_file_that_cannot_be_read_right_now_keeps_the_values_in_force(settings
 
 def test_without_a_settings_file_refresh_follows_the_environment(monkeypatch):
     monkeypatch.setattr(config, "ENV_FILE", None)
-    before = config.PBI_WORKSPACE
-    monkeypatch.setenv("DG_PBI_WORKSPACE", "workspace from the environment")
+    before = config.OUTBOUND_PROXY
+    monkeypatch.setenv("DG_PBI_PROXY", "http://proxy-from-the-environment:8080")
     try:
-        assert config.refresh() == ["PBI_WORKSPACE"]
-        assert config.PBI_WORKSPACE == "workspace from the environment"
+        assert config.refresh() == ["OUTBOUND_PROXY"]
+        assert config.OUTBOUND_PROXY == "http://proxy-from-the-environment:8080"
         assert config.refresh_if_changed() == []
     finally:
         monkeypatch.undo()
         config.refresh()
-    assert config.PBI_WORKSPACE == before
+    assert config.OUTBOUND_PROXY == before

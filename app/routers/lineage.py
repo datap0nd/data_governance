@@ -1,7 +1,7 @@
 import logging
 from fastapi import APIRouter, HTTPException
 from app import html_report_sources, html_reports
-from app.config import PBI_WORKSPACE, UPLOAD_PGHOST, UPLOAD_PGPORT
+from app.config import UPLOAD_PGHOST, UPLOAD_PGPORT
 from app.database import get_db
 from app.flow_diagnostics import (
     build_flow_diagnostics,
@@ -59,11 +59,11 @@ def get_lineage():
 
 @router.get("/report/{report_id}/diagram")
 def get_lineage_diagram(report_id: int):
-    """Full lineage chain for a single report: visuals -> fields -> tables -> sources -> upstream."""
+    """Full lineage chain for a single report: tables -> sources -> upstream."""
     with get_db() as db:
         # 1. Report info
         report = db.execute(
-            """SELECT id, name, owner, business_owner, archived, pbi_dataset_id,
+            """SELECT id, name, owner, business_owner, archived,
                       report_kind, refresh_flow_id, repository_url, site_url, last_published
                FROM reports WHERE id = ?""",
             (report_id,),
@@ -95,52 +95,7 @@ def get_lineage_diagram(report_id: int):
                     "last_run_at": saved["last_run_at"] if saved else None,
                 }
 
-        # 2. Pages / visuals / fields
-        vis_rows = db.execute("""
-            SELECT rp.page_name, rp.page_ordinal,
-                   rv.id AS visual_db_id, rv.visual_id, rv.visual_type, rv.title,
-                   vf.table_name, vf.field_name
-            FROM report_pages rp
-            JOIN report_visuals rv ON rv.page_id = rp.id
-            LEFT JOIN visual_fields vf ON vf.visual_id = rv.id
-            WHERE rp.report_id = ?
-            ORDER BY rp.page_ordinal, rv.visual_type, vf.table_name, vf.field_name
-        """, (report_id,)).fetchall()
-
-        # Group into pages -> visuals -> fields
-        pages = {}
-        for r in vis_rows:
-            pk = r["page_name"]
-            if pk not in pages:
-                pages[pk] = {
-                    "page_name": r["page_name"],
-                    "page_ordinal": r["page_ordinal"],
-                    "visuals": {},
-                }
-            vk = r["visual_db_id"]
-            if vk not in pages[pk]["visuals"]:
-                pages[pk]["visuals"][vk] = {
-                    "visual_db_id": r["visual_db_id"],
-                    "visual_id": r["visual_id"],
-                    "visual_type": r["visual_type"],
-                    "title": r["title"],
-                    "fields": [],
-                }
-            if r["table_name"]:
-                pages[pk]["visuals"][vk]["fields"].append({
-                    "table": r["table_name"],
-                    "field": r["field_name"],
-                })
-
-        pages_list = []
-        for p in sorted(pages.values(), key=lambda x: x["page_ordinal"]):
-            pages_list.append({
-                "page_name": p["page_name"],
-                "page_ordinal": p["page_ordinal"],
-                "visuals": list(p["visuals"].values()),
-            })
-
-        # 3. Tables with source linkage
+        # 2. Tables with source linkage
         table_rows = db.execute("""
             SELECT rt.id, rt.table_name, rt.source_id, rt.source_expression
             FROM report_tables rt
@@ -160,7 +115,7 @@ def get_lineage_diagram(report_id: int):
             for table in tables:
                 table["html_source"] = found.get(table["table_name"])
 
-        # 4. Follow every source dependency reachable from the report.
+        # 3. Follow every source dependency reachable from the report.
         # UNION (rather than UNION ALL) makes the closure terminate safely if
         # bad dependency data contains a cycle.
         direct_source_ids = sorted({r["source_id"] for r in table_rows if r["source_id"]})
@@ -185,7 +140,7 @@ def get_lineage_diagram(report_id: int):
             """, direct_source_ids).fetchall()
             source_ids = [r["id"] for r in reachable_rows]
 
-        # 5. Direct and recursively upstream sources with latest probe status
+        # 4. Direct and recursively upstream sources with latest probe status
         sources = []
         if source_ids:
             placeholders = ",".join("?" * len(source_ids))
@@ -240,7 +195,7 @@ def get_lineage_diagram(report_id: int):
                 for r in source_rows
             ]
 
-        # 6. Upstream systems linked to any source in the dependency chain
+        # 5. Upstream systems linked to any source in the dependency chain
         upstream_ids = list({s["upstream_id"] for s in sources if s["upstream_id"]})
         upstreams = []
         if upstream_ids:
@@ -255,7 +210,7 @@ def get_lineage_diagram(report_id: int):
                 for r in up_rows
             ]
 
-        # 7. Every source dependency in the reachable chain (MV -> upstream)
+        # 6. Every source dependency in the reachable chain (MV -> upstream)
         source_deps = []
         if source_ids:
             dep_ph = ",".join("?" * len(source_ids))
@@ -310,7 +265,7 @@ def get_lineage_diagram(report_id: int):
                 else None
             )
 
-        # 8. Flows that load a SQL target represented anywhere in this report
+        # 7. Flows that load a SQL target represented anywhere in this report
         # pipeline. A Flow is upstream of its target source.
         flow_diagnostics = build_flow_diagnostics(
             db,
@@ -431,16 +386,12 @@ def get_lineage_diagram(report_id: int):
             "status": status,
             "owner": report["owner"],
             "archived": bool(report["archived"]),
-            "pbi_dataset_id": report["pbi_dataset_id"],
-            "can_refresh": report["report_kind"] != html_reports.KIND_HTML
-            and bool(report["pbi_dataset_id"] or PBI_WORKSPACE),
-            "kind": report["report_kind"] or html_reports.KIND_POWER_BI,
+            "kind": report["report_kind"],
             "repository_url": report["repository_url"],
             "site_url": report["site_url"],
         },
         "refresh_flow": refresh_flow,
         "html_sources": html_sources,
-        "pages": pages_list,
         "tables": tables,
         "sources": sources,
         "source_deps": source_deps,

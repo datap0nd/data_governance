@@ -30,8 +30,6 @@ class SourceOut(BaseModel):
     upstream_name: str | None = None
     upstream_refresh_day: str | None = None
     linked_task_count: int = 0
-    views_30d: int | None = None
-    unique_users_30d: int | None = None
     archived: bool = False
     created_at: str | None = None
     updated_at: str | None = None
@@ -59,31 +57,21 @@ class SourceUpdate(BaseModel):
 class ReportOut(BaseModel):
     id: int
     name: str
-    tmdl_path: str | None = None
-    owner: str | None = None          # Report Owner (from TMDL)
-    business_owner: str | None = None  # Business Owner (from TMDL)
+    owner: str | None = None
+    business_owner: str | None = None
     recipients: str | None = None
     frequency: str | None = None
     last_published: str | None = None
-    powerbi_url: str | None = None
     status: str | None = None  # derived from source statuses
     source_count: int = 0
     worst_source_updated: str | None = None  # oldest source last_data_at
-    unused_pct: int | None = None  # % of measures+columns not used in visuals
-    pbi_dataset_id: str | None = None
-    pbi_refresh_schedule: str | None = None
-    pbi_last_refresh_at: str | None = None
-    pbi_refresh_status: str | None = None
-    pbi_refresh_error: str | None = None
     linked_task_count: int = 0
-    views_30d: int | None = None
-    unique_users_30d: int | None = None
     archived: bool = False
     created_at: str | None = None
     updated_at: str | None = None
-    # "powerbi" for scanned Power BI reports; "html" for an HTML report kept
-    # in a repository and refreshed by a Metronome Flow (app.html_reports).
-    kind: str = "powerbi"
+    # An HTML report kept in a repository and refreshed by a Metronome Flow
+    # (app.html_reports).
+    kind: str = "html"
     refresh_flow_id: int | None = None
     refresh_flow_name: str | None = None
     repository_url: str | None = None
@@ -232,22 +220,15 @@ class ActionOut(BaseModel):
     # Internal age signal used for ranking. Product surfaces show the
     # degradation start date instead of an age counter.
     asset_days: int = 0
-    # Extra troubleshooting context for specific alert types. For
-    # schedule_mismatch: list of sources that refreshed after the report,
-    # each as {id, name, delta_hours} so the frontend can render them as
-    # clickable links showing how far behind the report is.
-    detail_items: list[dict] = []
     # Short actionable recommendation shown when the row is expanded.
     recommendation: str | None = None
-    type: str  # stale_source, error_source, broken_ref, changed_query, refresh_failed, refresh_overdue, schedule_mismatch
+    type: str  # stale_source, error_source, changed_query, flow_failed, data_quality, ...
     status: str = "open"  # open, acknowledged, investigating, expected, resolved
     assigned_to: str | None = None
     notes: str | None = None
     fingerprint: str | None = None
     check_id: int | None = None
-    impact_views_30d: int = 0
     degraded_since: str | None = None
-    pbi_refresh_error: str | None = None
     triage_rank: int | None = None
     triage_score: int = 0
     triage_reasons: list[str] = []
@@ -314,14 +295,6 @@ class CreateSourceRequest(BaseModel):
     tags: str | None = None
     upstream_id: int | None = None
     report_ids: list[int] | None = None
-
-
-class CreateReportRequest(BaseModel):
-    name: str
-    owner: str | None = None
-    business_owner: str | None = None
-    frequency: str | None = None
-    powerbi_url: str | None = None
 
 
 class CreateUpstreamRequest(BaseModel):

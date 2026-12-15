@@ -29,20 +29,12 @@ assert.doesNotMatch(style, /\.ai-fab\b/,
     "The retired floating AI launcher must not remain in the stylesheet");
 assert.match(source, /data-alert-analysis/,
     "Every dashboard Alert detail must own an inline Analysis surface");
-assert.match(source, /Automatic overall review/,
-    "The normal Alert path must present automatic overall analysis, not require a manual run");
 assert.match(investigator, /current_analysis_run_id/,
     "Alert details must load the server-created current automatic assessment");
 assert.match(investigator, /run\.focus_type === "alert"/,
     "Automatic assessment polling must verify that the run belongs to the exact Alert");
 assert.match(investigator, /deterministic alert remains active/i,
     "A pending or unavailable model must never imply that the deterministic Alert disappeared");
-assert.match(source, /pipeline_failed:\s*"Pipeline Failed"/,
-    "Pipeline failure Alerts need a first-class issue label");
-assert.match(source, /pbi_reconnect:\s*"Power BI Reconnect"/,
-    "Power BI reconnect Alerts need a first-class issue label");
-assert.match(source, /return "Power BI connection"/,
-    "System-level reconnect Alerts must not fall through to an unknown SQL asset");
 assert.match(source, /\/api\/actions\/\$\{actionId\}\/occurrences/,
     "Alert detail must load exact linked occurrences lazily");
 assert.match(investigator, /action_id:\s*actionId/,
@@ -284,14 +276,6 @@ assert.equal(context.analysisStaleness({
 assert.equal(context.analysisStaleness({ recommendations_current: false }).stale, true,
     "Backend recommendation-current metadata must fail closed");
 
-assert.match(source, /selectedReportId !== Number\(expectedReportId\)/,
-    "Pipeline polling must stop when a different report is selected");
-assert.match(source, /Number\(run\.report_id\) !== Number\(expectedReportId\)/,
-    "Pipeline status must verify the returned report before rendering");
-assert.match(source, /pipelineStatus\.hidden = true/,
-    "Changing report must immediately hide stale Pipeline status");
-assert.match(source, /Manual inspection required/,
-    "Pipeline uncertainty must be visible to the user");
 const automaticPoll = source.slice(
     source.indexOf("async function _pollAutomaticAlertAnalysis"),
     source.indexOf("\nfunction _setAlertAnalysisBusy"),

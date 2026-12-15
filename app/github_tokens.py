@@ -71,7 +71,7 @@ def guide(base_url: str, person: dict | None, token_saved: bool,
                "choose GitHub token on their own row. Do not ask them to paste the token into this chat.")
     return f"""# Metronome
 
-Metronome is this team's internal app for monitoring Power BI reports and
+Metronome is this team's internal app for monitoring reports and data sources and
 running scheduled automations called Flows. A Python-script Flow runs saved
 `.py` files on the Metronome computer. This page is for coding assistants.
 

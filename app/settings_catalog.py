@@ -5,8 +5,8 @@ the code that reads it through ``settings_registry.get``.
 """
 from __future__ import annotations
 
-from app import config, flow_browser, flow_limits, flow_recording_timing, pipeline_insights_settings, settings as store
-from app.settings_registry import GROUP_TESTS, Setting, file_value_writer, register, subscribe
+from app import flow_browser, flow_limits, flow_recording_timing, pipeline_insights_settings, settings as store
+from app.settings_registry import GROUP_TESTS, Setting, register, subscribe
 
 # --- Connections -----------------------------------------------------------------
 #
@@ -16,7 +16,7 @@ from app.settings_registry import GROUP_TESTS, Setting, file_value_writer, regis
 
 PROBE = "Read-only probe database"
 UPLOAD = "Flow upload database"
-POWER_BI = "Power BI"
+NETWORK = "Network"
 PORTAL = "Portal sign-in"
 GROUP_TESTS[("connections", PROBE)] = "probe"
 GROUP_TESTS[("connections", UPLOAD)] = "upload"
@@ -53,35 +53,15 @@ _file("conn.portal_password", PORTAL, "Password", "DG_PORTAL_PASSWORD", kind="se
       help="A password the portal refuses is tried once and then not again, so the account cannot be locked "
            "by repeated attempts.")
 
-_file("conn.pbi_workspace", POWER_BI, "Workspace", "DG_PBI_WORKSPACE",
-      help="The workspace whose refresh schedules and usage are synced.")
-_file("conn.pbi_tenant", POWER_BI, "Tenant ID", "DG_PBI_TENANT_ID",
-      help="Only for a service principal. Leave the next three empty to use the signed-in account.")
-_file("conn.pbi_client_id", POWER_BI, "Service principal client ID", "DG_PBI_CLIENT_ID")
-_file("conn.pbi_client_secret", POWER_BI, "Service principal secret", "DG_PBI_CLIENT_SECRET",
-      kind="secret", default=None)
-_file("conn.pbi_proxy", POWER_BI, "Proxy", "DG_PBI_PROXY", placeholder="Automatic (Windows proxy settings)",
-      help="For example http://proxyhost:8080. A PAC script address is not valid here.")
+# The settings file keeps the name this value was first given.
+_file("conn.proxy", NETWORK, "Proxy", "DG_PBI_PROXY", placeholder="Automatic (Windows proxy settings)",
+      help="Used for update checks and remote Flow control. For example http://proxyhost:8080. "
+           "A PAC script address is not valid here.")
 _file("conn.github_token", "GitHub", "Access token for update checks", "DG_GITHUB_TOKEN", kind="secret",
       default=None, help="Optional. Avoids GitHub's request limit for anonymous checks.")
 
 # --- Folders ---------------------------------------------------------------------
 
-register(Setting(
-    key="folders.reports", section="folders", group="Folders on the host PC", label="Reports folder",
-    kind="path", default="", optional=True, store="file", applies="next_scan",
-    help="The folder of .pbix files and TMDL exports the scanner reads.",
-    # bio_path has the highest precedence of the names the scanner accepts, so
-    # writing it makes this page's value the one in force.
-    reader=lambda: config.REPORTS_PATH if config.REPORTS_PATH != "reports" else "",
-    writer=file_value_writer("bio_path"),
-))
-register(Setting(
-    key="folders.usage", section="folders", group="Folders on the host PC", label="Usage exports folder",
-    kind="path", default="", optional=True, store="file", applies="next_scan",
-    help="Optional. Power BI usage CSV exports.",
-    reader=lambda: config.USAGE_FILES_PATH, writer=file_value_writer("usage_files_path"),
-))
 register(Setting(
     key="folders.python", section="folders", group="Folders on the host PC",
     label="Default Python for script Flows", kind="path", default="", optional=True, store="file",
@@ -104,7 +84,7 @@ def _write_refresh_time(value: str) -> None:
 register(Setting(
     key="scan.daily_time", section="scanner", group="Schedule", label="Daily refresh", kind="time",
     default=f"{store.DEFAULT_OVERALL_REFRESH_HOUR:02d}:{store.DEFAULT_OVERALL_REFRESH_MINUTE:02d}",
-    help="Power BI sync, report scan, lineage and freshness probe.",
+    help="PostgreSQL lineage, schedules and the freshness probe.",
     reader=_read_refresh_time, writer=_write_refresh_time,
 ))
 
@@ -169,12 +149,6 @@ register(Setting(
 
 # --- Freshness and alerts --------------------------------------------------------
 
-register(Setting(
-    key="pipelines.scan_max_age_hours", section="freshness", group="Pipelines",
-    label="Pipelines need a scan newer than", kind="int", default=48, minimum=24, maximum=168, unit="hours",
-    help="A pipeline plan is refused when the last complete lineage scan is older than this.",
-))
-
 # --- Flows -----------------------------------------------------------------------
 
 register(Setting(
@@ -212,33 +186,10 @@ register(Setting(
 register(Setting(
     key="email.send_enabled", section="email", group="Sending", label="Send emails", kind="bool",
     default=True,
-    help="When off, Metronome emails nobody: alert summaries, Flow files and notices, scanner failure "
-         "notices and Pipeline summaries are each recorded as not sent. Outlook drafts can still be created. "
+    help="When off, Metronome emails nobody: alert summaries, Flow files and notices and scanner "
+         "failure notices are each recorded as not sent. Outlook drafts can still be created. "
          "An email already handed to Outlook is not recalled.",
 ))
-register(Setting(
-    key="email.require_fresh_pbi", section="email", group="Scheduled alert emails",
-    label="Hold an email until Power BI has synced", kind="bool", default=True,
-    env=("DG_EMAIL_REQUIRE_FRESH_PBI",),
-    help="Stops the alert summary going out with yesterday's refresh results when the sync is late.",
-))
-register(Setting(
-    key="email.pbi_sync_max_age_hours", section="email", group="Scheduled alert emails",
-    label="A sync counts as current for", kind="float", default=24.0, minimum=1, maximum=168, unit="hours",
-    env=("DG_EMAIL_MAX_PBI_SYNC_AGE_HOURS",),
-))
-register(Setting(
-    key="email.pbi_sync_grace_minutes", section="email", group="Scheduled alert emails",
-    label="Wait after the daily refresh time", kind="float", default=30.0, minimum=0, maximum=240,
-    unit="minutes", env=("DG_EMAIL_PBI_SYNC_GRACE_MINUTES",),
-    help="Until this long after the daily refresh was due, yesterday's sync is still accepted.",
-))
-register(Setting(
-    key="email.pbi_stale_retry_minutes", section="email", group="Scheduled alert emails",
-    label="Try a held email again after", kind="float", default=30.0, minimum=5, maximum=240, unit="minutes",
-    env=("DG_EMAIL_PBI_STALE_RETRY_MINUTES",),
-))
-
 # --- Updates, backups and logs ---------------------------------------------------
 
 register(Setting(

@@ -5,7 +5,6 @@ from fastapi import APIRouter, HTTPException, Request
 from app.database import get_db
 from app.routers.eventlog import log_event, get_actor
 from app.models import ActionOut, ActionUpdate
-from app.usage import get_report_usage_map, get_source_usage_map, sync_usage_from_csv_if_configured
 
 router = APIRouter(prefix="/api/actions", tags=["actions"])
 
@@ -101,107 +100,8 @@ def _compute_report_context(db, source_days: dict[int, int]):
     return source_reports, report_degradation, report_names
 
 
-def _compute_report_action_days(db) -> dict[int, int]:
-    """Days since last successful refresh, keyed by report_id.
-
-    For report-level actions (refresh_failed / refresh_overdue) we want a
-    "days since problem started" metric analogous to source_days_outdated.
-    Uses pbi_last_refresh_at as the reference point.
-    """
-    rows = db.execute(
-        "SELECT id, pbi_last_refresh_at FROM reports WHERE archived = 0"
-    ).fetchall()
-    result: dict[int, int] = {}
-    now = datetime.now(timezone.utc)
-    for r in rows:
-        last = r["pbi_last_refresh_at"]
-        if not last:
-            result[r["id"]] = 0
-            continue
-        try:
-            ts = last.replace("Z", "+00:00") if isinstance(last, str) else last
-            dt = datetime.fromisoformat(ts)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            result[r["id"]] = max(0, (now - dt).days)
-        except (ValueError, TypeError, AttributeError):
-            result[r["id"]] = 0
-    return result
-
-
-def _compute_report_stale_sources(db) -> dict[int, list[dict]]:
-    """For each report, list sources with data newer than the report's last
-    refresh. Each item is a dict with source id, name, and how far ahead
-    so the frontend can render clickable links for troubleshooting.
-
-    Empty list means the report is caught up.
-    """
-    rows = db.execute("""
-        SELECT r.id AS report_id, r.pbi_last_refresh_at,
-               s.id AS source_id, s.name AS source_name, sp.last_data_at
-        FROM reports r
-        JOIN report_tables rt ON rt.report_id = r.id
-        JOIN sources s ON s.id = rt.source_id
-        JOIN (
-            SELECT source_id, last_data_at,
-                   ROW_NUMBER() OVER (PARTITION BY source_id ORDER BY probed_at DESC) AS rn
-            FROM source_probes WHERE last_data_at IS NOT NULL
-        ) sp ON sp.source_id = s.id AND sp.rn = 1
-        WHERE COALESCE(r.archived, 0) = 0
-          AND COALESCE(s.archived, 0) = 0
-          AND r.pbi_last_refresh_at IS NOT NULL
-    """).fetchall()
-
-    def _parse_dt(val):
-        if not val:
-            return None
-        try:
-            ts = val.replace("Z", "+00:00") if isinstance(val, str) else val
-            dt = datetime.fromisoformat(ts)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt
-        except (ValueError, TypeError, AttributeError):
-            return None
-
-    result: dict[int, list[dict]] = {}
-    for r in rows:
-        report_dt = _parse_dt(r["pbi_last_refresh_at"])
-        source_dt = _parse_dt(r["last_data_at"])
-        if not report_dt or not source_dt:
-            continue
-        delta_hours = (source_dt - report_dt).total_seconds() / 3600
-        if delta_hours <= 1:  # same 1h buffer as detector
-            continue
-        short = r["source_name"].replace("\\", "/").split("/")[-1]
-        result.setdefault(r["report_id"], []).append({
-            "id": r["source_id"],
-            "name": short,
-            "delta_hours": int(delta_hours),
-            "source_last_data_at": source_dt.isoformat(),
-            "report_last_refresh_at": report_dt.isoformat(),
-        })
-
-    # Sort each list by how far behind (most behind first)
-    return {
-        rid: sorted(items, key=lambda x: -x["delta_hours"])
-        for rid, items in result.items()
-    }
-
-
-def _recommendation_for(action_type: str, detail_items: list[dict]) -> str | None:
+def _recommendation_for(action_type: str) -> str | None:
     """Short actionable message shown when an alert row is expanded."""
-    if action_type == "schedule_mismatch":
-        if detail_items:
-            return (
-                f"Refresh this report to pick up updated data from "
-                f"{len(detail_items)} source(s) that ran after its last refresh."
-            )
-        return "Refresh this report - one or more sources have fresher data."
-    if action_type == "refresh_failed":
-        return "Fix the Power BI refresh error shown below, then trigger a manual refresh."
-    if action_type == "refresh_overdue":
-        return "Trigger a manual refresh or verify the schedule is enabled and the gateway is up."
     if action_type in ("stale_source", "outdated_source", "error_source"):
         return "Find out why this source hasn't updated. Check its linked Flow or refresh process."
     if action_type == "empty_source":
@@ -212,12 +112,6 @@ def _recommendation_for(action_type: str, detail_items: list[dict]) -> str | Non
         return "Check the script log for errors. The linked scheduled task(s) may need to be re-run after fixing."
     if action_type == "flow_failed":
         return "Open the Flow, review its latest run error, and refresh it again after correcting the cause."
-    if action_type == "pipeline_failed":
-        return "Open the failed Pipeline occurrence, review what completed, and inspect the failed stage before running it again."
-    if action_type == "pbi_reconnect":
-        return "Reconnect the saved Power BI account from Scanner, then confirm an authenticated sync completes."
-    if action_type == "broken_ref":
-        return "Update the report to point at an existing source, or remove the unused table."
     if action_type == "changed_query":
         return "Open the saved query diff and confirm downstream usage is still correct."
     if action_type == "schedule_discrepancy":
@@ -232,19 +126,13 @@ def _recommendation_for(action_type: str, detail_items: list[dict]) -> str | Non
 
 
 TRIAGE_TYPE_WEIGHT = {
-    "refresh_failed": 900,
-    "schedule_mismatch": 820,
     "stale_source": 760,
     "outdated_source": 760,
     "error_source": 760,
     "empty_source": 780,
-    "refresh_overdue": 680,
     "task_failed": 620,
     "script_failed": 620,
     "flow_failed": 720,
-    "pipeline_failed": 820,
-    "pbi_reconnect": 950,
-    "broken_ref": 540,
     "changed_query": 420,
     "data_quality": 850,
     "dependency_stale": 800,
@@ -255,9 +143,6 @@ TRIAGE_TYPE_WEIGHT = {
 
 def _issue_reason(action_type: str) -> str:
     return {
-        "refresh_failed": "Last PBI refresh failed",
-        "refresh_overdue": "PBI refresh is overdue",
-        "schedule_mismatch": "Report is behind newer source data",
         "stale_source": "Source is outside its freshness rule",
         "outdated_source": "Source is outside its freshness rule",
         "error_source": "Source probe is failing",
@@ -265,9 +150,6 @@ def _issue_reason(action_type: str) -> str:
         "task_failed": "Scheduled task failed",
         "script_failed": "Script-linked refresh failed",
         "flow_failed": "Flow refresh failed",
-        "pipeline_failed": "Full Pipeline failed",
-        "pbi_reconnect": "Power BI account must be reconnected",
-        "broken_ref": "Report points to a missing source",
         "changed_query": "Source query changed",
         "data_quality": "Automated data-quality check failed",
         "dependency_stale": "Materialized view is behind upstream data",
@@ -289,18 +171,13 @@ def _triage_cta(asset_type: str | None, assigned_to: str | None) -> str:
 
 
 def _apply_triage(action: ActionOut) -> ActionOut:
-    """Attach transparent fix-first scoring to an action.
-
-    Usage is deliberately the dominant signal: one usage-impact point is
-    worth more than issue-type and age tie-breakers combined.
-    """
+    """Attach transparent fix-first scoring to an action."""
     if action.status in ("resolved", "expected"):
         action.triage_score = 0
         action.triage_reasons = []
         action.triage_cta = None
         return action
 
-    impact = max(0, action.impact_views_30d or 0)
     days = max(0, action.asset_days or 0)
     issue_weight = TRIAGE_TYPE_WEIGHT.get(action.type, 400)
     status_weight = {
@@ -311,36 +188,17 @@ def _apply_triage(action: ActionOut) -> ActionOut:
     owner_weight = 75 if not action.assigned_to else 0
     affected_reports = len(action.report_names or [])
     report_weight = min(affected_reports, 10) * 20
-    stale_gap_weight = 0
-    if action.type == "schedule_mismatch" and action.detail_items:
-        max_gap = max((int(item.get("delta_hours") or 0) for item in action.detail_items), default=0)
-        stale_gap_weight = min(max_gap, 72) * 5
 
     action.triage_score = (
-        impact * 1000
-        + issue_weight
+        issue_weight
         + min(days, 30) * 25
         + status_weight
         + owner_weight
         + report_weight
-        + stale_gap_weight
     )
 
-    reasons: list[str] = []
-    if impact:
-        reasons.append(f"{impact:,} views in the last 30 days")
-    else:
-        reasons.append("No measured usage impact yet")
-    reasons.append(_issue_reason(action.type))
-    if action.type == "schedule_mismatch" and action.detail_items:
-        count = len(action.detail_items)
-        worst_gap = max((int(item.get("delta_hours") or 0) for item in action.detail_items), default=0)
-        if worst_gap >= 48:
-            gap = f"{worst_gap // 24}d"
-        else:
-            gap = f"{worst_gap}h"
-        reasons.append(f"{count} source{'s' if count != 1 else ''} newer, worst gap {gap}")
-    elif action.asset_type == "source" and affected_reports:
+    reasons: list[str] = [_issue_reason(action.type)]
+    if action.asset_type == "source" and affected_reports:
         reasons.append(f"Affects {affected_reports} report{'s' if affected_reports != 1 else ''}")
     if days:
         reasons.append(f"Degraded since {action.degraded_since[:10]}" if action.degraded_since else f"Degraded for {days}d")
@@ -355,7 +213,6 @@ def _apply_triage(action: ActionOut) -> ActionOut:
 @router.get("", response_model=list[ActionOut])
 def list_actions(status: str | None = None):
     with get_db() as db:
-        sync_usage_from_csv_if_configured(db)
         # Each action is about one asset - a source, report, scheduled task,
         # or script. For source-tied actions we also look up the latest probe
         # so we can skip actions on sources that are no longer outdated
@@ -366,7 +223,6 @@ def list_actions(status: str | None = None):
             SELECT a.*, s.name AS source_name, s.type AS source_type,
                    s.archived AS source_archived,
                    r.name AS report_name, r.archived AS report_archived,
-                   r.pbi_refresh_error,
                    st.task_name AS task_name, st.archived AS task_archived,
                    sc.display_name AS script_name, sc.archived AS script_archived,
                    f.name AS flow_name,
@@ -418,10 +274,6 @@ def list_actions(status: str | None = None):
 
         source_days = _compute_source_days_outdated(db)
         source_reports, report_degradation, _ = _compute_report_context(db, source_days)
-        report_days = _compute_report_action_days(db)
-        report_stale_sources = _compute_report_stale_sources(db)
-        report_usage = get_report_usage_map(db)
-        source_usage = get_source_usage_map(db)
 
     ACTIONABLE_STATUSES = {"outdated", "stale", "error"}
     FRESHNESS_ACTION_TYPES = {"stale_source", "outdated_source", "error_source"}
@@ -471,25 +323,21 @@ def list_actions(status: str | None = None):
                     asset_days = 0
             else:
                 asset_days = source_days.get(sid, 0)
-            impact_views_30d = source_usage.get(sid, {}).get("impact_views_30d", 0)
         elif rid is not None:
             asset_type = "report"
             asset_id = rid
             asset_name = r["report_name"]
-            asset_days = report_days.get(rid, 0)
-            impact_views_30d = report_usage.get(rid, {}).get("impact_views_30d", 0)
+            asset_days = 0
         elif tid is not None:
             asset_type = "scheduled_task"
             asset_id = tid
             asset_name = r["task_name"]
             asset_days = 0  # no meaningful day count for task failures yet
-            impact_views_30d = 0
         elif scid is not None:
             asset_type = "script"
             asset_id = scid
             asset_name = r["script_name"]
             asset_days = 0
-            impact_views_30d = 0
         elif fid is not None:
             asset_type = "flow"
             asset_id = fid
@@ -501,19 +349,11 @@ def list_actions(status: str | None = None):
                 asset_days = max(0, (datetime.now(timezone.utc) - created).days)
             except (ValueError, TypeError, AttributeError):
                 asset_days = 0
-            impact_views_30d = 0
-        elif r["type"] == "pbi_reconnect":
-            asset_type = "system"
-            asset_id = None
-            asset_name = "Power BI connection"
-            asset_days = 0
-            impact_views_30d = 0
         else:
             asset_type = None
             asset_id = None
             asset_name = None
             asset_days = 0
-            impact_views_30d = 0
 
         # For source-tied alerts, surface the top affected report
         linked = source_reports.get(sid, []) if sid else []
@@ -524,11 +364,7 @@ def list_actions(status: str | None = None):
             if d >= top_days:
                 top_rid, top_rname, top_days = lrid, lrname, d
 
-        # Troubleshooting details shown inline on the alert row
-        detail_items: list[dict] = []
-        if r["type"] == "schedule_mismatch" and rid is not None:
-            detail_items = report_stale_sources.get(rid, [])
-        recommendation = _recommendation_for(r["type"], detail_items)
+        recommendation = _recommendation_for(r["type"])
 
         action = ActionOut(
             id=r["id"],
@@ -548,7 +384,6 @@ def list_actions(status: str | None = None):
             asset_id=asset_id,
             asset_name=asset_name,
             asset_days=asset_days,
-            detail_items=detail_items,
             recommendation=recommendation,
             type=r["type"],
             status=r["status"],
@@ -556,10 +391,8 @@ def list_actions(status: str | None = None):
             notes=r["notes"],
             fingerprint=r["fingerprint"] if "fingerprint" in r.keys() else None,
             check_id=r["check_id"] if "check_id" in r.keys() else None,
-            impact_views_30d=impact_views_30d,
             degraded_since=r["created_at"],
             query_changes=query_change_map.get(int(r["id"]), []),
-            pbi_refresh_error=r["pbi_refresh_error"] if rid is not None else None,
             created_at=r["created_at"],
             updated_at=r["updated_at"],
             resolved_at=r["resolved_at"],

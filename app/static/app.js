@@ -162,24 +162,6 @@ async function apiDelete(path, body = null) {
 function $(sel) { return document.querySelector(sel); }
 function $$(sel) { return document.querySelectorAll(sel); }
 
-// PBI refresh overdue detection (mirrors backend logic)
-const _PBI_WEEKDAYS = new Set(["monday","tuesday","wednesday","thursday","friday","saturday","sunday"]);
-function _pbiScheduleDays(schedule) {
-    if (!schedule) return 0;
-    const dayPart = schedule.includes(" @ ") ? schedule.split(" @ ")[0] : schedule;
-    return dayPart.split(",").filter(d => _PBI_WEEKDAYS.has(d.trim().toLowerCase())).length;
-}
-function _isPbiOverdue(r) {
-    const dpw = _pbiScheduleDays(r.pbi_refresh_schedule);
-    if (dpw === 0) return false;
-    if (!r.pbi_last_refresh_at) return true;
-    try {
-        const last = new Date(r.pbi_last_refresh_at);
-        const hours = (Date.now() - last.getTime()) / 3600000;
-        return hours > (7 / dpw + 1) * 24;
-    } catch (_) { return false; }
-}
-
 // Archive state per page (persisted in sessionStorage)
 const _archiveShow = {};
 function _isShowingArchived(page) {
@@ -266,7 +248,6 @@ function _scanComponentLabel(key) {
         core: "core discovery",
         postgres_dependencies: "PostgreSQL dependencies",
         postgres_schedules: "PostgreSQL schedules",
-        usage: "usage synchronization",
         probe: "source probe",
         governance: "governance checks",
     };
@@ -325,7 +306,7 @@ function _scanCompletionToast(result, pbiMessage = "") {
 
 function _scannerJobLabel(jobType) {
     const labels = {
-        full_scan: "Full report scan",
+        full_scan: "Full scan",
         postgres_lineage: "PostgreSQL lineage recheck",
         source_probe: "Source freshness probe",
     };
@@ -497,13 +478,10 @@ function actionTypeBadge(type, neutral = false) {
         refresh_overdue: "Refresh Overdue",
         task_failed: "Task Failed",
         script_failed: "Script Failed",
-        schedule_mismatch: "Upstream Newer",
         data_quality: "Data Quality",
         dependency_stale: "Upstream Newer",
         schedule_discrepancy: "Schedule Mismatch",
         flow_failed: "Flow Failed",
-        pipeline_failed: "Pipeline Failed",
-        pbi_reconnect: "Power BI Reconnect",
         best_practice: "Model Quality",
         documentation_missing: "Documentation",
     };
@@ -518,43 +496,15 @@ function actionTypeBadge(type, neutral = false) {
         refresh_overdue: "badge-yellow",
         task_failed: "badge-red",
         script_failed: "badge-red",
-        schedule_mismatch: "badge-yellow",
         data_quality: "badge-red",
         dependency_stale: "badge-yellow",
         schedule_discrepancy: "badge-yellow",
         flow_failed: "badge-red",
-        pipeline_failed: "badge-red",
-        pbi_reconnect: "badge-red",
         best_practice: "badge-yellow",
         documentation_missing: "badge-yellow",
     };
     const badgeClass = neutral ? "badge-muted alerts-issue-label" : (colors[type] || "badge-muted");
     return `<span class="badge ${badgeClass}">${labels[type] || type}</span>`;
-}
-
-function actionTypeLabel(type) {
-    const labels = {
-        stale_source: "Stale source",
-        outdated_source: "Outdated source",
-        error_source: "Source error",
-        empty_source: "Empty source",
-        broken_ref: "Broken reference",
-        changed_query: "Query changed",
-        refresh_failed: "Refresh failed",
-        refresh_overdue: "Refresh overdue",
-        task_failed: "Scheduled task failed",
-        script_failed: "Script failed",
-        schedule_mismatch: "Upstream data is newer",
-        data_quality: "Data-quality check failed",
-        dependency_stale: "Upstream data is newer",
-        schedule_discrepancy: "Refresh schedule mismatch",
-        flow_failed: "Flow failed",
-        pipeline_failed: "Pipeline failed",
-        pbi_reconnect: "Power BI sign-in needs reconnection",
-        best_practice: "Model quality issue",
-        documentation_missing: "Documentation incomplete",
-    };
-    return labels[type] || String(type || "Alert").replace(/_/g, " ");
 }
 
 function _queryHistoryEndpointForAction(action) {
@@ -704,368 +654,10 @@ function bindQueryDiffButtons(scope = document) {
     });
 }
 
-function alertAssetKind(action) {
-    if (action.type === "pbi_reconnect") return "powerbi";
-    const assetType = String(action.asset_type || "").toLowerCase();
-    if (assetType === "report") return "powerbi";
-    if (["flow", "script", "scheduled_task"].includes(assetType)) return "flow";
-    if (assetType === "system") return "system";
-
-    const sourceType = String(action.source_type || "").toLowerCase();
-    const sourceName = String(action.asset_name || action.source_name || "").toLowerCase();
-    if (["excel", "csv", "file", "folder"].some(type => sourceType.includes(type)) ||
-        /\.(xlsx?|xlsm|csv)(?:$|[?#])/.test(sourceName)) {
-        return "excel";
-    }
-    return "sql";
-}
-
 function alertAssetDisplayName(action) {
-    if (action?.type === "pbi_reconnect") return "Power BI connection";
     if (String(action?.asset_type || "").toLowerCase() === "system") return "Metronome system";
     const raw = action?.asset_name || action?.source_name || action?.report_name || "Unknown asset";
     return shortNameFromPath(raw) || raw;
-}
-
-function alertAssetLogo(action) {
-    const kind = alertAssetKind(action);
-    const labels = {
-        powerbi: "Power BI report",
-        excel: "Excel source",
-        sql: "SQL source",
-        flow: "Flow automation",
-        system: "Metronome system",
-    };
-    const icons = {
-        powerbi: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="3" height="8" rx="1"/><rect x="9" y="7" width="3" height="12" rx="1"/><rect x="14" y="4" width="3" height="15" rx="1"/><rect x="19" y="9" width="2" height="10" rx="1"/></svg>`,
-        excel: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h13a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z"/><path d="m7.5 8 5 8m0-8-5 8M14 8h3m-3 4h3m-3 4h3"/></svg>`,
-        sql: `<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>`,
-        flow: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="10" cy="18" r="2.5"/><path d="M8.4 6.4 15.5 7.6M16.5 10l-5.2 5.8M8.5 15.8 6.7 8.4"/></svg>`,
-        system: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1"/></svg>`,
-    };
-    if (action.type === "pbi_reconnect") labels.powerbi = "Power BI connection";
-    return `<span class="alert-source-logo alert-source-logo-${kind}" role="img" aria-label="${labels[kind]}" title="${labels[kind]}">${icons[kind]}</span>`;
-}
-
-function _notifySlaIssueReasons(type) {
-    if (type === "refresh_failed" || type === "refresh_overdue" || type === "schedule_mismatch") {
-        return [
-            "The issue appears to be caused by an outdated data source.",
-            "The issue may be related to internet or gateway connectivity.",
-            "The issue may be related to scraping or automation.",
-            "The root cause is still under investigation.",
-        ];
-    }
-    if (type === "stale_source" || type === "outdated_source" || type === "error_source" || type === "empty_source") {
-        return [
-            "The source data has not arrived or has not refreshed as expected.",
-            "The upstream system appears to be delayed.",
-            "The issue may be related to scraping or automation.",
-            "The root cause is still under investigation.",
-        ];
-    }
-    if (["task_failed", "script_failed", "flow_failed", "pipeline_failed"].includes(type)) {
-        return [
-            "The scheduled automation failed and needs a rerun after investigation.",
-            "The issue may be related to credentials, access, or a script dependency.",
-            "The issue may be related to internet or gateway connectivity.",
-            "The root cause is still under investigation.",
-        ];
-    }
-    if (type === "pbi_reconnect") {
-        return [
-            "The saved Power BI sign-in needs to be reconnected.",
-            "Microsoft access or conditional-access policy may have changed.",
-            "The root cause is still under investigation.",
-        ];
-    }
-    if (type === "broken_ref" || type === "changed_query") {
-        return [
-            "The source reference or query changed and needs confirmation.",
-            "The downstream report needs a source mapping review.",
-            "The root cause is still under investigation.",
-        ];
-    }
-    return ["The root cause is still under investigation."];
-}
-
-function _notifySlaDefaultSla(type) {
-    if (["refresh_failed", "error_source", "empty_source", "task_failed", "script_failed", "flow_failed", "pipeline_failed", "pbi_reconnect"].includes(type)) {
-        return { value: 4, unit: "hours" };
-    }
-    if (["refresh_overdue", "schedule_mismatch", "stale_source", "outdated_source"].includes(type)) {
-        return { value: 1, unit: "days" };
-    }
-    return { value: 2, unit: "days" };
-}
-
-function _notifySlaPersonByName(name) {
-    const target = String(name || "").trim().toLowerCase();
-    if (!target) return null;
-    return (window._dashboardPeople || []).find(p => String(p.name || "").trim().toLowerCase() === target) || null;
-}
-
-function _notifySlaReportForAction(action) {
-    const reports = window._dashboardReports || [];
-    const reportId = action.report_id || (action.asset_type === "report" ? action.asset_id : null) || action.top_report_id;
-    if (reportId) {
-        const found = reports.find(r => Number(r.id) === Number(reportId));
-        if (found) return found;
-    }
-    const name = action.report_name || (action.asset_type === "report" ? action.asset_name : null) || action.top_report_name;
-    if (!name) return null;
-    return reports.find(r => r.name === name) || null;
-}
-
-function _notifySlaSourceForAction(action) {
-    const sources = window._dashboardSources || [];
-    const sourceId = action.source_id || (action.asset_type === "source" ? action.asset_id : null);
-    if (sourceId) {
-        const found = sources.find(s => Number(s.id) === Number(sourceId));
-        if (found) return found;
-    }
-    const name = action.source_name || (action.asset_type === "source" ? action.asset_name : null);
-    if (!name) return null;
-    return sources.find(s => s.name === name) || null;
-}
-
-function _notifySlaRecipientSuggestions(action) {
-    const selected = new Map();
-    const add = (name, reason) => {
-        const person = _notifySlaPersonByName(name);
-        if (!person || !person.email) return;
-        const key = person.email.toLowerCase();
-        if (!selected.has(key)) selected.set(key, { person, reason });
-    };
-
-    add(action.assigned_to, "Assigned owner");
-    const source = _notifySlaSourceForAction(action);
-    const report = _notifySlaReportForAction(action);
-    if (source) add(source.owner, "Source owner");
-    if (report) {
-        add(report.owner, "Report owner");
-        add(report.business_owner, "Business owner");
-    }
-    return selected;
-}
-
-function _notifySlaEmailTokens(value) {
-    return String(value || "")
-        .split(/[\s,;]+/)
-        .map(v => v.trim())
-        .filter(Boolean);
-}
-
-function _notifySlaValidEmail(value) {
-    return /^[^\s@]+@[^\s@]+$/.test(String(value || "").trim());
-}
-
-function _notifySlaCollectRecipients() {
-    const picked = [];
-    document.querySelectorAll(".notify-sla-recipient-check:checked").forEach(input => {
-        if (input.dataset.email) picked.push(input.dataset.email);
-    });
-    const customInput = document.getElementById("notify-sla-custom-emails");
-    const tokens = _notifySlaEmailTokens(customInput ? customInput.value : "");
-    const invalid = tokens.filter(email => !_notifySlaValidEmail(email));
-    if (invalid.length) {
-        toast(`Check custom email: ${invalid[0]}`);
-        return null;
-    }
-    const seen = new Set();
-    return [...picked, ...tokens].filter(email => {
-        const key = email.toLowerCase();
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-    });
-}
-
-function _notifySlaAssetName(action) {
-    return alertAssetDisplayName(action);
-}
-
-function _notifySlaBuildBody(action, reason, slaValue, slaUnit) {
-    const assetName = _notifySlaAssetName(action);
-    const issue = actionTypeLabel(action.type);
-    const report = _notifySlaReportForAction(action);
-    const source = _notifySlaSourceForAction(action);
-    const slaText = `${slaValue} ${slaUnit}`;
-    const lines = [
-        "Hi,",
-        "",
-        "This is an SLA notification for an active alert.",
-        "",
-        `Asset: ${assetName}`,
-        `Issue: ${issue}`,
-        `Status: ${action.status || "open"}`,
-        `Assigned owner: ${action.assigned_to || "Unassigned"}`,
-        `Views last 30 days: ${fmtInt(action.impact_views_30d || 0)}`,
-        `Degraded since: ${formatDateOnly(action.degraded_since || action.created_at)}`,
-        "",
-        `Reason: ${reason}`,
-        `Estimated SLA: ${slaText}`,
-    ];
-
-    if (action.recommendation) {
-        lines.push("", `Recommended next step: ${action.recommendation}`);
-    }
-    if (source && source.owner) {
-        lines.push(`Source owner: ${source.owner}`);
-    }
-    if (report) {
-        if (report.owner) lines.push(`Report owner: ${report.owner}`);
-        if (report.business_owner) lines.push(`Business owner: ${report.business_owner}`);
-    }
-    if (action.detail_items && action.detail_items.length) {
-        const details = action.detail_items.slice(0, 4).map(item => {
-            const gap = item.delta_hours < 48 ? `${item.delta_hours} hours` : `${Math.floor(item.delta_hours / 24)} days`;
-            return `- ${item.name}: ${gap} newer than the report`;
-        });
-        lines.push("", "Context:", ...details);
-    }
-
-    lines.push("", "Thanks,", "Metronome");
-    return lines.join("\n");
-}
-
-function _notifySlaModalHtml(action) {
-    const people = window._dashboardPeople || [];
-    const profiles = people.filter(p => p.email && (p.role === "BI" || p.role === "Business"));
-    const suggestions = _notifySlaRecipientSuggestions(action);
-    const suggestedEmails = new Set([...suggestions.keys()]);
-    const reasonOptions = _notifySlaIssueReasons(action.type);
-    const defaultSla = _notifySlaDefaultSla(action.type);
-    const assetName = _notifySlaAssetName(action);
-    const issue = actionTypeLabel(action.type);
-    const groupHtml = ["BI", "Business"].map(role => {
-        const rolePeople = profiles.filter(p => p.role === role);
-        const rows = rolePeople.length ? rolePeople.map(p => {
-            const emailKey = p.email.toLowerCase();
-            const suggestion = suggestions.get(emailKey);
-            return `
-                <label class="notify-sla-choice">
-                    <input type="checkbox" class="notify-sla-recipient-check" data-email="${esc(p.email)}" ${suggestedEmails.has(emailKey) ? "checked" : ""}>
-                    <span>
-                        <strong>${esc(p.name)}</strong>
-                        <small>${esc(p.email)}${suggestion ? ` - ${esc(suggestion.reason)}` : ""}</small>
-                    </span>
-                </label>
-            `;
-        }).join("") : '<div class="notify-sla-empty">No mapped emails</div>';
-        return `
-            <div class="notify-sla-recipient-group">
-                <div class="notify-sla-group-title">${role}</div>
-                ${rows}
-            </div>
-        `;
-    }).join("");
-
-    return `
-        <div class="task-modal-overlay" id="notify-sla-overlay">
-            <div class="task-modal notify-sla-modal" role="dialog" aria-modal="true" aria-labelledby="notify-sla-title">
-                <h2 id="notify-sla-title">Notify SLA</h2>
-                <div class="notify-sla-summary">
-                    <strong>${esc(assetName)}</strong>
-                    <span>${esc(issue)} - ${esc(action.status || "open")} - ${fmtInt(action.impact_views_30d || 0)} impact views</span>
-                </div>
-
-                <label>Recipients</label>
-                <div class="notify-sla-recipient-grid">${groupHtml}</div>
-
-                <label for="notify-sla-custom-emails">Custom emails</label>
-                <input id="notify-sla-custom-emails" type="text" placeholder="name@example.com; team@example.com">
-
-                <label for="notify-sla-reason-preset">Reason</label>
-                <select id="notify-sla-reason-preset">
-                    ${reasonOptions.map((reason, index) => `<option value="${esc(reason)}"${index === 0 ? " selected" : ""}>${esc(reason)}</option>`).join("")}
-                    <option value="__custom__">Custom reason</option>
-                </select>
-                <textarea id="notify-sla-reason" rows="4">${esc(reasonOptions[0])}</textarea>
-
-                <label>Estimated SLA</label>
-                <div class="notify-sla-estimate">
-                    <input id="notify-sla-value" type="number" min="1" step="1" value="${defaultSla.value}">
-                    <select id="notify-sla-unit">
-                        <option value="hours"${defaultSla.unit === "hours" ? " selected" : ""}>hours</option>
-                        <option value="days"${defaultSla.unit === "days" ? " selected" : ""}>days</option>
-                    </select>
-                </div>
-
-                <div class="task-modal-actions notify-sla-actions">
-                    <button type="button" id="notify-sla-cancel">Cancel</button>
-                    <button type="button" id="notify-sla-copy">Copy Email</button>
-                    <button type="button" class="btn-primary" id="notify-sla-open">Open Draft</button>
-                </div>
-            </div>
-        </div>
-    `;
-}
-
-function _notifySlaReadEmail(action) {
-    const recipients = _notifySlaCollectRecipients();
-    if (!recipients) return null;
-    if (recipients.length === 0) {
-        toast("Choose at least one recipient or add a custom email");
-        return null;
-    }
-    const reason = (document.getElementById("notify-sla-reason")?.value || "").trim();
-    if (!reason) {
-        toast("Add a reason before opening the draft");
-        return null;
-    }
-    const slaValue = parseInt(document.getElementById("notify-sla-value")?.value || "", 10);
-    if (!Number.isFinite(slaValue) || slaValue < 1) {
-        toast("Enter an SLA of at least 1");
-        return null;
-    }
-    const slaUnit = document.getElementById("notify-sla-unit")?.value || "hours";
-    const subject = `SLA notice: ${actionTypeLabel(action.type)} - ${_notifySlaAssetName(action)}`;
-    const body = _notifySlaBuildBody(action, reason, slaValue, slaUnit);
-    return { recipients, subject, body };
-}
-
-function _notifySlaOpenDraft(action) {
-    const email = _notifySlaReadEmail(action);
-    if (!email) return;
-    const to = email.recipients.map(recipient => encodeURIComponent(recipient)).join(",");
-    window.location.href = `mailto:${to}?subject=${encodeURIComponent(email.subject)}&body=${encodeURIComponent(email.body)}`;
-}
-
-async function _notifySlaCopyEmail(action) {
-    const email = _notifySlaReadEmail(action);
-    if (!email) return;
-    try {
-        await navigator.clipboard.writeText(`To: ${email.recipients.join("; ")}\nSubject: ${email.subject}\n\n${email.body}`);
-        toast("Email copied");
-    } catch (_) {
-        toast("Clipboard unavailable");
-    }
-}
-
-function _openNotifySlaModal(actionId) {
-    const action = (window._dashboardActions || []).find(a => String(a.id) === String(actionId));
-    if (!action) {
-        toast("Alert not found");
-        return;
-    }
-    document.getElementById("notify-sla-overlay")?.remove();
-    document.body.insertAdjacentHTML("beforeend", _notifySlaModalHtml(action));
-    const overlay = document.getElementById("notify-sla-overlay");
-    const close = () => overlay?.remove();
-    overlay?.addEventListener("click", e => {
-        if (e.target === overlay) close();
-    });
-    document.getElementById("notify-sla-cancel")?.addEventListener("click", close);
-    document.getElementById("notify-sla-open")?.addEventListener("click", () => _notifySlaOpenDraft(action));
-    document.getElementById("notify-sla-copy")?.addEventListener("click", () => _notifySlaCopyEmail(action));
-    const preset = document.getElementById("notify-sla-reason-preset");
-    const reason = document.getElementById("notify-sla-reason");
-    preset?.addEventListener("change", () => {
-        if (!reason || preset.value === "__custom__") return;
-        reason.value = preset.value;
-    });
-    reason?.focus();
 }
 
 function typeBadge(type) {
@@ -1818,9 +1410,8 @@ async function showReportDetail(report) {
     });
 
     const historyEndpoint = `/api/query-history/report/${report.id}`;
-    const [tables, unusedData, docData, queryHistory] = await Promise.all([
+    const [tables, docData, queryHistory] = await Promise.all([
         api(`/api/reports/${report.id}/tables`),
-        api(`/api/reports/${report.id}/unused`).catch(() => ({ total_measures: 0, total_columns: 0, total_fields: 0, unused_measures: [], unused_columns: [], unused_tables: [], unused_fields_count: 0, unused_pct: 0, total_tables: 0, unused_tables_count: 0 })),
         api(`/api/documentation?report_id=${report.id}`).catch(() => []),
         api(historyEndpoint).catch(() => []),
     ]);
@@ -1919,54 +1510,15 @@ async function showReportDetail(report) {
         </div>
     `;
 
-    // ── Optimization ──
-    const unusedMC = unusedData.unused_measures.length + unusedData.unused_columns.length;
-    const hasUnusedData = unusedData.total_fields > 0 || unusedData.total_tables > 0;
-    const optimizationInner = hasUnusedData ? `
-        <div class="rx-section rx-l2">
-            <div class="rx-toggle" data-target="unused-mc">
-                <span class="rx-arrow">&#9656;</span> Unused Measures / Columns <span class="rx-count">(${unusedMC} of ${unusedData.total_fields})</span>
-                ${unusedMC > 0
-                    ? `<span class="badge badge-yellow" style="margin-left:0.35rem;font-size:0.58rem">${unusedData.unused_pct}%</span>`
-                    : `<span class="badge badge-green" style="margin-left:0.35rem;font-size:0.58rem">all used</span>`}
-            </div>
-            <div class="rx-body" id="unused-mc" style="display:none">
-                ${unusedData.unused_measures.length > 0 ? unusedData.unused_measures.map(m => `
-                    <div class="unused-measure-item rx-l3">
-                        <span class="unused-measure-name">${m.name}</span>
-                        <span class="unused-measure-table">${m.table_name}</span>
-                        ${m.dax ? `<span class="unused-measure-dax" style="display:none">${m.dax.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</span>` : ''}
-                    </div>`).join('') : ''}
-                ${unusedData.unused_columns.length > 0 ? unusedData.unused_columns.map(c => `
-                    <div class="unused-measure-item rx-l3">
-                        <span class="unused-measure-name">${c.name}</span>
-                        <span class="unused-measure-table">${c.table_name}</span>
-                    </div>`).join('') : ''}
-            </div>
-        </div>
-        <div class="rx-section rx-l2">
-            <div class="rx-toggle" data-target="unused-tables">
-                <span class="rx-arrow">&#9656;</span> Unused Tables <span class="rx-count">(${unusedData.unused_tables_count} of ${unusedData.total_tables})</span>
-            </div>
-            <div class="rx-body" id="unused-tables" style="display:none">
-                ${unusedData.unused_tables.length > 0
-                    ? unusedData.unused_tables.map(t => `<div class="unused-measure-item rx-l3"><span class="unused-measure-name">${t}</span></div>`).join('')
-                    : '<div class="rx-l3" style="color:var(--green);font-size:0.78rem">All tables referenced</div>'}
-            </div>
-        </div>
-    ` : '<div class="rx-l2" style="color:var(--text-dim);font-size:0.78rem">No scan data</div>';
-
     // ── Assemble ──
     expandRow.innerHTML = `<td colspan="${colCount}" class="report-expand-cell">
         <div class="report-expand-content">
             <div style="display:flex;gap:0.5rem;margin-bottom:0.5rem">
-                ${report.powerbi_url ? `<a href="${esc(report.powerbi_url)}" target="_blank" rel="noopener" class="btn-outline" style="font-size:0.72rem;text-decoration:none" onclick="event.stopPropagation()">View in Power BI</a>` : ''}
-                ${report.kind === "html" && report.site_url ? `<a href="${esc(report.site_url)}" target="_blank" rel="noopener noreferrer" class="btn-outline" style="font-size:0.72rem;text-decoration:none" onclick="event.stopPropagation()">Open published site</a>` : ''}
-                ${report.kind === "html" && report.repository_url ? `<a href="${esc(report.repository_url)}" target="_blank" rel="noopener noreferrer" class="btn-outline" style="font-size:0.72rem;text-decoration:none" onclick="event.stopPropagation()">Repository</a>` : ''}
+                ${report.site_url ? `<a href="${esc(report.site_url)}" target="_blank" rel="noopener noreferrer" class="btn-outline" style="font-size:0.72rem;text-decoration:none" onclick="event.stopPropagation()">Open published site</a>` : ''}
+                ${report.repository_url ? `<a href="${esc(report.repository_url)}" target="_blank" rel="noopener noreferrer" class="btn-outline" style="font-size:0.72rem;text-decoration:none" onclick="event.stopPropagation()">Repository</a>` : ''}
                 <button class="btn-outline btn-lineage-nav" data-report-id="${report.id}" style="font-size:0.72rem">View Lineage</button>
             </div>
             ${report.kind === "html" ? `<p class="rx-l2" style="font-size:0.8rem;margin-bottom:0.5rem">HTML report, refreshed by ${report.refresh_flow_id ? `Flow <a href="#flows" onclick="event.stopPropagation()">${esc(report.refresh_flow_name || "")}</a>` : "a Flow that was deleted"} · ${esc(report.frequency || "Manual")}${report.last_refresh_at ? ` · last refresh ${esc(report.last_refresh_status || "")} ${esc(timeAgo(report.last_refresh_at))}` : " · not refreshed yet"}${report.last_published ? ` · last published ${esc(timeAgo(report.last_published))}` : ""}. A push to GitHub does not mean GitHub Pages has finished deploying.</p>` : ''}
-            ${report.pbi_refresh_error ? `<div class="alerts-refresh-error"><strong>PBI Refresh Error:</strong> ${esc(report.pbi_refresh_error)}</div>` : ''}
             <div class="rx-section rx-l1">
                 <div class="rx-toggle" data-target="ds-list">
                     <span class="rx-arrow">&#9656;</span> Data Sources <span class="rx-count">(${tables.length})</span>
@@ -2028,16 +1580,6 @@ async function showReportDetail(report) {
                 </div>
             </div>
 
-            <div class="rx-section rx-l1">
-                <div class="rx-toggle" data-target="optimization-section">
-                    <span class="rx-arrow">&#9656;</span> Optimization
-                    ${unusedMC + unusedData.unused_tables_count > 0
-                        ? `<span class="badge badge-yellow" style="margin-left:0.35rem;font-size:0.58rem">${unusedMC + unusedData.unused_tables_count} unused</span>`
-                        : `<span class="badge badge-green" style="margin-left:0.35rem;font-size:0.58rem">clean</span>`}
-                </div>
-                <div class="rx-body" id="optimization-section" style="display:none">${optimizationInner}</div>
-            </div>
-
         </div>
     </td>`;
 
@@ -2069,17 +1611,6 @@ async function showReportDetail(report) {
             const src = sourceMap.get(srcId);
             if (src) { await navigate("sources"); showSourceDetail(src); }
         });
-    });
-
-    // Unused measure items - click to show/hide DAX
-    expandRow.querySelectorAll(".unused-measure-item").forEach(el => {
-        const dax = el.querySelector(".unused-measure-dax");
-        if (dax) {
-            el.style.cursor = "pointer";
-            el.addEventListener("click", () => {
-                dax.style.display = dax.style.display === "none" ? "block" : "none";
-            });
-        }
     });
 
     // Lineage button
@@ -2204,915 +1735,12 @@ async function showReportDetail(report) {
     });
 }
 
-function _visualTypeLabel(type) {
-    const labels = {
-        barChart: "Bar", clusteredBarChart: "Bar", stackedBarChart: "Bar",
-        columnChart: "Column", clusteredColumnChart: "Column", stackedColumnChart: "Column",
-        lineChart: "Line", areaChart: "Area", lineClusteredColumnComboChart: "Combo",
-        lineStackedColumnComboChart: "Combo",
-        pieChart: "Pie", donutChart: "Donut", treemap: "Treemap",
-        card: "Card", multiRowCard: "Multi Card", kpi: "KPI",
-        tableEx: "Table", pivotTable: "Matrix", table: "Table",
-        slicer: "Slicer", advancedSlicerVisual: "Slicer",
-        map: "Map", filledMap: "Filled Map", shape: "Shape",
-        gauge: "Gauge", waterfallChart: "Waterfall", funnel: "Funnel",
-        ribbonChart: "Ribbon", scatterChart: "Scatter",
-        decompositionTreeVisual: "Decomp Tree", cardVisual: "Card",
-        textbox: "Text", image: "Image", actionButton: "Button",
-    };
-    return labels[type] || type || "Visual";
-}
-
-function _autoVisualTitle(v) {
-    // Generate a descriptive label from field references
-    if (!v.fields || v.fields.length === 0) return '<span style="color:var(--text-dim)">(no fields)</span>';
-    const fieldNames = v.fields.map(f => f.field.replace(/_/g, ' '));
-    const label = fieldNames.slice(0, 3).join(', ') + (fieldNames.length > 3 ? ` +${fieldNames.length - 3}` : '');
-    return `<span style="color:var(--text-dim)">${label}</span>`;
-}
-
 
 // ── Pages ──
 
-// The dashboard opens with Flows, SQL tables and data issues (data_overview.js);
-// the Power BI reports and sources follow.
+// The dashboard is Flows, SQL tables and data issues (data_overview.js).
 async function renderDashboard() {
-    const [overview, reports] = await Promise.all([window.DataOverview.render(), renderReportsOverview()]);
-    return `${overview}<h2 class="ov-reports-title">Power BI reports and sources</h2>${reports}`;
-}
-
-async function renderReportsOverview() {
-    const [data, sources, reports, actions, healthTrend, people, userActivity] = await Promise.all([
-        api("/api/dashboard"),
-        api("/api/sources"),
-        api("/api/reports"),
-        api("/api/actions"),
-        api("/api/schedules/health-trend"),
-        api("/api/people"),
-        api("/api/dashboard/user-activity"),
-    ]);
-    const scan = data.last_scan;
-    window._dashboardData = data;
-    window._healthTrend = healthTrend;
-
-    const total = data.sources_total;
-    const hasSources = total > 0;
-    const allUnknown = hasSources && data.sources_fresh === 0 && data.sources_stale === 0 && data.sources_outdated === 0;
-    const freshPct = hasSources ? pct(data.sources_fresh, total) : 0;
-    const outdatedPct = hasSources ? pct(data.sources_outdated, total) : 0;
-    const unknownPct = hasSources ? 100 - freshPct - outdatedPct : 0;
-
-    // Health label
-    let healthLabel;
-    if (!hasSources) healthLabel = "No sources yet";
-    else if (allUnknown) healthLabel = "Not yet probed";
-    else healthLabel = freshPct + "% healthy";
-
-    // Store for click-through navigation
-    window._dashboardSources = sources;
-    window._dashboardReports = reports;
-    window._dashboardActions = actions;
-    window._dashboardPeople = people;
-    window._dashboardUserActivity = userActivity;
-
-    return `
-        <div class="stat-grid">
-            <div class="stat-card card-purple stat-card-clickable" data-navigate="reports" role="button" tabindex="0" aria-label="Reports: ${data.reports_total} total">
-                <div class="stat-label">Reports</div>
-                <div class="stat-value">${data.reports_total}</div>
-                <div class="stat-breakdown">
-                    <span class="stat-dot dot-green" title="All data sources are fresh and up to date">${reports.filter(r => r.status === "healthy").length} healthy</span>
-                    <span class="stat-dot dot-red" title="Data sources are past freshness threshold">${reports.filter(r => r.status === "degraded" || r.status === "at risk").length} degraded</span>
-                    ${reports.filter(r => r.status === "unknown").length ? `<span class="stat-dot dot-yellow" title="Status has not been probed yet">${reports.filter(r => r.status === "unknown").length} unknown</span>` : ""}
-                </div>
-                <div class="stat-card-link">View &rarr;</div>
-            </div>
-            <div class="stat-card card-blue stat-card-clickable${data.sources_outdated > 0 ? ' pulse-border-red' : ''}" data-navigate="sources" role="button" tabindex="0" aria-label="Total Sources: ${data.sources_total}, ${data.sources_fresh} healthy, ${data.sources_outdated} degraded">
-                <div class="stat-label">Total Sources</div>
-                <div class="stat-value">${data.sources_total}</div>
-                <div class="stat-breakdown">
-                    <span class="stat-dot dot-green stat-filter" data-filter="healthy" title="Data updated within freshness threshold">${data.sources_fresh} healthy</span>
-                    <span class="stat-dot dot-red stat-filter" data-filter="degraded" title="Data past freshness threshold">${data.sources_outdated} degraded</span>
-                    ${data.sources_unknown ? `<span class="stat-dot dot-yellow stat-filter" data-filter="unknown" title="Source has not been probed yet or has no rule">${data.sources_unknown} unknown</span>` : ""}
-                </div>
-                <div class="stat-card-link">View &rarr;</div>
-            </div>
-            <div class="stat-card ${data.alerts_active > 0 ? 'card-red pulse-border-red' : 'card-green'} stat-card-clickable" data-scroll-to="dashboard-alerts" role="button" tabindex="0" aria-label="Active Alerts: ${data.alerts_active}">
-                <div class="stat-label">Active Alerts</div>
-                <div class="stat-value">${data.alerts_active}</div>
-                <div class="stat-card-link">View &darr;</div>
-            </div>
-            <div class="stat-card ${scan?.status === "completed_with_warnings" ? "card-yellow" : "card-green"} stat-card-clickable" data-navigate="scanner" role="button" tabindex="0" aria-label="Last Scan: ${scan ? timeAgo(scan.started_at) : 'never'}" title="Click to view scanner details and trigger new scans">
-                <div class="stat-label">Last Scan</div>
-                <div class="stat-value" style="font-size:1.1rem">${scan ? timeAgo(scan.started_at) : "never"}</div>
-                ${scan ? `<div class="stat-breakdown">${_scanRunStatusHtml(scan)} &middot; ${scan.reports_scanned} reports &middot; ${scan.sources_found} sources</div>` : ""}
-                <div class="stat-card-link">View &rarr;</div>
-            </div>
-        </div>
-
-        <div class="health-bar-container">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-                <h2 style="margin-bottom:0" title="Freshness status of all registered data sources">Source Health</h2>
-                <span style="color:var(--text-dim);font-size:0.78rem" title="Healthy = within freshness threshold. Degraded = past threshold.">${healthLabel}</span>
-            </div>
-            ${!hasSources ? `
-            <div class="health-bar">
-                <div class="segment segment-muted" style="width:100%"></div>
-            </div>
-            <div style="text-align:center;color:var(--text-dim);font-size:0.78rem;margin-top:0.5rem">Run a scan to discover data sources</div>
-            ` : allUnknown ? `
-            <div class="health-bar">
-                <div class="segment segment-yellow" style="width:100%"></div>
-            </div>
-            <div style="text-align:center;color:var(--text-dim);font-size:0.78rem;margin-top:0.5rem">${total} sources discovered  - probe to check freshness</div>
-            ` : `
-            <div class="health-bar">
-                ${freshPct > 0 ? `<div class="segment segment-green segment-clickable" data-tooltip="${data.sources_fresh} healthy (${freshPct}%)" data-filter="healthy" style="width:${freshPct}%"></div>` : ""}
-                ${outdatedPct > 0 ? `<div class="segment segment-red segment-clickable" data-tooltip="${data.sources_outdated} degraded (${outdatedPct}%)" data-filter="degraded" style="width:${outdatedPct}%"></div>` : ""}
-                ${unknownPct > 0 ? `<div class="segment segment-yellow" data-tooltip="${data.sources_unknown || 0} unknown (${unknownPct}%)" style="width:${unknownPct}%"></div>` : ""}
-            </div>
-            <div class="health-tooltip" id="health-tooltip"></div>
-            <div class="health-legend">
-                <span class="stat-dot dot-green">${data.sources_fresh} Healthy</span>
-                <span class="stat-dot dot-red">${data.sources_outdated} Degraded</span>
-                ${data.sources_unknown ? `<span class="stat-dot dot-yellow">${data.sources_unknown} Unknown</span>` : ""}
-            </div>
-            `}
-        </div>
-
-        <div class="dashboard-trend">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.4rem">
-                <h2 style="margin:0">Health Trend <span style="font-weight:400;font-size:0.78rem;color:var(--text-dim)">past 30 days</span></h2>
-            </div>
-            <div class="alert-trend-container" style="position:relative">
-                <canvas id="health-trend-canvas" height="120" role="img" aria-label="Health trend chart showing source freshness over the past 30 days"></canvas>
-                <div id="health-trend-tooltip" class="chart-tooltip"></div>
-            </div>
-        </div>
-
-        ${renderUserActivityTable(userActivity)}
-
-        <div id="dashboard-alerts" class="dashboard-alerts-section">
-            ${renderDashboardAlertsSection(actions, people)}
-        </div>
-    `;
-}
-
-function renderUserActivityTable(rows) {
-    const activity = [...(rows || [])].sort((a, b) =>
-        (b.action_count || 0) - (a.action_count || 0) ||
-        String(b.last_action_at || "").localeCompare(String(a.last_action_at || "")) ||
-        String(a.actor || "").localeCompare(String(b.actor || ""))
-    );
-    const totalActions = activity.reduce((sum, row) => sum + Number(row.action_count || 0), 0);
-
-    const bodyHtml = activity.length
-        ? `
-            <div class="user-activity-table-wrap">
-                <table class="user-activity-table">
-                    <thead>
-                        <tr>
-                            <th>User</th>
-                            <th style="text-align:right">Actions last 7d</th>
-                            <th>Last action</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        ${activity.map((row, index) => `
-                            <tr>
-                                <td>
-                                    <span class="user-activity-rank">${index + 1}</span>
-                                    <span class="user-activity-name">${esc(row.actor || "Unregistered")}</span>
-                                </td>
-                                <td style="text-align:right"><strong>${fmtInt(row.action_count || 0)}</strong></td>
-                                <td>${row.last_action_at ? timeAgo(row.last_action_at) : "-"}</td>
-                            </tr>
-                        `).join("")}
-                    </tbody>
-                </table>
-            </div>
-        `
-        : '<div class="empty-state" style="padding:1.1rem">No user activity in the last 7 days</div>';
-
-    return `
-        <section class="user-activity-panel" aria-label="Actions per user">
-            <div class="user-activity-header">
-                <div>
-                    <h2>Actions Per User</h2>
-                    <span>Last 7 days, ranked by configuration activity</span>
-                </div>
-                <strong>${fmtInt(totalActions)} total</strong>
-            </div>
-            ${bodyHtml}
-        </section>
-    `;
-}
-
-function renderFixFirstPanel(openActions) {
-    const picks = [...openActions]
-        .filter(a => a.triage_rank)
-        .sort((a, b) => (a.triage_rank || 999) - (b.triage_rank || 999))
-        .slice(0, 3);
-    if (picks.length === 0) return "";
-
-    const ctaHtml = (a) => {
-        const label = esc(a.triage_cta || "Open details");
-        if (a.triage_cta === "Assign owner") {
-            return `<button type="button" class="fix-first-cta fix-first-focus-owner" data-action-id="${a.id}">${label}</button>`;
-        }
-        if (a.asset_type === "source" && a.asset_id) {
-            return `<button type="button" class="fix-first-cta alerts-source-link" data-source-id="${a.asset_id}">${label}</button>`;
-        }
-        if (a.asset_type === "report" && a.asset_id) {
-            return `<button type="button" class="fix-first-cta alerts-go-report" data-report-id="${a.asset_id}">${label}</button>`;
-        }
-        return `<button type="button" class="fix-first-cta fix-first-focus-owner" data-action-id="${a.id}">${label}</button>`;
-    };
-
-    const items = picks.map(a => {
-        const assetName = alertAssetDisplayName(a);
-        const reasons = (a.triage_reasons || []).slice(0, 3).map(r => `<span>${esc(r)}</span>`).join("");
-        return `
-            <div class="fix-first-item">
-                <div class="fix-first-rank">${a.triage_rank}</div>
-                <div class="fix-first-body">
-                    <div class="fix-first-title-row">
-                        ${alertAssetLogo(a)}
-                        <strong>${esc(assetName)}</strong>
-                        ${actionTypeBadge(a.type)}
-                    </div>
-                    <div class="fix-first-reasons">${reasons}</div>
-                </div>
-                <div class="fix-first-metrics">
-                    <span class="impact-pill" title="Views in the last 30 days">${fmtInt(a.impact_views_30d || 0)}</span>
-                    ${ctaHtml(a)}
-                </div>
-            </div>
-        `;
-    }).join("");
-
-    return `
-        <section class="fix-first-panel" aria-label="Fix this first">
-            <div class="fix-first-header">
-                <div>
-                    <h3>Fix This First</h3>
-                    <span>Ranked by views, issue type, time since detection, and ownership.</span>
-                </div>
-            </div>
-            <div class="fix-first-list">${items}</div>
-        </section>
-    `;
-}
-
-function renderDashboardAlertsSection(actions, people) {
-    const biPeople = people.filter(p => p.role === "BI").map(p => p.name);
-
-    // The scanner controls whether an alert remains active.
-    const activeActions = actions.filter(a => a.status !== "resolved" && a.status !== "expected");
-    const unassignedCount = activeActions.filter(a => !a.assigned_to).length;
-
-    // Per-person active counts
-    const personCounts = {};
-    biPeople.forEach(p => { personCounts[p] = 0; });
-    activeActions.forEach(a => {
-        if (a.assigned_to && personCounts[a.assigned_to] !== undefined) {
-            personCounts[a.assigned_to]++;
-        }
-    });
-
-    const chipsHtml = `
-        <button class="alerts-chip active" data-filter-person="all">All <span class="alerts-chip-count">${activeActions.length}</span></button>
-        <button class="alerts-chip" data-filter-person="__unassigned__">Unassigned <span class="alerts-chip-count">${unassignedCount}</span></button>
-        ${biPeople.map(p => `
-            <button class="alerts-chip" data-filter-person="${esc(p)}">${esc(p)} <span class="alerts-chip-count">${personCounts[p]}</span></button>
-        `).join("")}
-    `;
-
-    const tableHtml = renderDashboardAlertsTable(actions, biPeople, "all");
-    const fixFirstHtml = renderFixFirstPanel(activeActions);
-
-    return `
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.6rem;flex-wrap:wrap;gap:0.5rem">
-            <h2 style="margin:0">Alerts</h2>
-            <span style="color:var(--text-dim);font-size:0.78rem">Sorted by views, then first detected</span>
-        </div>
-        ${fixFirstHtml}
-        <div class="alerts-chips">${chipsHtml}</div>
-        <div id="dashboard-alerts-tbody-wrap">${tableHtml}</div>
-    `;
-}
-
-function renderDashboardAlertsTable(actions, biPeople, personFilter) {
-    let filtered = actions.filter(a => a.status !== "resolved" && a.status !== "expected");
-    if (personFilter && personFilter !== "all") {
-        if (personFilter === "__unassigned__") {
-            filtered = filtered.filter(a => !a.assigned_to);
-        } else {
-            filtered = filtered.filter(a => a.assigned_to === personFilter);
-        }
-    }
-
-    if (filtered.length === 0) {
-        return '<div class="empty-state" style="padding:1.5rem">No active alerts for this filter</div>';
-    }
-
-    const ownerOptions = (currentOwner) => `
-        <option value=""${!currentOwner ? ' selected' : ''}>Unassigned</option>
-        ${biPeople.map(p => `<option value="${esc(p)}"${p === currentOwner ? ' selected' : ''}>${esc(p)}</option>`).join("")}
-    `;
-
-    const rows = filtered.map(a => {
-        const assetName = alertAssetDisplayName(a);
-        const linkData = a.asset_type === "source"
-            ? `alerts-source-link" data-source-id="${a.asset_id}`
-            : a.asset_type === "report"
-            ? `alerts-go-report" data-report-id="${a.asset_id}`
-            : null;
-
-        // Secondary info under the asset name
-        let sub = "";
-        if (a.asset_type === "source" && a.top_report_name) {
-            sub = `<div style="font-size:0.7rem;color:var(--text-dim);font-weight:400">affects ${esc(a.top_report_name)}${a.report_names.length > 1 ? ` +${a.report_names.length - 1}` : ""}</div>`;
-        } else if (a.detail_items && a.detail_items.length > 0) {
-            // For schedule_mismatch, show the sources that refreshed after
-            const summary = a.detail_items.slice(0, 3).map(d =>
-                `${esc(d.name)} (+${d.delta_hours < 48 ? d.delta_hours + 'h' : Math.floor(d.delta_hours / 24) + 'd'})`
-            ).join(", ");
-            const more = a.detail_items.length > 3 ? ` +${a.detail_items.length - 3}` : "";
-            sub = `<div style="font-size:0.7rem;color:var(--text-dim);font-weight:400">newer inputs: ${summary}${more}</div>`;
-        }
-
-        const assetBody = `<div class="alerts-asset-body"><div class="alerts-asset-title"><strong>${esc(assetName)}</strong></div>${sub}</div>`;
-        const assetCell = linkData
-            ? `<a class="alerts-link ${linkData}" title="Open detail">${alertAssetLogo(a)}${assetBody}</a>`
-            : `<div class="alerts-asset-plain">${alertAssetLogo(a)}${assetBody}</div>`;
-
-        const degradedSince = a.degraded_since || a.created_at;
-        const impact = a.impact_views_30d || 0;
-        const deterministicRecommendation = a.recommendation || ({
-            pipeline_failed: "Review the failed Pipeline occurrence and its stopped downstream stages before starting a new run.",
-            pbi_reconnect: "Reconnect the saved Power BI account, then run the interrupted sync again.",
-        })[a.type] || "";
-        // Every operational alert has a detail surface.  Deterministic context
-        // is available immediately; exact run occurrences and their read-only
-        // analysis are loaded only when the person opens the alert.
-        const hasExpandable = true;
-        const mainRow = `
-            <tr class="alerts-row" data-action-id="${a.id}" data-assigned="${esc(a.assigned_to || '')}">
-                <td>
-                    ${hasExpandable
-                        ? `<button type="button" class="alerts-expand-btn" data-action-id="${a.id}" aria-expanded="false" title="Open alert details and analysis"><span class="alerts-expand-label">Details</span><span class="alerts-expand-arrow">&#8250;</span></button>`
-                        : '<span class="alerts-expand-spacer"></span>'}
-                    <span class="alerts-asset-wrap">${assetCell}</span>
-                </td>
-                <td style="text-align:right">
-                    <span class="impact-pill" title="Views in the last 30 days">${fmtInt(impact)}</span>
-                </td>
-                <td>
-                    <span class="degraded-since" title="${esc(degradedSince || "Unknown")}">${formatDateOnly(degradedSince)}</span>
-                </td>
-                <td>${actionTypeBadge(a.type, true)}</td>
-                <td class="alerts-owner-cell">
-                    <select class="dashboard-action-owner-select" data-action-id="${a.id}">
-                        ${ownerOptions(a.assigned_to || "")}
-                    </select>
-                </td>
-                <td>
-                    <div class="alerts-row-actions">
-                        <button type="button" class="alerts-action-btn alerts-notify-sla" data-action-id="${a.id}">Notify SLA</button>
-                    </div>
-                </td>
-            </tr>
-        `;
-
-        const sourceLinksHtml = (a.detail_items || []).map(d => {
-            const delta = d.delta_hours < 48
-                ? `${d.delta_hours}h`
-                : `${Math.floor(d.delta_hours / 24)}d`;
-            return `<a class="alerts-source-link alerts-detail-source" data-source-id="${d.id}">
-                <span class="alerts-source-main">
-                    <strong>${esc(d.name)}</strong>
-                    <span class="alerts-source-gap">+${delta} after report</span>
-                </span>
-            </a>`;
-        }).join("");
-        const queryHistoryEndpoint = _queryHistoryEndpointForAction(a);
-        const queryChangesHtml = (a.query_changes || []).map(change => `
-            <div class="alerts-query-change">
-                <span><strong>${esc(change.artifact_name)}</strong> <span class="badge badge-muted">${esc(String(change.language || "query").toUpperCase())}</span></span>
-                ${change.previous_version_id ? `<button type="button" class="btn-outline query-diff-open"
-                    data-query-version="${change.version_id}"
-                    data-query-previous="${change.previous_version_id}"
-                    data-query-history-endpoint="${esc(queryHistoryEndpoint)}">View diff</button>` : ""}
-            </div>
-        `).join("");
-
-        const overviewHtml = `
-            ${a.pbi_refresh_error ? `<div class="alerts-refresh-error"><strong>PBI Refresh Error:</strong> ${esc(a.pbi_refresh_error)}</div>` : ""}
-            ${a.notes ? `<div class="alerts-recorded-detail"><strong>Recorded detail:</strong> ${esc(a.notes)}</div>` : ""}
-            ${deterministicRecommendation ? `<div class="alerts-recommendation"><strong>Deterministic next step:</strong> ${esc(deterministicRecommendation)}</div>` : ""}
-            ${queryChangesHtml ? `<div class="alerts-sources-label">Changed queries:</div><div class="alerts-query-changes">${queryChangesHtml}</div>` : ""}
-            ${sourceLinksHtml ? `<div class="alerts-sources-label">Sources refreshed after the report:</div><div class="alerts-sources-list">${sourceLinksHtml}</div>` : ""}
-            ${!a.pbi_refresh_error && !a.notes && !deterministicRecommendation && !queryChangesHtml && !sourceLinksHtml
-                ? '<p class="alerts-detail-empty">No additional deterministic detail was recorded for this alert.</p>'
-                : ""}
-        `;
-
-        const expandRow = hasExpandable ? `
-            <tr class="alerts-expand-row" data-action-id="${a.id}" style="display:none">
-                <td colspan="6" class="alerts-expand-cell">
-                    <div class="alerts-detail-grid">
-                        <section class="alerts-overview" aria-labelledby="alert-overview-${a.id}">
-                            <div class="alerts-detail-heading">
-                                <div><span class="alerts-detail-kicker">Alert</span><h3 id="alert-overview-${a.id}">Overview</h3></div>
-                                <span class="alerts-detail-status">${esc(a.status || "open")}</span>
-                            </div>
-                            ${overviewHtml}
-                        </section>
-                        <section class="alerts-analysis" data-alert-analysis data-action-id="${a.id}" aria-labelledby="alert-analysis-${a.id}">
-                            <div class="alerts-detail-heading">
-                                <div><span class="alerts-detail-kicker">Read-only</span><h3 id="alert-analysis-${a.id}">Analysis</h3></div>
-                                <span class="alerts-analysis-scope">Automatic overall review</span>
-                            </div>
-                            <p class="alerts-analysis-intro">Metronome automatically asks the local model to assess whether current evidence supports this alert, explain what happened, and suggest a next step. The assessment cannot change or suppress the alert.</p>
-                            <div class="alerts-analysis-result" data-alert-analysis-result aria-live="polite">
-                                <div class="alerts-occurrence-loading"><span></span>Loading automatic assessment…</div>
-                            </div>
-                            <details class="alerts-analysis-history">
-                                <summary>Evidence occurrences and analysis history</summary>
-                                <div class="alerts-occurrences" data-alert-occurrences aria-live="polite">
-                                    <p class="alerts-occurrence-note">Open this alert to load its recorded evidence.</p>
-                                </div>
-                            </details>
-                        </section>
-                    </div>
-                </td>
-            </tr>
-        ` : "";
-
-        return mainRow + expandRow;
-    }).join("");
-
-    return `
-        <div class="alerts-table-wrap">
-            <table class="alerts-table">
-                <thead>
-                    <tr>
-                        <th style="width:38%">Asset</th>
-                        <th style="width:8%;text-align:right">Views</th>
-                        <th style="width:13%">First detected</th>
-                        <th style="width:16%">Issue</th>
-                        <th style="width:17%">Owner</th>
-                        <th style="width:8%">Action</th>
-                    </tr>
-                </thead>
-                <tbody>${rows}</tbody>
-            </table>
-        </div>
-    `;
-}
-
-function bindDashboardAlerts() {
-    // Person filter chips
-    document.querySelectorAll(".alerts-chip").forEach(chip => {
-        chip.addEventListener("click", () => {
-            document.querySelectorAll(".alerts-chip").forEach(c => c.classList.remove("active"));
-            chip.classList.add("active");
-            const person = chip.dataset.filterPerson;
-            const actions = window._dashboardActions || [];
-            const people = window._dashboardPeople || [];
-            const biPeople = people.filter(p => p.role === "BI").map(p => p.name);
-            const wrap = document.getElementById("dashboard-alerts-tbody-wrap");
-            if (wrap) {
-                wrap.innerHTML = renderDashboardAlertsTable(actions, biPeople, person);
-                bindDashboardAlertsRowControls();
-            }
-        });
-    });
-    bindDashboardAlertsRowControls();
-
-    // Scroll-to anchors
-    document.querySelectorAll(".stat-card-clickable[data-scroll-to]").forEach(card => {
-        card.addEventListener("click", () => {
-            const target = document.getElementById(card.dataset.scrollTo);
-            if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
-        });
-    });
-}
-
-function _waitForDataTable(id, timeoutMs = 2000) {
-    // Poll until the tbody for this table is in the DOM with at least one
-    // clickable row AND window._dt[id]._displayRows is populated. Both
-    // conditions need to hold for showReportDetail/showSourceDetail to
-    // find their anchor row.
-    return new Promise(resolve => {
-        const start = Date.now();
-        const check = () => {
-            const rows = document.querySelectorAll(`#${id} tbody tr[data-clickable]`);
-            const dt = window._dt && window._dt[id];
-            if (rows.length > 0 && dt && dt._displayRows && dt._displayRows.length > 0) {
-                resolve(true);
-                return;
-            }
-            if (Date.now() - start > timeoutMs) {
-                resolve(false);
-                return;
-            }
-            requestAnimationFrame(check);
-        };
-        check();
-    });
-}
-
-function _waitForElement(selector, timeoutMs = 2000) {
-    return new Promise(resolve => {
-        const start = Date.now();
-        const check = () => {
-            const el = document.querySelector(selector);
-            if (el) { resolve(el); return; }
-            if (Date.now() - start > timeoutMs) { resolve(null); return; }
-            requestAnimationFrame(check);
-        };
-        check();
-    });
-}
-
-function bindDashboardAlertsRowControls() {
-    bindQueryDiffButtons(document);
-    document.querySelectorAll(".fix-first-focus-owner").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            const actionId = btn.dataset.actionId;
-            if (!actionId) return;
-            let row = document.querySelector(`.alerts-row[data-action-id="${actionId}"]`);
-            if (!row) {
-                const actions = window._dashboardActions || [];
-                const people = window._dashboardPeople || [];
-                const biPeople = people.filter(p => p.role === "BI").map(p => p.name);
-                const wrap = document.getElementById("dashboard-alerts-tbody-wrap");
-                if (wrap) {
-                    wrap.innerHTML = renderDashboardAlertsTable(actions, biPeople, "all");
-                    document.querySelectorAll(".alerts-chip").forEach(chip => chip.classList.toggle("active", chip.dataset.filterPerson === "all"));
-                    bindDashboardAlertsRowControls();
-                    row = document.querySelector(`.alerts-row[data-action-id="${actionId}"]`);
-                }
-            }
-            if (!row) return;
-            row.scrollIntoView({ behavior: "smooth", block: "center" });
-            const ownerSelect = row.querySelector(".dashboard-action-owner-select");
-            if (ownerSelect) {
-                ownerSelect.focus();
-                ownerSelect.classList.add("focus-pulse");
-                setTimeout(() => ownerSelect.classList.remove("focus-pulse"), 1200);
-            }
-        });
-    });
-
-    // Explicit report button - navigate to reports page and open detail.
-    document.querySelectorAll(".alerts-go-report").forEach(el => {
-        el.addEventListener("click", async (e) => {
-            e.stopPropagation();
-            const rid = parseInt(el.dataset.reportId);
-            if (!rid) return;
-            await navigate("reports");
-            await _waitForDataTable("dt-reports");
-            let report;
-            try {
-                const all = await api("/api/reports");
-                report = all.find(r => r.id === rid);
-            } catch (_) {
-                report = (window._dashboardReports || []).find(r => r.id === rid);
-            }
-            if (!report) return;
-            await showReportDetail(report);
-            const expanded = await _waitForElement(`.report-expand-row[data-report-id="${rid}"]`, 3000);
-            if (expanded) expanded.scrollIntoView({ behavior: "smooth", block: "start" });
-        });
-    });
-
-    // Clickable source cell - navigate to sources page and open detail
-    document.querySelectorAll(".alerts-source-link").forEach(el => {
-        el.addEventListener("click", async (e) => {
-            e.stopPropagation();
-            const sid = parseInt(el.dataset.sourceId);
-            if (!sid) return;
-            await navigate("sources");
-            await _waitForDataTable("dt-sources");
-            let src;
-            try {
-                src = await api(`/api/sources/${sid}`);
-            } catch (_) {
-                src = (window._dashboardSources || []).find(s => s.id === sid);
-            }
-            if (!src) return;
-            await showSourceDetail(src);
-            const panel = await _waitForElement("#source-detail", 3000);
-            if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
-        });
-    });
-
-    // Expand button opens the alert's deterministic overview and lazily loads
-    // exact run occurrences for the read-only Analysis area.
-    document.querySelectorAll(".alerts-expand-btn").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            const actionId = btn.dataset.actionId;
-            const expandRow = document.querySelector(`.alerts-expand-row[data-action-id="${actionId}"]`);
-            if (!expandRow) return;
-            const isOpen = expandRow.style.display !== "none";
-            expandRow.style.display = isOpen ? "none" : "";
-            btn.classList.toggle("expanded", !isOpen);
-            btn.setAttribute("aria-expanded", isOpen ? "false" : "true");
-            if (!isOpen) _loadAlertOccurrences(Number(actionId), expandRow);
-        });
-    });
-
-    // Source links inside the expanded section (schedule_mismatch sources)
-    document.querySelectorAll(".alerts-detail-source").forEach(el => {
-        el.addEventListener("click", async (e) => {
-            e.stopPropagation();
-            const sid = parseInt(el.dataset.sourceId);
-            if (!sid) return;
-            await navigate("sources");
-            await _waitForDataTable("dt-sources");
-            let src;
-            try { src = await api(`/api/sources/${sid}`); } catch (_) {}
-            if (!src) return;
-            await showSourceDetail(src);
-            const panel = await _waitForElement("#source-detail", 3000);
-            if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
-        });
-    });
-
-    document.querySelectorAll(".alerts-notify-sla").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            _openNotifySlaModal(btn.dataset.actionId);
-        });
-    });
-
-    // Owner assignment selects
-    document.querySelectorAll(".dashboard-action-owner-select").forEach(sel => {
-        sel.addEventListener("change", async () => {
-            const actionId = sel.dataset.actionId;
-            const newOwner = sel.value || null;
-            try {
-                await apiPatch(`/api/actions/${actionId}`, { assigned_to: newOwner });
-                if (window._dashboardActions) {
-                    const a = window._dashboardActions.find(x => x.id == actionId);
-                    if (a) a.assigned_to = newOwner;
-                }
-                _refreshDashboardAlertChipCounts();
-                toast(`Alert assigned to ${newOwner || "unassigned"}`);
-            } catch (err) {
-                toast("Failed to assign: " + err.message);
-            }
-        });
-    });
-}
-
-function _refreshDashboardAlertChipCounts() {
-    const actions = window._dashboardActions || [];
-    const people = window._dashboardPeople || [];
-    const biPeople = people.filter(p => p.role === "BI").map(p => p.name);
-    const open = actions.filter(a => a.status !== "resolved" && a.status !== "expected");
-    const unassigned = open.filter(a => !a.assigned_to).length;
-    const counts = {};
-    biPeople.forEach(p => counts[p] = 0);
-    open.forEach(a => {
-        if (a.assigned_to && counts[a.assigned_to] !== undefined) counts[a.assigned_to]++;
-    });
-    document.querySelectorAll(".alerts-chip").forEach(chip => {
-        const person = chip.dataset.filterPerson;
-        const countEl = chip.querySelector(".alerts-chip-count");
-        if (!countEl) return;
-        if (person === "all") countEl.textContent = open.length;
-        else if (person === "__unassigned__") countEl.textContent = unassigned;
-        else countEl.textContent = counts[person] || 0;
-    });
-}
-
-function drawHealthTrendChart() {
-    const canvas = document.getElementById("health-trend-canvas");
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
-    ctx.scale(dpr, dpr);
-    const W = rect.width, H = rect.height;
-    const isDarkMode = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim().startsWith('#1');
-    const gridColor = isDarkMode ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)";
-    const labelColor = isDarkMode ? "rgba(255,255,255,0.45)" : "rgba(0,0,0,0.35)";
-
-    const trend = window._healthTrend || [];
-    if (trend.length === 0) return;
-
-    const padL = 30, padR = 10, padT = 10, padB = 24;
-    const chartW = W - padL - padR;
-    const chartH = H - padT - padB;
-
-    // Compute max total (stacked)
-    const maxVal = Math.max(...trend.map(t => (t.healthy || 0) + (t.degraded || 0) + (t.unknown || 0)), 1);
-
-    // Grid lines
-    ctx.strokeStyle = gridColor;
-    ctx.lineWidth = 1;
-    const gridSteps = Math.min(maxVal, 4);
-    for (let i = 0; i <= gridSteps; i++) {
-        const y = padT + chartH - (i / gridSteps) * chartH;
-        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
-        ctx.fillStyle = labelColor;
-        ctx.font = "10px 'DM Sans', sans-serif";
-        ctx.textAlign = "right";
-        ctx.fillText(Math.round(i / gridSteps * maxVal), padL - 4, y + 3);
-    }
-
-    // Helper to get x position for index
-    const xAt = (i) => trend.length === 1 ? padL + chartW / 2 : padL + (i / (trend.length - 1)) * chartW;
-    const yAt = (val) => padT + chartH - (val / maxVal) * chartH;
-
-    // Build stacked y-values per point
-    const series = trend.map(t => ({
-        degraded: (t.degraded || 0) + (t.at_risk || 0),
-        unknown: t.unknown || 0,
-        healthy: t.healthy || 0,
-    }));
-
-    const colors = {
-        healthy: { fill: "rgba(22, 128, 61, 0.12)", stroke: "#15803d" },
-        degraded: { fill: "rgba(185, 28, 28, 0.12)", stroke: "#b91c1c" },
-        unknown: { fill: "rgba(100, 116, 139, 0.12)", stroke: "#64748b" },
-    };
-
-    // Degraded area (bottom)
-    ctx.beginPath();
-    for (let i = 0; i < trend.length; i++) {
-        const x = xAt(i);
-        const y = yAt(series[i].degraded);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    }
-    ctx.lineTo(xAt(trend.length - 1), padT + chartH);
-    ctx.lineTo(padL, padT + chartH);
-    ctx.closePath();
-    ctx.fillStyle = colors.degraded.fill;
-    ctx.fill();
-
-    // Unknown area (middle)
-    ctx.beginPath();
-    for (let i = 0; i < trend.length; i++) {
-        const x = xAt(i);
-        const total = series[i].degraded + series[i].unknown;
-        const y = yAt(total);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    }
-    for (let i = trend.length - 1; i >= 0; i--) {
-        ctx.lineTo(xAt(i), yAt(series[i].degraded));
-    }
-    ctx.closePath();
-    ctx.fillStyle = colors.unknown.fill;
-    ctx.fill();
-
-    // Healthy area (top)
-    ctx.beginPath();
-    for (let i = 0; i < trend.length; i++) {
-        const x = xAt(i);
-        const total = series[i].degraded + series[i].unknown + series[i].healthy;
-        const y = yAt(total);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    }
-    for (let i = trend.length - 1; i >= 0; i--) {
-        ctx.lineTo(xAt(i), yAt(series[i].degraded + series[i].unknown));
-    }
-    ctx.closePath();
-    ctx.fillStyle = colors.healthy.fill;
-    ctx.fill();
-
-    // Draw lines for each series
-    function drawLine(getY, color) {
-        ctx.beginPath();
-        for (let i = 0; i < trend.length; i++) {
-            const x = xAt(i);
-            const y = yAt(getY(i));
-            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-    }
-    drawLine(i => series[i].degraded + series[i].unknown + series[i].healthy, colors.healthy.stroke);
-    drawLine(i => series[i].degraded + series[i].unknown, colors.unknown.stroke);
-    drawLine(i => series[i].degraded, colors.degraded.stroke);
-
-    // X-axis labels (every 7 days)
-    ctx.fillStyle = labelColor;
-    ctx.font = "9px 'DM Sans', sans-serif";
-    ctx.textAlign = "center";
-    trend.forEach((t, i) => {
-        if (i % 7 === 0 || i === trend.length - 1) {
-            const x = xAt(i);
-            const parts = t.day.split("-");
-            ctx.fillText(`${parts[2]}/${parts[1]}`, x, H - 4);
-        }
-    });
-
-    // Legend
-    ctx.font = "9px 'DM Sans', sans-serif";
-    const legendX = padL + 4;
-    const legendY = padT + 10;
-    [
-        { color: colors.healthy.stroke, label: "Healthy" },
-        { color: colors.degraded.stroke, label: "Degraded" },
-        { color: colors.unknown.stroke, label: "Unknown" },
-    ].forEach((item, idx) => {
-        const x = legendX + idx * 78;
-        ctx.fillStyle = item.color;
-        ctx.fillRect(x, legendY - 6, 8, 8);
-        ctx.fillStyle = labelColor;
-        ctx.textAlign = "left";
-        ctx.fillText(item.label, x + 11, legendY + 1);
-    });
-
-    // Store chart geometry for tooltip
-    window._healthChartGeom = { padL, padR, padT, padB, chartW, chartH, trend, series, xAt, yAt, maxVal, canvasRect: rect };
-
-    // Tooltip handler: remove previous listeners to avoid accumulation
-    canvas.removeEventListener("mousemove", _healthChartMouseMove);
-    canvas.removeEventListener("mouseleave", _healthChartMouseLeave);
-    canvas.addEventListener("mousemove", _healthChartMouseMove);
-    canvas.addEventListener("mouseleave", _healthChartMouseLeave);
-}
-
-function _healthChartMouseLeave() {
-    const tip = document.getElementById("health-trend-tooltip");
-    if (tip) tip.style.display = "none";
-}
-
-function _healthChartMouseMove(e) {
-    const g = window._healthChartGeom;
-    if (!g) return;
-    const tip = document.getElementById("health-trend-tooltip");
-    if (!tip) return;
-
-    const rect = e.target.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const mouseY = e.clientY - rect.top;
-
-    // Find nearest data point index
-    if (mouseX < g.padL || mouseX > g.padL + g.chartW) { tip.style.display = "none"; return; }
-    const ratio = (mouseX - g.padL) / g.chartW;
-    const idx = Math.round(ratio * (g.trend.length - 1));
-    if (idx < 0 || idx >= g.trend.length) { tip.style.display = "none"; return; }
-
-    const t = g.trend[idx];
-    const s = g.series[idx];
-    const total = s.healthy + s.degraded + s.unknown;
-    const parts = t.day.split("-");
-    const dayLabel = `${parts[2]}/${parts[1]}/${parts[0]}`;
-
-    tip.innerHTML = `<div style="font-weight:600;margin-bottom:3px">${dayLabel}</div>
-        <div><span style="color:#15803d">&#9679;</span> Healthy: ${s.healthy}</div>
-        <div><span style="color:#b91c1c">&#9679;</span> Degraded: ${s.degraded}</div>
-        <div><span style="color:#64748b">&#9679;</span> Unknown: ${s.unknown}</div>
-        <div style="border-top:1px solid rgba(255,255,255,0.15);margin-top:3px;padding-top:3px;color:var(--text-dim)">Total: ${total}</div>`;
-    tip.style.display = "block";
-
-    // Position tooltip near cursor
-    const tipX = Math.min(mouseX + 12, rect.width - 140);
-    const tipY = Math.max(mouseY - 70, 0);
-    tip.style.left = tipX + "px";
-    tip.style.top = tipY + "px";
-
-    // Draw vertical guideline
-    const canvas = e.target;
-    const ctx = canvas.getContext("2d");
-    // Redraw chart then overlay guideline
-}
-
-async function renderDashboardAlerts() {
-    const alerts = await api("/api/alerts?active_only=true");
-    const container = $("#alerts-preview");
-    if (!container) return;
-
-    if (alerts.length === 0) {
-        container.innerHTML = `<h2>Recent Alerts</h2><div class="empty-state">No active alerts</div>`;
-        return;
-    }
-
-    container.innerHTML = `
-        <h2>Recent Alerts</h2>
-        <div class="alert-list">
-            ${alerts.slice(0, 8).map(a => {
-                const srcShort = a.source_name ? shortNameFromPath(a.source_name) : "";
-                return `<div class="alert-item">
-                    <div class="dot dot-red"></div>
-                    <span>${srcShort ? `<strong>${esc(srcShort)}</strong>  - ` : ""}${esc(a.message)}</span>
-                    <span style="margin-left:auto;color:var(--text-dim);font-size:0.72rem">${timeAgo(a.created_at)}</span>
-                </div>`;
-            }).join("")}
-        </div>
-    `;
+    return window.DataOverview.render();
 }
 
 async function renderSources() {
@@ -3160,11 +1788,6 @@ async function renderSources() {
             return `<span style="color:${color};font-weight:600">${d}</span>`;
         }, sortVal: s => daysOld(s.last_updated) ?? 9999 },
         { key: "report_count", label: "Reports", width: COL_W.sm, sortVal: s => s.report_count || 0 },
-        { key: "views_30d", label: "Views last 30d", width: COL_W.sm, render: s => {
-            if (!s.views_30d) return '<span style="color:var(--text-dim)">-</span>';
-            const title = s.unique_users_30d ? `${s.views_30d} views by ${s.unique_users_30d} user${s.unique_users_30d !== 1 ? 's' : ''}` : `${s.views_30d} views`;
-            return `<span style="cursor:help" title="${title}">${fmtInt(s.views_30d)}</span>`;
-        }, sortVal: s => s.views_30d || 0 },
         { key: "owner", label: "Owner", width: COL_W.md, render: s => {
             const knownOwner = people.some(p => p.name === s.owner);
             const currentOption = s.owner && !knownOwner
@@ -3354,39 +1977,11 @@ function bindSourcesPage() {
     _bindArchiveButtons(() => navigate("sources"));
 }
 
-function _freqDetailOpts(type, selected) {
-    const days = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
-    const monthDays = [...Array.from({length: 31}, (_, i) => String(i + 1)), "First working day", "Last working day"];
-    let items = [];
-    if (type === "Weekly") items = days;
-    else if (type === "Monthly") items = monthDays;
-    else return '<option value="">--</option>';
-    return items.map(d => `<option value="${d}"${d === selected ? " selected" : ""}>${d}</option>`).join("");
-}
-
 function _reportDocPct(reportId, docMap) {
     const doc = docMap.get(reportId);
     if (!doc) return 0;
     const fields = [doc.business_purpose, doc.business_audience, doc.technical_transformations];
     return Math.round((fields.filter(field => field && field.trim()).length / fields.length) * 100);
-}
-
-function _compactPbiSchedule(value) {
-    if (!value) return "-";
-    let text = String(value).trim();
-    try {
-        const parsed = JSON.parse(text);
-        if (Array.isArray(parsed)) text = parsed.join(", ");
-        else if (parsed && typeof parsed === "object") {
-            const days = parsed.days || parsed.weekdays || parsed.schedule_days || [];
-            const time = parsed.time || parsed.refresh_time || "";
-            text = `${Array.isArray(days) ? days.join(", ") : days}${time ? ` at ${time}` : ""}`;
-        }
-    } catch (_) {}
-    return text
-        .replace(/Monday,?\s*Tuesday,?\s*Wednesday,?\s*Thursday,?\s*Friday,?\s*Saturday,?\s*Sunday/gi, "Daily")
-        .replace(/Monday,?\s*Tuesday,?\s*Wednesday,?\s*Thursday,?\s*Friday/gi, "Weekdays")
-        .replace(/\bat\s+/i, "@ ");
 }
 
 async function renderReports() {
@@ -3407,11 +2002,9 @@ async function renderReports() {
 
     const cols = [
         { key: "name", label: "Report", width: COL_W.lg, render: r => {
-            const link = r.kind === "html" ? r.site_url : r.powerbi_url;
-            const name = link
-                ? `<strong><a href="${esc(link)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" style="color:inherit;text-decoration:none;border-bottom:1px dotted var(--text-dim)">${esc(r.name)}</a></strong>`
+            return r.site_url
+                ? `<strong><a href="${esc(r.site_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" style="color:inherit;text-decoration:none;border-bottom:1px dotted var(--text-dim)">${esc(r.name)}</a></strong>`
                 : `<strong>${esc(r.name)}</strong>`;
-            return r.kind === "html" ? `${name}<span class="badge badge-muted report-kind-badge" title="HTML report refreshed by Flow ${esc(r.refresh_flow_name || "(deleted)")}">HTML</span>` : name;
         } },
         { key: "status", label: "Data health", width: COL_W.sm, render: r => statusBadge(r.status), sortVal: r => ({ healthy: "0_healthy", degraded: "1_degraded" })[r.status] ?? "2_" + r.status },
         { key: "source_count", label: "Sources", width: COL_W.sm, sortVal: r => r.source_count || 0 },
@@ -3429,11 +2022,6 @@ async function renderReports() {
                 ? `<span class="badge badge-yellow" title="Missing ${esc(gaps.join(', '))}">Needs ${gaps.length} item${gaps.length === 1 ? "" : "s"}</span>`
                 : '<span class="badge badge-green">Complete</span>';
         }, sortVal: r => Number(!r.owner) + Number(!r.business_owner) + Number(_reportDocPct(r.id, docMap) < 100) },
-        { key: "views_30d", label: "Views last 30d", width: COL_W.sm, render: r => {
-            if (!r.views_30d) return '<span style="color:var(--text-dim)">-</span>';
-            const title = r.unique_users_30d ? `${r.views_30d} views by ${r.unique_users_30d} user${r.unique_users_30d !== 1 ? 's' : ''}` : `${r.views_30d} views`;
-            return `<span style="cursor:help" title="${title}">${fmtInt(r.views_30d)}</span>`;
-        }, sortVal: r => r.views_30d || 0 },
         { key: "owner", label: "Report Owner", width: COL_W.md, render: r => {
             const biFirst = [...people].sort((a, b) => a.role === "BI" && b.role !== "BI" ? -1 : a.role !== "BI" && b.role === "BI" ? 1 : 0);
             const opts = biFirst.map(p => `<option value="${esc(p.name)}"${r.owner === p.name ? ' selected' : ''}>${esc(p.name)} (${esc(p.role)})</option>`).join("");
@@ -3444,24 +2032,20 @@ async function renderReports() {
             const opts = bizFirst.map(p => `<option value="${esc(p.name)}"${r.business_owner === p.name ? ' selected' : ''}>${esc(p.name)} (${esc(p.role)})</option>`).join("");
             return `<select class="freq-select-inline report-bo-select" data-report-id="${r.id}"><option value="">--</option>${opts}</select>`;
         }, sortVal: r => r.business_owner || "" },
-        { key: "pbi_refresh_schedule", label: "Schedule", width: COL_W.md, render: r => r.kind === "html"
-            ? `<span style="font-size:0.78rem" title="Schedule of Flow ${esc(r.refresh_flow_name || "(deleted)")}">${esc(r.frequency || "Manual")}</span>`
-            : r.pbi_refresh_schedule ? `<span style="font-size:0.78rem" title="${esc(r.pbi_refresh_schedule)}">${esc(_compactPbiSchedule(r.pbi_refresh_schedule))}</span>` : '-',
-          sortVal: r => r.kind === "html" ? (r.frequency || "") : (r.pbi_refresh_schedule || "") },
-        { key: "pbi_last_refresh_at", label: "Last Refresh", width: COL_W.md, render: r => r.kind === "html"
-            ? (r.last_refresh_at ? `<span title="${formatDate(r.last_refresh_at)} · ${esc(r.last_refresh_status || "")}">${timeAgo(r.last_refresh_at)}${r.last_refresh_status && r.last_refresh_status !== "succeeded" ? ` <span class="badge badge-red">${esc(r.last_refresh_status)}</span>` : ""}</span>` : '-')
-            : r.pbi_last_refresh_at ? `<span title="${formatDate(r.pbi_last_refresh_at)}">${timeAgo(r.pbi_last_refresh_at)}</span>` : '-',
-          sortVal: r => (r.kind === "html" ? r.last_refresh_at : r.pbi_last_refresh_at) || "" },
+        { key: "frequency", label: "Schedule", width: COL_W.md, render: r =>
+            `<span style="font-size:0.78rem" title="Schedule of Flow ${esc(r.refresh_flow_name || "(deleted)")}">${esc(r.frequency || "Manual")}</span>`,
+          sortVal: r => r.frequency || "" },
+        { key: "last_refresh_at", label: "Last Refresh", width: COL_W.md, render: r =>
+            r.last_refresh_at ? `<span title="${formatDate(r.last_refresh_at)} · ${esc(r.last_refresh_status || "")}">${timeAgo(r.last_refresh_at)}${r.last_refresh_status && r.last_refresh_status !== "succeeded" ? ` <span class="badge badge-red">${esc(r.last_refresh_status)}</span>` : ""}</span>` : '-',
+          sortVal: r => r.last_refresh_at || "" },
         { key: "_lineage", label: "Lineage", width: COL_W.xs, filterable: false, sortable: false, render: r =>
             `<button class="btn-table-link btn-lineage" data-lineage-report="${r.id}" title="View lineage diagram" onclick="event.stopPropagation()">View</button>` },
         _archiveColDef("report"),
     ];
 
     const active = reports.filter(r => !r.archived);
-    const htmlCount = active.filter(r => r.kind === "html").length;
     const healthy = active.filter(r => r.status === "healthy").length;
     const atRisk = active.filter(r => r.status !== "healthy" && r.status !== "unknown").length;
-    const overdue = active.filter(r => _isPbiOverdue(r)).length;
     const unknown = active.filter(r => r.status === "unknown").length;
     const governanceGaps = active.filter(r => !r.owner || !r.business_owner || _reportDocPct(r.id, docMap) < 100).length;
     window._incompleteReportDocCount = active.filter(r => _reportDocPct(r.id, docMap) < 100).length;
@@ -3473,16 +2057,15 @@ async function renderReports() {
         <div class="reports-wide-section">
             <div class="page-header">
                 <h1>Reports</h1>
-                <span class="subtitle">${active.length - htmlCount} Power BI reports${htmlCount ? ` and ${htmlCount} HTML report${htmlCount === 1 ? "" : "s"}` : ""} - data: ${healthy} healthy, ${atRisk} need attention, ${unknown} unknown - governance: ${governanceGaps} incomplete${overdue ? ` - <span style="color:var(--red)">${overdue} overdue</span>` : ''}</span>
+                <span class="subtitle">${active.length} report${active.length === 1 ? "" : "s"} - data: ${healthy} healthy, ${atRisk} need attention, ${unknown} unknown - governance: ${governanceGaps} incomplete</span>
                 ${_archiveToggleHtml("reports")}
-                <button class="btn-outline" id="btn-pbi-sync" style="font-size:0.78rem">Sync PBI</button>
-                <button class="btn-outline" id="btn-pbi-usage-sync" style="font-size:0.78rem">Sync Usage</button>
-                <span class="info-tip-wrap"><span class="info-tip-icon">?</span><span class="info-tip-box">PBI Status checks if a report's last refresh matches its schedule cadence.<br><br><strong>Overdue thresholds</strong><br>Daily (7/week): 2 days<br>Business days (5/week): ~2.5 days<br>3x/week: ~3.5 days<br>2x/week: ~4.5 days<br>Weekly (1/week): 8 days<br><br>Overdue reports generate alerts automatically.</span></span>
                 <button class="btn-outline" id="btn-generate-all-docs" style="font-size:0.78rem" ${window._incompleteReportDocCount ? "" : "disabled"}>Generate Missing Docs (${window._incompleteReportDocCount})</button>
                 <button class="btn-export" onclick="exportTableCSV('dt-reports','reports.csv')">Export CSV</button>
             </div>
 
-            ${dataTable("dt-reports", cols, reports, { onRowClick: showReportDetail })}
+            ${reports.length
+                ? dataTable("dt-reports", cols, reports, { onRowClick: showReportDetail })
+                : '<div class="empty-state">No reports yet. A report appears here when a Flow that refreshes an HTML report is saved. <a href="#flows">Open Flows</a></div>'}
         </div>
     `;
 }
@@ -3535,52 +2118,6 @@ function bindReportsPage() {
     });
     _bindArchiveButtons(() => navigate("reports"));
 
-    // Sync PBI button - launches PS1 in user's session, then polls for results
-    const btnPbi = document.getElementById("btn-pbi-sync");
-    if (btnPbi) {
-        btnPbi.addEventListener("click", async () => {
-            btnPbi.disabled = true;
-            btnPbi.textContent = "Launching...";
-            try {
-                const result = await apiPost("/api/scanner/pbi-sync");
-                if (result.status === "launched") {
-                    toast(result.message || "PBI sync launched");
-                    btnPbi.textContent = "Waiting for sync...";
-                    // Poll until the PS1 script POSTs back (check updated_at on reports)
-                    let attempts = 0;
-                    const poll = setInterval(async () => {
-                        attempts++;
-                        if (attempts > 60) { // 2 minutes max
-                            clearInterval(poll);
-                            btnPbi.disabled = false;
-                            btnPbi.textContent = "Sync PBI";
-                            return;
-                        }
-                        try {
-                            const reports = await api("/api/reports");
-                            const hasPbi = reports.some(r => r.pbi_refresh_status);
-                            if (hasPbi && attempts > 3) {
-                                clearInterval(poll);
-                                toast("PBI sync complete - refreshing reports");
-                                btnPbi.disabled = false;
-                                btnPbi.textContent = "Sync PBI";
-                                navigate("reports");
-                            }
-                        } catch (_) {}
-                    }, 2000);
-                } else {
-                    toast("PBI sync: " + (result.message || result.status));
-                    btnPbi.disabled = false;
-                    btnPbi.textContent = "Sync PBI";
-                }
-            } catch (err) {
-                toast("PBI sync failed: " + err.message);
-                btnPbi.disabled = false;
-                btnPbi.textContent = "Sync PBI";
-            }
-        });
-    }
-
     // Generate All Docs button
     const btnGenDocs = document.getElementById("btn-generate-all-docs");
     if (btnGenDocs) {
@@ -3606,238 +2143,6 @@ function bindReportsPage() {
             }
         });
     }
-
-    // Sync Usage button
-    const btnUsage = document.getElementById("btn-pbi-usage-sync");
-    if (btnUsage) {
-        btnUsage.addEventListener("click", async () => {
-            btnUsage.disabled = true;
-            btnUsage.textContent = "Launching...";
-            try {
-                const result = await apiPost("/api/scanner/pbi-usage-sync");
-                if (result.status === "launched") {
-                    toast(result.message || "Usage sync launched");
-                    btnUsage.textContent = "Syncing...";
-                    let attempts = 0;
-                    const poll = setInterval(async () => {
-                        attempts++;
-                        if (attempts > 90) {
-                            clearInterval(poll);
-                            btnUsage.disabled = false;
-                            btnUsage.textContent = "Sync Usage";
-                            return;
-                        }
-                        try {
-                            const days = await api("/api/scanner/pbi-usage-days");
-                            if (days.length > 0 && attempts > 5) {
-                                clearInterval(poll);
-                                toast("Usage sync complete - refreshing");
-                                btnUsage.disabled = false;
-                                btnUsage.textContent = "Sync Usage";
-                                navigate("reports");
-                            }
-                        } catch (_) {}
-                    }, 2000);
-                } else if (result.status === "completed" || result.status === "unchanged") {
-                    toast(result.message || "Usage sync complete");
-                    btnUsage.disabled = false;
-                    btnUsage.textContent = "Sync Usage";
-                    navigate("reports");
-                } else {
-                    toast("Usage sync: " + (result.message || result.status));
-                    btnUsage.disabled = false;
-                    btnUsage.textContent = "Sync Usage";
-                }
-            } catch (err) {
-                toast("Usage sync failed: " + err.message);
-                btnUsage.disabled = false;
-                btnUsage.textContent = "Sync Usage";
-            }
-        });
-    }
-}
-
-function _pbiDeviceFlowHtml(flow) {
-    if (!flow) return "";
-    if (flow.status === "pending") {
-        return `
-            <div style="border:1px solid var(--border);border-radius:6px;padding:0.75rem 0.9rem;margin:0.6rem 0">
-                <div style="font-size:0.82rem;margin-bottom:0.45rem">Sign in from <strong>any device</strong> (your laptop or phone works - the server desktop is not needed):</div>
-                <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
-                    <a href="${esc(flow.verification_uri || "https://microsoft.com/devicelogin")}" target="_blank" rel="noopener">${esc(flow.verification_uri || "https://microsoft.com/devicelogin")}</a>
-                    <code style="font-size:1.05rem;letter-spacing:0.12em;padding:0.2rem 0.55rem;border:1px solid var(--border);border-radius:4px">${esc(flow.user_code || "")}</code>
-                    <button class="btn-outline" style="font-size:0.72rem" onclick="navigator.clipboard && navigator.clipboard.writeText('${esc(flow.user_code || "")}')">Copy code</button>
-                    <span id="pbi-flow-note" style="color:var(--text-dim);font-size:0.78rem">Waiting for the sign-in to complete...</span>
-                </div>
-            </div>`;
-    }
-    if (flow.status === "failed" || flow.status === "expired") {
-        return `<div class="pbi-sync-warning">${esc(flow.message || "Sign-in did not complete.")}</div>`;
-    }
-    return "";
-}
-
-function _watchPbiDeviceFlow() {
-    if (window._pbiFlowPoll) clearInterval(window._pbiFlowPoll);
-    window._pbiFlowPoll = setInterval(async () => {
-        const box = document.getElementById("pbi-connect-box");
-        if (!box) { clearInterval(window._pbiFlowPoll); return; }
-        try {
-            const status = await api("/api/scanner/pbi-auth/status");
-            const flow = status.device_flow;
-            if (!flow || flow.status === "pending") return;
-            clearInterval(window._pbiFlowPoll);
-            if (flow.status === "completed") {
-                toast(`Power BI connected as ${status.account || "saved account"} - syncs now run headless`);
-            } else {
-                toast(flow.message || "Power BI sign-in did not complete");
-            }
-            navigate("scanner");
-        } catch (_) {}
-    }, 4000);
-}
-
-async function renderScanner() {
-    const [runs, probeRuns, pbiStatus, scannerJobs] = await Promise.all([
-        api("/api/scanner/runs"),
-        api("/api/scanner/probe/runs"),
-        api("/api/scanner/pbi-sync/status").catch(() => null),
-        api("/api/scanner/jobs").catch(() => []),
-    ]);
-    const lastRun = runs.length > 0 ? runs[0] : null;
-    const lastProbe = probeRuns.length > 0 ? probeRuns[0] : null;
-    const refreshStatus = pbiStatus?.refresh || {};
-    const latestPbiSuccess = refreshStatus.latest_success;
-    const latestPbiAttempt = refreshStatus.latest_attempt;
-    const pbiFresh = refreshStatus.freshness?.fresh;
-    const rdpGuard = pbiStatus?.rdp_guard;
-    const pendingPbiSync = pbiStatus?.pending;
-    const auth = pbiStatus?.auth || {};
-    const authMode = pbiStatus?.auth_mode || "interactive";
-    const isInteractiveMode = authMode === "interactive";
-    const modeLabel = authMode === "service_principal" ? "Service principal"
-        : authMode === "cached_account" ? "Saved Microsoft account (headless)"
-        : "Interactive window (fallback)";
-    const latestPbiAttemptMessage = latestPbiAttempt?.message || "";
-    const pbiAttemptWarning = ["failed", "stopped", "pending"].includes(latestPbiAttempt?.status) && latestPbiAttemptMessage
-        ? `<div class="pbi-sync-warning">${esc(latestPbiAttemptMessage)}</div>`
-        : "";
-    const pendingPbiWarning = pendingPbiSync
-        ? `<div class="pbi-sync-warning">Pending Power BI sync: ${esc(pendingPbiSync.message || "waiting for an interactive desktop")}</div>`
-        : "";
-    const rdpGuardWarning = isInteractiveMode && rdpGuard && !rdpGuard.ready
-        ? `<div class="pbi-sync-warning">${esc(rdpGuard.message || "RDP console guard is not ready.")}</div>`
-        : "";
-    const reconnectWarning = auth.reconnect_required
-        ? `<div class="pbi-sync-warning">${esc(auth.message || "The saved Power BI sign-in expired - use Connect Power BI.")}</div>`
-        : "";
-    const connectHint = isInteractiveMode && !auth.connected
-        ? `<div class="pbi-sync-warning">Syncs currently need a visible sign-in window on the server desktop. Click Connect Power BI once to switch to headless sync that also works while the PC is locked.</div>`
-        : "";
-    const pbiStatusBadge = !pbiStatus
-        ? '<span class="badge badge-muted">Unknown</span>'
-        : pbiFresh
-            ? '<span class="badge badge-green">Fresh</span>'
-            : '<span class="badge badge-red">Stale</span>';
-    const authButtons = authMode === "service_principal" ? "" : `
-        ${!auth.connected || auth.reconnect_required ? '<button id="btn-pbi-connect" class="btn-outline" style="font-size:0.78rem">Connect Power BI</button>' : ""}
-        ${auth.connected ? '<button id="btn-pbi-disconnect" class="btn-outline" style="font-size:0.78rem">Disconnect account</button>' : ""}
-    `;
-    const pbiSyncMeta = pbiStatus ? `
-        <div class="section pbi-sync-status">
-            <h2>Power BI Sync</h2>
-            <div class="pbi-sync-facts">
-                <span>${pbiStatusBadge}</span>
-                <span>Mode: <strong>${modeLabel}</strong></span>
-                ${auth.connected ? `<span>Account: <strong>${esc(auth.account || "saved account")}</strong>${auth.reconnect_required ? ' <span class="badge badge-red">Reconnect needed</span>' : ""}</span>` : ""}
-                <span>Last success: <strong>${latestPbiSuccess?.finished_at ? timeAgo(latestPbiSuccess.finished_at) : "never"}</strong></span>
-                <span>Last attempt: <strong>${latestPbiAttempt?.status || "none"}</strong>${latestPbiAttempt?.started_at ? ` ${timeAgo(latestPbiAttempt.started_at)}` : ""}</span>
-                ${pendingPbiSync ? `<span>Pending: <strong>Yes</strong>${pendingPbiSync.updated_at ? ` ${timeAgo(pendingPbiSync.updated_at)}` : ""}</span>` : ""}
-                ${isInteractiveMode && rdpGuard ? `<span>RDP guard: <strong>${rdpGuard.ready ? "Ready" : "Not ready"}</strong></span>` : ""}
-                ${authButtons}
-            </div>
-            <div id="pbi-connect-box">${_pbiDeviceFlowHtml(auth.device_flow)}</div>
-            ${refreshStatus.freshness?.reason ? `<div class="pbi-sync-warning">${esc(refreshStatus.freshness.reason)}</div>` : ""}
-            ${reconnectWarning}
-            ${connectHint}
-            ${pbiAttemptWarning}
-            ${pendingPbiWarning}
-            ${rdpGuardWarning}
-        </div>
-    ` : "";
-
-    return `
-        <div class="page-header">
-            <h1>Scanner</h1>
-            <span class="subtitle">Scan Power BI reports to detect sources and track changes</span>
-        </div>
-
-        <div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:1.25rem">
-            <button id="btn-scan">Run Scan Now</button>
-            <button id="btn-probe" class="btn-outline">Probe Sources</button>
-            <button id="btn-diagnose" class="btn-outline">Diagnose</button>
-            <button id="btn-stop-pbi-sync" class="btn-outline btn-danger-outline">Stop Refresh Work</button>
-            <span style="color:var(--text-dim);font-size:0.78rem">
-                ${lastRun ? `Last scan: ${timeAgo(lastRun.started_at)} ${_scanRunStatusHtml(lastRun)}` : "No scans yet"}
-                ${lastProbe ? ` · Last probe: ${timeAgo(lastProbe.started_at)}` : ""}
-            </span>
-        </div>
-
-        <div id="diagnose-panel" style="display:none"></div>
-
-        <div class="section scanner-work-section">
-            <h2>Current Scanner Work <span class="scanner-live-label">Live</span></h2>
-            <div id="scanner-work-status" data-active-count="${scannerJobs.filter(job => job.active).length}">
-                ${_scannerJobsHtml(scannerJobs)}
-            </div>
-        </div>
-
-        ${pbiSyncMeta}
-
-        ${lastRun && lastRun.log ? `
-            <div class="section">
-                <h2 class="log-toggle" data-target="scan-log-body" style="cursor:pointer;user-select:none">Last Scan Log <span style="font-size:0.72rem;font-weight:400;color:var(--text-dim)"> - click to expand</span></h2>
-                <div id="scan-log-body" class="scan-log" style="display:none">${lastRun.log}</div>
-            </div>
-        ` : ""}
-
-        ${lastProbe && lastProbe.log ? `
-            <div class="section">
-                <h2 class="log-toggle" data-target="probe-log-body" style="cursor:pointer;user-select:none">Last Probe Log <span style="font-size:0.72rem;font-weight:400;color:var(--text-dim)"> - click to expand</span></h2>
-                <div id="probe-log-body" class="scan-log" style="display:none">${lastProbe.log}</div>
-            </div>
-        ` : ""}
-
-        <div class="section-grid">
-            <div class="section">
-                <h2>Scan History</h2>
-                ${dataTable("dt-scans", [
-                    { key: "started_at", label: "When", width: COL_W.md, render: r => `<span title="${formatDate(r.started_at)}">${timeAgo(r.started_at)}</span>`, sortVal: r => r.started_at || "" },
-                    { key: "status", label: "Status", width: COL_W.sm, render: r => _scanRunStatusHtml(r) },
-                    { key: "reports_scanned", label: "Reports", width: COL_W.sm, render: r => `${r.reports_scanned ?? "-"}`, sortVal: r => r.reports_scanned ?? 0 },
-                    { key: "sources_found", label: "Sources", width: COL_W.sm, render: r => `${r.sources_found ?? "-"}`, sortVal: r => r.sources_found ?? 0 },
-                    { key: "new_sources", label: "New", width: COL_W.sm, render: r => r.new_sources ? `<span style="color:var(--green)">+${r.new_sources}</span>` : '-', sortVal: r => r.new_sources ?? 0 },
-                ], runs)}
-            </div>
-            <div class="section">
-                <h2>Probe History</h2>
-                ${probeRuns.length > 0 ? dataTable("dt-probes", [
-                    { key: "started_at", label: "When", width: COL_W.md, render: r => `<span title="${formatDate(r.started_at)}">${timeAgo(r.started_at)}</span>`, sortVal: r => r.started_at || "" },
-                    { key: "status", label: "Status", width: COL_W.sm, render: r => statusBadge(r.status) },
-                    { key: "sources_probed", label: "Probed", width: COL_W.sm, render: r => `${r.sources_probed ?? "-"}` },
-                    { key: "fresh", label: "Healthy", width: COL_W.sm, render: r => r.fresh ? `<span style="color:var(--green)">${r.fresh}</span>` : '-' },
-                    { key: "_degraded", label: "Degraded", width: COL_W.sm, render: r => (r.stale || r.outdated) ? `<span style="color:var(--red)">${(r.stale || 0) + (r.outdated || 0)}</span>` : '-', sortVal: r => (r.stale || 0) + (r.outdated || 0) },
-                    { key: "unknown", label: "Unknown", width: COL_W.sm, render: r => r.unknown ? `<span style="color:var(--text-muted)">${r.unknown}</span>` : '-' },
-                    { key: "no_rule", label: "No rule", width: COL_W.sm, render: r => r.no_rule ? `<span style="color:var(--yellow)">${r.no_rule}</span>` : '-' },
-                    { key: "_coverage", label: "Coverage", width: COL_W.sm, render: r => {
-                        const accounted = (r.fresh || 0) + (r.stale || 0) + (r.outdated || 0) + (r.unknown || 0) + (r.no_rule || 0);
-                        const complete = accounted === (r.sources_probed || 0);
-                        return `<span class="badge ${complete ? 'badge-green' : 'badge-yellow'}" title="${complete ? 'Every probe result is accounted for' : 'This historical row predates complete status accounting'}">${accounted}/${r.sources_probed || 0}</span>`;
-                    }, sortVal: r => (r.fresh || 0) + (r.stale || 0) + (r.outdated || 0) + (r.unknown || 0) + (r.no_rule || 0) },
-                ], probeRuns) : '<div class="empty-state">No probes yet. Click "Probe Sources" to check freshness.</div>'}
-            </div>
-        </div>
-    `;
 }
 
 function _scannerModuleState(run) {
@@ -3914,21 +2219,7 @@ function _scannerModuleHistoryHtml(runs) {
     </div>`).join("");
 }
 
-function _scannerPbiControls(pbiStatus) {
-    const auth = pbiStatus?.auth || {};
-    const mode = pbiStatus?.auth_mode === "service_principal" ? "Service principal"
-        : pbiStatus?.auth_mode === "cached_account" ? "Saved Microsoft account" : "Interactive fallback";
-    if (!pbiStatus) return '<div class="scanner-module-note">Connection status unavailable.</div>';
-    return `<div class="scanner-module-connection">
-        <span>Connection: <strong>${esc(mode)}</strong></span>
-        ${auth.connected ? `<span>${esc(auth.account || "Connected account")}</span>` : '<span>Not connected for headless runs</span>'}
-        ${pbiStatus.auth_mode !== "service_principal" && (!auth.connected || auth.reconnect_required) ? '<button id="btn-pbi-connect" class="btn-sm btn-outline">Connect Power BI</button>' : ""}
-        ${pbiStatus.auth_mode !== "service_principal" && auth.connected ? '<button id="btn-pbi-disconnect" class="btn-sm btn-outline">Disconnect</button>' : ""}
-        <span id="pbi-connect-box">${_pbiDeviceFlowHtml(auth.device_flow)}</span>
-    </div>`;
-}
-
-function _scannerModuleCard(module, laneBusy, pbiStatus) {
+function _scannerModuleCard(module, laneBusy) {
     const run = module.current_run || module.last_run;
     const details = run?.details || {};
     const status = String(run?.display_status || run?.status || "");
@@ -3951,7 +2242,6 @@ function _scannerModuleCard(module, laneBusy, pbiStatus) {
         </dl>
         <div class="scanner-module-counts">${esc(_scannerCounts(details))}</div>
         ${showSummary ? `<div class="scanner-module-diagnostic scanner-module-impact-${esc(diagnostic?.health_impact || "none")}" role="status">${esc(diagnostic?.operator_summary || run.summary || "No result explanation was recorded.")}</div>` : ""}
-        ${module.key === "power_bi_metadata" ? _scannerPbiControls(pbiStatus) : ""}
         ${_scannerDiagnosticDetailsHtml(run)}
         <details class="scanner-module-history" data-module-key="${esc(module.key)}"><summary>Recent runs</summary><div class="scanner-module-history-body">Open to load recent runs.</div></details>
         <div class="scanner-module-actions"><button type="button" class="btn-outline btn-run-module" data-module-key="${esc(module.key)}" ${laneBusy ? "disabled" : ""}>${module.current_run ? "Running…" : "Run module"}</button></div>
@@ -3966,9 +2256,9 @@ function _scannerAccordion(id, label, content) {
 }
 
 async function renderScannerAdmin() {
-    const [modulePayload, runs, probeRuns, pbiStatus, scannerJobs, schedule, notifications] = await Promise.all([
+    const [modulePayload, runs, probeRuns, scannerJobs, schedule, notifications] = await Promise.all([
         api("/api/scanner/modules"), api("/api/scanner/runs"), api("/api/scanner/probe/runs"),
-        api("/api/scanner/pbi-sync/status").catch(() => null), api("/api/scanner/jobs").catch(() => []),
+        api("/api/scanner/jobs").catch(() => []),
         api("/api/system/refresh-schedule"), api("/api/scanner/notification-settings"),
     ]);
     const modules = modulePayload.modules || [];
@@ -3982,7 +2272,6 @@ async function renderScannerAdmin() {
     const scanHistory = runs.length ? dataTable("dt-scans", [
         { key: "started_at", label: "When", width: COL_W.md, render: r => `<span title="${formatDate(r.started_at)}">${timeAgo(r.started_at)}</span>` },
         { key: "status", label: "Status", width: COL_W.sm, render: r => _scanRunStatusHtml(r) },
-        { key: "reports_scanned", label: "Reports", width: COL_W.sm },
         { key: "sources_found", label: "Sources", width: COL_W.sm },
         { key: "changed_queries", label: "Changes", width: COL_W.sm },
     ], runs) : '<div class="empty-state">No full scans have been recorded.</div>';
@@ -4003,8 +2292,8 @@ async function renderScannerAdmin() {
             <div class="scanner-summary-actions"><button id="btn-save-refresh-schedule" class="btn-outline">Save schedule</button><button id="btn-scan" ${laneBusy ? "disabled" : ""}>Run full refresh</button></div>
         </section>
         <section class="scanner-notifications section"><div><h2>Failure notifications</h2><p>Send one consolidated email when a full refresh fails, or one email when a standalone module fails or stalls.</p></div><label><span>Recipient email addresses</span><textarea id="scanner-notification-recipients" rows="2" placeholder="name@example.com">${esc((notifications.recipients || []).join("\n"))}</textarea></label><div><button id="btn-save-scanner-notifications" class="btn-outline">Save recipients</button><button id="btn-test-scanner-notifications" class="btn-outline" ${(notifications.recipients || []).length ? "" : "disabled"}>Send test email</button></div></section>
-        ${laneBusy ? `<section class="scanner-active-banner" aria-live="polite"><div><strong>Scanner work is active</strong><div id="scanner-work-status" data-active-count="${activeJobs.length}">${_scannerJobsHtml(scannerJobs)}</div></div><button id="btn-stop-pbi-sync" class="btn-outline btn-danger-outline">Stop refresh work</button></section>` : ""}
-        <div class="scanner-module-grid">${modules.map(module => _scannerModuleCard(module, laneBusy, pbiStatus)).join("")}</div>
+        ${laneBusy ? `<section class="scanner-active-banner" aria-live="polite"><div><strong>Scanner work is active</strong><div id="scanner-work-status" data-active-count="${activeJobs.length}">${_scannerJobsHtml(scannerJobs)}</div></div><button id="btn-stop-scanner" class="btn-outline btn-danger-outline">Stop refresh work</button></section>` : ""}
+        <div class="scanner-module-grid">${modules.map(module => _scannerModuleCard(module, laneBusy)).join("")}</div>
         ${_scannerAccordion("scanner-scan-history", "Scan history", scanHistory)}
         ${_scannerAccordion("scanner-probe-history", "Probe history", probeHistory)}`;
 }
@@ -4178,7 +2467,6 @@ async function renderActionsContent() {
                         <div class="action-title">${assetTitle}</div>
                         <div class="action-meta">
                             ${actionTypeBadge(a.type)}
-                            <span title="Views in the last 30 days">Views ${fmtInt(a.impact_views_30d || 0)}</span>
                             <select class="action-owner-select" data-action-id="${a.id}">
                                 <option value=""${!currentOwner ? ' selected' : ''}>Unassigned</option>
                                 ${owners.map(o => `<option value="${esc(o)}"${o === currentOwner ? ' selected' : ''}>${esc(o)}</option>`).join("")}
@@ -4458,131 +2746,11 @@ async function renderChangelog() {
         `;
     }).join("");
 
-    const flowchart = `
-        <div class="flowchart-wrap">
-            <div class="flowchart-title">Data Governance Pipeline</div>
-            <div class="flowchart-sub">Hover each step for details</div>
-            <div class="fc-pipeline">
-                <div class="fc-col">
-                    <div class="fc-tip"><b>Data Input</b>.pbix report files and TMDL exports from the shared network folder.</div>
-                    <div class="fc-ico">
-                        <svg viewBox="0 0 34 34" fill="none">
-                            <rect x="22" y="4" width="5" height="26" rx="2.5" fill="#F2C811"/>
-                            <rect x="14.5" y="10" width="5" height="20" rx="2.5" fill="#E8A40A"/>
-                            <rect x="7" y="16" width="5" height="14" rx="2.5" fill="#DA9508"/>
-                        </svg>
-                    </div>
-                    <div class="fc-lbl">Power BI</div>
-                </div>
-                <div class="fc-harr"></div>
-                <div class="fc-col">
-                    <div class="fc-tip"><b>Python Scanner</b>Opens each report, extracts all data sources, deduplicates across reports, detects changes.</div>
-                    <div class="fc-ico">
-                        <svg viewBox="0 0 34 34" fill="none">
-                            <path d="M16.9 4C11.5 4 11.8 6.4 11.8 6.4v2.5h5.3v.8H9.6S5.5 9.2 5.5 14.7s3.6 5.3 3.6 5.3h2.1v-2.5s-.1-3.6 3.5-3.6h5.1s3.4.1 3.4-3.3V6.9S23.7 4 16.9 4Zm-2.8 1.7c.5 0 1 .4 1 1s-.4 1-1 1c-.5 0-1-.4-1-1s.5-1 1-1Z" fill="#3776AB"/>
-                            <path d="M17.1 30c5.4 0 5.1-2.4 5.1-2.4v-2.5h-5.3v-.8h7.5s4.1.5 4.1-5c0-5.5-3.6-5.3-3.6-5.3h-2.1v2.5s.1 3.6-3.5 3.6h-5.1s-3.4-.1-3.4 3.3v3.7S10.3 30 17.1 30Zm2.8-1.7c-.5 0-1-.4-1-1s.4-1 1-1 1 .4 1 1-.5 1-1 1Z" fill="#FFD43B"/>
-                        </svg>
-                    </div>
-                    <div class="fc-lbl">Scanner</div>
-                    <div class="fc-branch">
-                        <div class="fc-vline"></div>
-                        <div class="fc-vtag">discovers</div>
-                        <div class="fc-chips">
-                            <div class="fc-chip"><svg viewBox="0 0 24 24" fill="none" stroke="#86868b" stroke-width="1.5"><path d="M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v4.875c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375"/></svg>SQL Server</div>
-                            <div class="fc-chip"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="6" stroke="#336791" stroke-width="1.5"/><path d="M12 6v12" stroke="#336791" stroke-width="1"/></svg>PostgreSQL</div>
-                            <div class="fc-chip"><svg viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="2" stroke="#217346" stroke-width="1.5"/><path d="M8 8h8M8 12h8M8 16h5" stroke="#217346" stroke-width="1"/></svg>Excel</div>
-                            <div class="fc-chip"><svg viewBox="0 0 24 24" fill="none" stroke="#86868b" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>CSV</div>
-                        </div>
-                    </div>
-                </div>
-                <div class="fc-harr"></div>
-                <div class="fc-col">
-                    <div class="fc-tip"><b>governance.db</b>Single SQLite file. All sources, reports, lineage, alerts, actions, and scan history.</div>
-                    <div class="fc-ico">
-                        <svg viewBox="0 0 34 34" fill="none">
-                            <ellipse cx="17" cy="9" rx="10" ry="4" stroke="#5E5CE6" stroke-width="2" fill="none"/>
-                            <path d="M7 9v16c0 2.2 4.5 4 10 4s10-1.8 10-4V9" stroke="#5E5CE6" stroke-width="2" fill="none"/>
-                            <path d="M7 17c0 2.2 4.5 4 10 4s10-1.8 10-4" stroke="#5E5CE6" stroke-width="1.5" fill="none" opacity="0.4"/>
-                        </svg>
-                    </div>
-                    <div class="fc-lbl">SQLite</div>
-                    <div class="fc-branch">
-                        <div class="fc-vline"></div>
-                        <div class="fc-vtag">stores</div>
-                        <div class="fc-chips">
-                            <div class="fc-chip">Sources</div>
-                            <div class="fc-chip">Reports</div>
-                            <div class="fc-chip">Lineage</div>
-                            <div class="fc-chip">History</div>
-                        </div>
-                    </div>
-                </div>
-                <div class="fc-harr"></div>
-                <div class="fc-col">
-                    <div class="fc-tip"><b>Freshness Monitor</b>Checks file dates and database timestamps. Configurable thresholds per source.</div>
-                    <div class="fc-ico">
-                        <svg viewBox="0 0 34 34" fill="none">
-                            <circle cx="17" cy="17" r="12" stroke="#34C759" stroke-width="2" fill="none"/>
-                            <circle cx="17" cy="17" r="1.5" fill="#34C759"/>
-                            <line x1="17" y1="17" x2="17" y2="9" stroke="#34C759" stroke-width="2" stroke-linecap="round"/>
-                            <line x1="17" y1="17" x2="23" y2="20" stroke="#34C759" stroke-width="1.5" stroke-linecap="round"/>
-                        </svg>
-                    </div>
-                    <div class="fc-lbl">Freshness</div>
-                    <div class="fc-branch">
-                        <div class="fc-vline"></div>
-                        <div class="fc-vtag">classifies</div>
-                        <div class="fc-chips">
-                            <div class="fc-chip"><div class="fc-dot fc-dot-g"></div> Fresh</div>
-                            <div class="fc-chip"><div class="fc-dot fc-dot-y"></div> Stale</div>
-                            <div class="fc-chip"><div class="fc-dot fc-dot-r"></div> Outdated</div>
-                        </div>
-                    </div>
-                </div>
-                <div class="fc-harr"></div>
-                <div class="fc-col">
-                    <div class="fc-tip"><b>Alerts &amp; Actions</b>Auto-created for stale/broken sources. Assigned to report owners. Tracked to resolution.</div>
-                    <div class="fc-ico">
-                        <svg viewBox="0 0 34 34" fill="none">
-                            <path d="M25 14a8 8 0 1 0-16 0c0 8-3.5 10-3.5 10h23S25 22 25 14Z" stroke="#FF3B30" stroke-width="2" fill="none"/>
-                            <path d="M19.5 28a2.5 2.5 0 0 1-5 0" stroke="#FF3B30" stroke-width="2" fill="none"/>
-                        </svg>
-                    </div>
-                    <div class="fc-lbl">Alerts</div>
-                    <div class="fc-branch">
-                        <div class="fc-vline"></div>
-                        <div class="fc-vtag">workflow</div>
-                        <div class="fc-chips">
-                            <div class="fc-chip"><div class="fc-dot fc-dot-r"></div> Open</div>
-                            <div class="fc-chip"><div class="fc-dot fc-dot-y"></div> Investigating</div>
-                            <div class="fc-chip"><div class="fc-dot fc-dot-g"></div> Resolved</div>
-                        </div>
-                    </div>
-                </div>
-                <div class="fc-harr"></div>
-                <div class="fc-col">
-                    <div class="fc-tip"><b>Web Dashboard</b>Browser-based panel for the whole team. Health KPIs, lineage maps, alert triage, AI assistant.</div>
-                    <div class="fc-ico">
-                        <svg viewBox="0 0 34 34" fill="none">
-                            <rect x="4" y="4" width="11" height="11" rx="2.5" stroke="#FF9500" stroke-width="2" fill="none"/>
-                            <rect x="19" y="4" width="11" height="11" rx="2.5" stroke="#FF9500" stroke-width="2" fill="none"/>
-                            <rect x="4" y="19" width="11" height="11" rx="2.5" stroke="#FF9500" stroke-width="2" fill="none"/>
-                            <rect x="19" y="19" width="11" height="11" rx="2.5" stroke="#FF9500" stroke-width="2" fill="none"/>
-                        </svg>
-                    </div>
-                    <div class="fc-lbl">Dashboard</div>
-                </div>
-            </div>
-            <div class="fc-foot">governance.db is the only file to back up</div>
-        </div>
-    `;
-
     return `
         <div class="page-header">
             <h1>Changelog</h1>
             <span class="subtitle">${entries.length} updates</span>
         </div>
-        ${flowchart}
         <div class="changelog-list">${rows || '<div style="color:var(--text-muted)">No changelog entries found.</div>'}</div>
     `;
 }
@@ -4635,22 +2803,6 @@ function _renderCreateForm(entity) {
                 <div class="create-checkbox-list" id="cf-report-list">${reportCheckboxes || '<span style="color:var(--text-dim)">No reports available</span>'}</div>
             </div>
         `;
-    } else if (entity === 'report') {
-        fields = `
-            <div class="create-field"><label>Name <span class="required">*</span></label>
-                <input type="text" id="cf-name" placeholder="e.g. Weekly Sales Report" required></div>
-            <div class="create-field"><label>Report Owner</label>
-                <select id="cf-owner"><option value="">Choose...</option>${ownerOpts}</select></div>
-            <div class="create-field"><label>Business Owner</label>
-                <select id="cf-business_owner"><option value="">Choose...</option>${ownerOpts}</select></div>
-            <div class="create-field"><label>Frequency</label>
-                <span class="freq-pair-create">
-                    <select id="cf-freq-type"><option value="">--</option><option value="Weekly">Weekly</option><option value="Monthly">Monthly</option></select>
-                    <select id="cf-freq-detail" style="display:none"><option value="">--</option></select>
-                </span></div>
-            <div class="create-field"><label>Power BI URL</label>
-                <input type="url" id="cf-powerbi_url" placeholder="https://app.powerbi.com/..."></div>
-        `;
     } else if (entity === 'upstream') {
         const codeOpts = (opts.upstream_codes || []).map(c => `<option value="${c}">${c}</option>`).join('');
         fields = `
@@ -4663,7 +2815,7 @@ function _renderCreateForm(entity) {
         `;
     }
 
-    const entityLabels = { source: 'Data Source', report: 'Report', upstream: 'Upstream System' };
+    const entityLabels = { source: 'Data Source', upstream: 'Upstream System' };
     return `
         <div class="create-form">
             <h2>New ${entityLabels[entity]}</h2>
@@ -4697,13 +2849,6 @@ async function _handleCreateSubmit(e) {
         body.upstream_id = upId ? parseInt(upId) : null;
         const reportIds = [...document.querySelectorAll('.cf-report-cb:checked')].map(cb => parseInt(cb.value));
         body.report_ids = reportIds.length > 0 ? reportIds : null;
-    } else if (entity === 'report') {
-        body.owner = document.getElementById('cf-owner')?.value || null;
-        body.business_owner = document.getElementById('cf-business_owner')?.value || null;
-        const fType = document.getElementById('cf-freq-type')?.value;
-        const fDetail = document.getElementById('cf-freq-detail')?.value;
-        body.frequency = (fType && fDetail) ? `${fType} - ${fDetail}` : null;
-        body.powerbi_url = document.getElementById('cf-powerbi_url')?.value || null;
     } else if (entity === 'upstream') {
         const code = document.getElementById('cf-code')?.value;
         if (!code) { toast('Code is required'); return; }
@@ -4745,7 +2890,6 @@ async function renderCreate() {
 
     const assetsContent = `
         <div class="create-type-selector">
-            <button class="create-type-btn" data-entity="report">Report</button>
             <button class="create-type-btn" data-entity="source">Data Source</button>
             <button class="create-type-btn" data-entity="upstream">Upstream System</button>
         </div>
@@ -4771,7 +2915,7 @@ async function renderCreate() {
     return `
         <div class="page-header">
             <h1>Create Artifacts</h1>
-            <span class="subtitle">Manually add reports, sources and upstream systems</span>
+            <span class="subtitle">Manually add sources and upstream systems</span>
         </div>
 
         ${assetsContent}
@@ -4786,15 +2930,6 @@ function bindCreatePage() {
             const container = document.getElementById('create-form-container');
             container.innerHTML = _renderCreateForm(btn.dataset.entity);
             document.getElementById('btn-create-submit').addEventListener('click', _handleCreateSubmit);
-            // Wire linked frequency dropdowns in create form
-            const cfType = document.getElementById('cf-freq-type');
-            const cfDetail = document.getElementById('cf-freq-detail');
-            if (cfType && cfDetail) {
-                cfType.addEventListener('change', () => {
-                    cfDetail.innerHTML = _freqDetailOpts(cfType.value, "");
-                    cfDetail.style.display = cfType.value ? "" : "none";
-                });
-            }
             document.getElementById('btn-create-cancel').addEventListener('click', () => {
                 container.innerHTML = '';
                 document.querySelectorAll('.create-type-btn').forEach(b => b.classList.remove('active'));
@@ -4843,8 +2978,6 @@ function bindCreatePage() {
             let entity;
             if (type === 'source') {
                 entity = await api(`/api/sources/${id}`);
-            } else if (type === 'report') {
-                entity = await api(`/api/reports/${id}`);
             } else if (type === 'upstream') {
                 const upstreams = await api('/api/schedules/upstream-systems');
                 entity = upstreams.find(u => u.id === parseInt(id));
@@ -4890,26 +3023,6 @@ function _showEditForm(type, id, entity) {
             <div class="create-field"><label>Upstream System</label>
                 <select id="cf-upstream_id"><option value="">None</option>${upOpts}</select></div>
         `;
-    } else if (type === 'report') {
-        const boOpts = (opts.owners || []).map(o => `<option value="${o}" ${entity.business_owner === o ? 'selected' : ''}>${o}</option>`).join('');
-        const editFreq = entity.frequency || "";
-        const editType = editFreq.startsWith("Monthly") ? "Monthly" : editFreq.startsWith("Weekly") ? "Weekly" : "";
-        const editDetail = editFreq.replace(/^(Weekly|Monthly) - /, "");
-        fields = `
-            <div class="create-field"><label>Name <span class="required">*</span></label>
-                <input type="text" id="cf-name" value="${esc(entity.name)}" required></div>
-            <div class="create-field"><label>Report Owner</label>
-                <select id="cf-owner"><option value="">Choose...</option>${ownerOpts}</select></div>
-            <div class="create-field"><label>Business Owner</label>
-                <select id="cf-business_owner"><option value="">Choose...</option>${boOpts}</select></div>
-            <div class="create-field"><label>Frequency</label>
-                <span class="freq-pair-create">
-                    <select id="cf-freq-type"><option value="">--</option><option value="Weekly"${editType === "Weekly" ? " selected" : ""}>Weekly</option><option value="Monthly"${editType === "Monthly" ? " selected" : ""}>Monthly</option></select>
-                    <select id="cf-freq-detail" ${!editType ? 'style="display:none"' : ""}>${_freqDetailOpts(editType, editDetail)}</select>
-                </span></div>
-            <div class="create-field"><label>Power BI URL</label>
-                <input type="url" id="cf-powerbi_url" value="${entity.powerbi_url || ''}"></div>
-        `;
     } else if (type === 'upstream') {
         const codeOpts = (opts.upstream_codes || []).map(c => `<option value="${c}" ${entity.code === c ? 'selected' : ''}>${c}</option>`).join('');
         fields = `
@@ -4922,7 +3035,7 @@ function _showEditForm(type, id, entity) {
         `;
     }
 
-    const entityLabels = { source: 'Data Source', report: 'Report', upstream: 'Upstream System' };
+    const entityLabels = { source: 'Data Source', upstream: 'Upstream System' };
     container.innerHTML = `
         <div class="create-form">
             <h2>Edit ${entityLabels[type]}</h2>
@@ -4934,16 +3047,6 @@ function _showEditForm(type, id, entity) {
         </div>
     `;
     container.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-    // Wire linked frequency dropdowns in edit form
-    const efType = document.getElementById('cf-freq-type');
-    const efDetail = document.getElementById('cf-freq-detail');
-    if (efType && efDetail) {
-        efType.addEventListener('change', () => {
-            efDetail.innerHTML = _freqDetailOpts(efType.value, "");
-            efDetail.style.display = efType.value ? "" : "none";
-        });
-    }
 
     document.getElementById('btn-edit-submit').addEventListener('click', async (e) => {
         const entType = e.target.dataset.entity;
@@ -4960,14 +3063,6 @@ function _showEditForm(type, id, entity) {
             body.tags = document.getElementById('cf-tags')?.value || null;
             const upId = document.getElementById('cf-upstream_id')?.value;
             body.upstream_id = upId ? parseInt(upId) : null;
-        } else if (entType === 'report') {
-            body.name = document.getElementById('cf-name')?.value || null;
-            body.owner = document.getElementById('cf-owner')?.value || null;
-            body.business_owner = document.getElementById('cf-business_owner')?.value || null;
-            const efType = document.getElementById('cf-freq-type')?.value;
-            const efDetail = document.getElementById('cf-freq-detail')?.value;
-            body.frequency = (efType && efDetail) ? `${efType} - ${efDetail}` : null;
-            body.powerbi_url = document.getElementById('cf-powerbi_url')?.value || null;
         } else if (entType === 'upstream') {
             body.name = document.getElementById('cf-name')?.value || null;
             body.code = document.getElementById('cf-code')?.value || null;
@@ -5199,8 +3294,8 @@ function bindDataQualityPage() {
 
 function _emailFixLinks(alert) {
     const reportLinks = (alert.report_links || [])
-        .filter(r => r.powerbi_url)
-        .map(r => `<a href="${esc(r.powerbi_url)}" target="_blank" rel="noopener">Power BI: ${esc(r.report_name)}</a>`);
+        .filter(r => r.site_url)
+        .map(r => `<a href="${esc(r.site_url)}" target="_blank" rel="noopener">Report: ${esc(r.report_name)}</a>`);
     const sourceLinks = (alert.source_links || [])
         .filter(s => s.folder_path)
         .map(s => ({ ...s, label: s.link_label || "Source Folder" }))
@@ -5237,7 +3332,6 @@ function _emailAiAssessmentText(alert) {
 }
 
 function _emailAlertLine(alert) {
-    const views = Number(alert.impact_views_30d || 0).toLocaleString();
     const degradedSince = formatDateOnly(alert.degraded_since || alert.created_at);
     const nextAction = _emailNextAction(alert);
     const assessment = _emailAiAssessmentText(alert);
@@ -5255,13 +3349,11 @@ function _emailAlertLine(alert) {
         <td>
             <div class="email-alert-title"><strong>${esc(alert.issue_label || alert.type)}</strong></div>
             <div>${esc(alert.asset_name || "Unknown asset")}</div>
-            ${alert.pbi_refresh_error ? `<div class="email-refresh-error"><strong>PBI Refresh Error:</strong> ${esc(alert.pbi_refresh_error)}</div>` : ""}
             ${assessmentHtml}
             <div class="email-next-action"><strong>Next:</strong> ${esc(nextAction)}</div>
             ${links ? `<div class="email-fix-links">${links}</div>` : ""}
         </td>
         <td class="email-degraded-since">${esc(degradedSince)}</td>
-        <td class="email-views">${esc(views)}</td>
     </tr>`;
 }
 
@@ -5335,7 +3427,7 @@ async function renderEmail() {
                 </div>
                 <div class="email-task-preview-wrap">
                     <table class="email-task-preview">
-                        <thead><tr><th>Artifact</th><th>Issue and name</th><th>Degraded since</th><th>Views</th></tr></thead>
+                        <thead><tr><th>Artifact</th><th>Issue and name</th><th>Degraded since</th></tr></thead>
                         <tbody>${previewAlerts}</tbody>
                     </table>
                 </div>
@@ -5471,934 +3563,6 @@ function bindEmailPage() {
 }
 
 
-// ── Power BI email recurrences ──
-
-function _recValidationDetail(item) {
-    const location = (item?.loc || []).filter(part => part !== "body");
-    const fieldLabels = {
-        name: "Recurrence name",
-        report_name: "Power BI report",
-        embed_url: "Power BI embed URL",
-        page_name: "Report page",
-        visual_name: "Table visual",
-        visual_type: "Visual type",
-        owner_name: "Alert owner",
-        recipients: "Recipients",
-        group_column: "Subgroup column",
-        subject_template: "Email subject",
-        alert_message: "Alert message",
-        send_time: "Send time",
-        weekdays: "Weekdays",
-        groups: "Subgroups",
-        rules: "Row rules",
-    };
-    let label = "Recurrence configuration";
-    if (location[0] === "groups" && Number.isInteger(location[1])) {
-        const suffix = location[2] === "display_name" ? "name" : fieldLabels[location[2]] || location[2] || "configuration";
-        label = `Subgroup ${Number(location[1]) + 1} ${suffix}`;
-    } else if (location.length) {
-        label = fieldLabels[location.at(-1)] || String(location.at(-1)).replaceAll("_", " ");
-    }
-    const message = String(item?.msg || item || "Invalid value").replace(/^Value error,\s*/i, "");
-    return `${label}: ${message}`;
-}
-
-async function _recRequest(path, options = {}) {
-    const headers = apiHeaders(options.body ? { "Content-Type": "application/json" } : {});
-    const response = await fetch(path, { ...options, headers });
-    let payload = null;
-    try { payload = await response.json(); } catch (_) { payload = null; }
-    if (!response.ok) {
-        let detail = payload?.detail;
-        if (Array.isArray(detail)) detail = detail.map(_recValidationDetail).join(" ");
-        if (detail && typeof detail === "object") detail = JSON.stringify(detail);
-        throw new Error(detail || `Request failed with status ${response.status}`);
-    }
-    return payload;
-}
-
-function _recDateTime(value) {
-    if (!value) return "-";
-    const parsed = parseAppTimestamp(value);
-    if (Number.isNaN(parsed.getTime())) return value;
-    return new Intl.DateTimeFormat(undefined, {
-        timeZone: "Asia/Dubai",
-        dateStyle: "medium",
-        timeStyle: "short",
-    }).format(parsed);
-}
-
-function _recScheduleText(item) {
-    const time = item.send_time || "08:00";
-    if (item.recurrence === "daily") return `Daily at ${time}`;
-    if (item.recurrence === "weekdays") return `Weekdays at ${time}`;
-    if (item.recurrence === "monthly") return `Monthly on day ${item.month_day || 1} at ${time}`;
-    const days = (item.weekdays || []).map(day => day.slice(0, 3).replace(/^./, c => c.toUpperCase())).join(", ");
-    return `${days || "Mon"} at ${time}`;
-}
-
-function _recStatusHtml(status) {
-    const key = (status || "never run").toLowerCase();
-    const success = ["sent", "drafted"].includes(key);
-    const warning = ["no_rows", "not_sent", "running", "never run"].includes(key);
-    const error = key === "failed";
-    const label = key === "no_rows" ? "No matching rows" : key.replaceAll("_", " ");
-    return `<span class="rec-status${success ? " success" : warning ? " warning" : error ? " error" : ""}">${esc(label)}</span>`;
-}
-
-// A run or preview whose export filled the row limit: the table was cut off.
-// The limit is the one the server exported with, never a hardcoded number.
-function _recExportLimitHtml(detail, exportedRows) {
-    if (!detail?.export_limit_reached) return "";
-    const limit = Number(detail.export_row_limit || exportedRows || 0).toLocaleString();
-    const title = detail.warning || `The table was cut off at the Power BI export limit of ${limit} rows.`;
-    return `<span class="rec-status warning" title="${esc(title)}">Table cut off at ${limit} rows</span>`;
-}
-
-function _recSourceText(item) {
-    return [item.report_name, item.page_display_name || item.page_name, item.visual_title || item.visual_name]
-        .filter(Boolean)
-        .map(esc)
-        .join(" / ");
-}
-
-async function renderRecurrences() {
-    const [status, recurrences] = await Promise.all([
-        _recRequest("/api/recurrences/status"),
-        _recRequest("/api/recurrences"),
-    ]);
-    window._recurrenceStatus = status;
-    window._recurrences = recurrences || [];
-    const runtimeReady = status.cached_account && status.playwright_installed && status.edge_detected;
-    const rows = window._recurrences.map(item => {
-        const enabledGroups = (item.groups || []).filter(group => group.enabled).length;
-        const deliveryLabel = item.delivery_mode === "single"
-            ? "One recipient list"
-            : `${enabledGroups} subgroup${enabledGroups === 1 ? "" : "s"}`;
-        return `
-            <tr data-recurrence-id="${item.id}">
-                <td>
-                    <span class="rec-name">${esc(item.name)}</span>
-                    <span class="rec-meta">${item.enabled ? "Enabled" : "Paused"} - Owner: ${esc(item.owner_name || "Not assigned")}</span>
-                </td>
-                <td><div class="rec-source-path">${_recSourceText(item)}</div></td>
-                <td>
-                    <span class="rec-name">${deliveryLabel}</span>
-                    <span class="rec-meta">${(item.rules || []).length} row rule${(item.rules || []).length === 1 ? "" : "s"}</span>
-                </td>
-                <td>
-                    <span class="rec-name">${esc(_recScheduleText(item))}</span>
-                    <span class="rec-meta">Next: ${esc(_recDateTime(item.next_run_at))}</span>
-                </td>
-                <td>
-                    ${_recStatusHtml(item.last_status)}
-                    <div class="rec-meta">${item.last_row_count ?? 0} rows - ${esc(_recDateTime(item.last_run_at))}</div>
-                    ${item.last_error ? `<div class="rec-history-error">${esc(item.last_error)}</div>` : ""}
-                </td>
-                <td>
-                    <div class="rec-row-actions">
-                        <button class="btn-sm btn-outline rec-edit" data-id="${item.id}">Edit</button>
-                        <button class="btn-sm btn-outline rec-draft" data-id="${item.id}">Create drafts</button>
-                        <button class="btn-sm btn-outline btn-danger-outline rec-run" data-id="${item.id}">Run now</button>
-                        <button class="btn-sm btn-outline rec-history" data-id="${item.id}">History</button>
-                        <button class="btn-sm btn-outline rec-delete" data-id="${item.id}">Delete</button>
-                    </div>
-                </td>
-            </tr>
-            <tr class="rec-history-panel" id="rec-history-${item.id}" hidden>
-                <td colspan="6"><div class="rec-loading">Loading run history...</div></td>
-            </tr>
-        `;
-    }).join("");
-    return `
-        <div class="rec-page-header">
-            <div class="page-header">
-                <h1>Recurrences</h1>
-                <span class="subtitle">Scheduled Outlook emails from live Power BI table visuals</span>
-            </div>
-            <div class="rec-page-actions">
-                <button class="btn-new-task" id="rec-create">Create recurrence</button>
-            </div>
-        </div>
-        <div class="rec-status-strip" aria-label="Recurrence runtime status">
-            <span>Power BI: <strong>${status.cached_account ? "Cached account connected" : "Reconnect required"}</strong></span>
-            <span>Visual export: <strong>${status.playwright_installed && status.edge_detected ? "Headless Edge ready" : "Setup required"}</strong></span>
-            <span>Refresh gate: <strong>Latest refresh must succeed</strong></span>
-
-            <span>Export limit: <strong>${Number(status.max_rows || 30000).toLocaleString()} rows</strong></span>
-        </div>
-        ${runtimeReady ? "" : `
-            <div class="rec-runtime-warning" role="alert">
-                Recurrences cannot export visuals yet. Connect the cached Power BI account, run the latest setup.ps1 so Playwright is installed, and confirm Microsoft Edge is installed for the Windows account running Metronome.
-            </div>
-        `}
-        <section class="rec-list-section">
-            <div class="rec-list-head">
-                <h2>Saved recurrences</h2>
-                <span>${window._recurrences.length} configured</span>
-            </div>
-            ${rows ? `
-                <div class="rec-table-wrap">
-                    <table class="rec-table">
-                        <thead><tr><th>Name</th><th>Power BI source</th><th>Delivery</th><th>Schedule</th><th>Last run</th><th>Actions</th></tr></thead>
-                        <tbody>${rows}</tbody>
-                    </table>
-                </div>
-            ` : `
-                <div class="rec-empty">
-                    <strong>No recurrences configured</strong>
-                    Create one to send Power BI table rows to one recipient list or separate subgroups on a schedule.
-                    <div class="rec-page-actions" style="justify-content:center;margin-top:var(--space-md)">
-                        <button class="btn-new-task" id="rec-create-empty">Create recurrence</button>
-                    </div>
-                </div>
-            `}
-        </section>
-    `;
-}
-
-function _recBaseConfig(existing = null) {
-    return {
-        name: existing?.name || "",
-        enabled: existing ? !!existing.enabled : true,
-        workspace_id: existing?.workspace_id || "",
-        workspace_name: existing?.workspace_name || "",
-        report_id: existing?.report_id || "",
-        report_name: existing?.report_name || "",
-        report_url: existing?.report_url || null,
-        embed_url: existing?.embed_url || "",
-        dataset_id: existing?.dataset_id || null,
-        page_name: existing?.page_name || "",
-        page_display_name: existing?.page_display_name || "",
-        visual_name: existing?.visual_name || "",
-        visual_title: existing?.visual_title || "",
-        visual_type: existing?.visual_type || "",
-        owner_name: existing?.owner_name || "",
-        delivery_mode: existing?.delivery_mode || "single",
-        recipients: existing?.recipients || "",
-        group_column: existing?.group_column || "",
-        subject_template: existing?.subject_template || "{recurrence} ({row_count} rows)",
-        alert_message: existing?.alert_message || "",
-        recurrence: existing?.recurrence || "weekly",
-        weekdays: [...(existing?.weekdays || ["monday"])],
-        month_day: existing?.month_day || 1,
-        send_time: existing?.send_time || "08:00",
-        groups: (existing?.groups || []).map(group => ({
-            match_value: group.match_value ?? "",
-            display_name: group.display_name || group.match_value || "Group",
-            recipients: group.recipients || "",
-            enabled: group.enabled !== false,
-        })),
-        rules: (existing?.rules || []).map(rule => ({
-            column_name: rule.column_name || "",
-            operator: rule.operator || "gt",
-            compare_value: rule.compare_value ?? "",
-        })),
-    };
-}
-
-async function _recOpenBuilder(existing = null) {
-    const app = $("#app");
-    app.innerHTML = '<div class="loading">Loading live Power BI reports...</div>';
-    try {
-        const reportPayload = await _recRequest("/api/recurrences/reports");
-        const config = _recBaseConfig(existing);
-        const reports = [...(reportPayload.reports || [])];
-        if (existing && !reports.some(report => report.id === existing.report_id)) {
-            reports.push({
-                id: existing.report_id,
-                name: existing.report_name,
-                dataset_id: existing.dataset_id,
-                web_url: existing.report_url,
-                embed_url: existing.embed_url,
-                owner_name: existing.owner_name,
-                unavailable: true,
-            });
-        }
-        if (!config.owner_name) {
-            const selectedReport = reports.find(report => report.id === config.report_id);
-            config.owner_name = selectedReport?.owner_name || "";
-        }
-        window._recBuilder = {
-            id: existing?.id || null,
-            step: 1,
-            config,
-            reports,
-            people: [...(reportPayload.people || [])],
-            workspace: reportPayload.workspace,
-            pages: [],
-            visuals: [],
-            preview: null,
-            loading: "",
-            error: "",
-        };
-        _recRenderBuilder();
-        window.scrollTo({ top: 0, behavior: "smooth" });
-    } catch (error) {
-        app.innerHTML = `
-            <div class="rec-empty">
-                <strong>Power BI reports could not be loaded</strong>
-                <div class="rec-inline-error">${esc(error.message)}</div>
-                <div class="rec-page-actions" style="justify-content:center;margin-top:var(--space-md)">
-                    <button class="btn-outline" id="rec-builder-return">Return to recurrences</button>
-                </div>
-            </div>`;
-        $("#rec-builder-return")?.addEventListener("click", () => navigate("recurrences"));
-    }
-}
-
-function _recBuilderSummary(state) {
-    const config = state.config;
-    const enabledGroups = config.groups.filter(group => group.enabled).length;
-    const delivery = config.delivery_mode === "single"
-        ? (config.recipients ? "One recipient list" : "Recipients not entered")
-        : `${enabledGroups} subgroup${enabledGroups === 1 ? "" : "s"} enabled`;
-    return `
-        <aside class="rec-builder-summary" aria-label="Recurrence summary">
-            <h2>Current configuration</h2>
-            <dl class="rec-summary-list">
-                <div><dt>Report</dt><dd>${esc(config.report_name || "Not selected")}</dd></div>
-                <div><dt>Page</dt><dd>${esc(config.page_display_name || "Not selected")}</dd></div>
-                <div><dt>Visual</dt><dd>${esc(config.visual_title || "Not selected")}</dd></div>
-                <div><dt>Alert owner</dt><dd>${esc(config.owner_name || "Not assigned")}</dd></div>
-                <div><dt>Preview</dt><dd>${state.preview ? `${state.preview.row_count.toLocaleString()} rows, ${state.preview.columns.length} columns` : "Not loaded"}</dd></div>
-                <div><dt>Delivery</dt><dd>${esc(delivery)}</dd></div>
-                <div><dt>Row rules</dt><dd>${config.rules.length}</dd></div>
-                <div><dt>Alert message</dt><dd>${config.alert_message.trim() ? "Added" : "Not added"}</dd></div>
-                <div><dt>Schedule</dt><dd>${esc(_recScheduleText(config))}</dd></div>
-            </dl>
-        </aside>`;
-}
-
-function _recStepButtons(step) {
-    const labels = ["Report", "Page and visual", "Data rules", "Schedule"];
-    return `<div class="rec-stepper" aria-label="Recurrence setup progress">${labels.map((label, index) => {
-        const number = index + 1;
-        const cls = number === step ? " current" : number < step ? " complete" : "";
-        return `<div class="rec-step-button${cls}" ${number === step ? 'aria-current="step"' : ""}>
-            <span class="rec-step-number">${number}</span><span>${label}</span>
-        </div>`;
-    }).join("")}</div>`;
-}
-
-function _recStepOne(state) {
-    const options = state.reports.map(report => `
-        <option value="${esc(report.id)}" ${report.id === state.config.report_id ? "selected" : ""}>
-            ${esc(report.name)}${report.unavailable ? " (not in current workspace list)" : ""}
-        </option>`).join("");
-    return `
-        <div class="rec-step-content">
-            <h2>Choose a Power BI report</h2>
-            <p class="rec-step-intro">This list comes directly from the Power BI workspace configured in Metronome. The saved account token remains on the server.</p>
-            <div class="rec-form-grid">
-                <label class="rec-field full">Report
-                    <select id="rec-report-select">
-                        <option value="">Select a report</option>
-                        ${options}
-                    </select>
-                    <small>Workspace: ${esc(state.workspace?.name || state.config.workspace_name || "Configured workspace")}</small>
-                </label>
-            </div>
-            <div class="rec-step-footer">
-                <span class="rec-table-note">The report must remain accessible to the cached Power BI account.</span>
-                <button class="btn-new-task" id="rec-next-report">Continue to pages</button>
-            </div>
-        </div>`;
-}
-
-function _recStepTwo(state) {
-    const pageOptions = state.pages.map(page => `
-        <option value="${esc(page.name)}" ${page.name === state.config.page_name ? "selected" : ""}>${esc(page.display_name)}</option>
-    `).join("");
-    const visualOptions = state.visuals.length ? state.visuals.map(visual => {
-        const selectable = visual.is_table;
-        return `
-            <label class="rec-visual-option${selectable ? "" : " disabled"}">
-                <input type="radio" name="rec-visual" value="${esc(visual.name)}" ${visual.name === state.config.visual_name ? "checked" : ""} ${selectable ? "" : "disabled"}>
-                <span>
-                    <span class="rec-visual-title">${esc(visual.title || "Untitled visual")}</span>
-                    <span class="rec-visual-id">${esc(visual.name)}</span>
-                </span>
-                <span class="rec-status${selectable ? " success" : " warning"}">${selectable ? "Table" : esc(visual.type || "Unknown")}</span>
-            </label>`;
-    }).join("") : "";
-    return `
-        <div class="rec-step-content">
-            <h2>Choose the page and table visual</h2>
-            <p class="rec-step-intro">Metronome uses the technical page and visual identifiers. Moving, renaming, or changing the columns does not change the saved selection.</p>
-            <div class="rec-form-grid">
-                <label class="rec-field">Report page
-                    <select id="rec-page-select">
-                        <option value="">Select a page</option>
-                        ${pageOptions}
-                    </select>
-                </label>
-                <div class="rec-field">
-                    <span>Live visuals</span>
-                    <button class="btn-outline" id="rec-load-visuals" ${state.config.page_name ? "" : "disabled"}>Load page visuals</button>
-                    <small>This usually takes 10-60 seconds.</small>
-                </div>
-            </div>
-            ${visualOptions ? `<div class="rec-config-section"><h3>Table visuals</h3><p>Select the exact visual that should drive the email.</p><div class="rec-visual-list">${visualOptions}</div></div>` : ""}
-            <div class="rec-step-footer">
-                <button class="btn-outline" id="rec-back-page">Back to report</button>
-                <button class="btn-new-task" id="rec-next-preview" ${state.config.visual_name ? "" : "disabled"}>Fetch data preview</button>
-            </div>
-        </div>`;
-}
-
-function _recPreviewTable(preview) {
-    if (!preview?.columns?.length) return '<div class="rec-empty"><strong>The visual returned no columns</strong>Check the visual export settings in Power BI.</div>';
-    const header = preview.columns.map(column => `<th>${esc(column)}</th>`).join("");
-    const rows = (preview.rows || []).slice(0, 10).map(row => `<tr>${preview.columns.map(column => `<td>${esc(row[column] ?? "")}</td>`).join("")}</tr>`).join("");
-    return `
-        <div class="rec-preview-summary">
-            <span><strong>${preview.row_count.toLocaleString()}</strong> exported rows</span>
-            <span><strong>${preview.columns.length}</strong> columns</span>
-            ${_recExportLimitHtml(preview, preview.row_count)}
-        </div>
-        <div class="rec-preview-wrap">
-            <table class="rec-preview-table"><thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table>
-        </div>
-        <p class="rec-table-note">Showing the first ${Math.min(10, preview.rows.length)} rows. Emails use all exported rows that match the saved rules.</p>`;
-}
-
-function _recStepThree(state) {
-    const config = state.config;
-    const preview = state.preview;
-    const columnOptions = (preview?.columns || []).map(column => `<option value="${esc(column)}" ${column === config.group_column ? "selected" : ""}>${esc(column)}</option>`).join("");
-    const groupRows = config.groups.map((group, index) => `
-        <tr>
-            <td><input class="rec-group-enabled" data-index="${index}" type="checkbox" ${group.enabled ? "checked" : ""} aria-label="Enable ${esc(group.display_name)}"></td>
-            <td class="rec-group-value">${esc(group.match_value || "(Blank)")}</td>
-            <td><input class="rec-group-name" data-index="${index}" type="text" value="${esc(group.display_name)}" maxlength="200" aria-label="Subgroup name"></td>
-            <td><input class="rec-group-recipients" data-index="${index}" type="text" value="${esc(group.recipients)}" placeholder="name@example.com; team@example.com" aria-label="Subgroup recipients"></td>
-        </tr>`).join("");
-    const operatorOptions = [
-        ["gt", "Above (>)"], ["gte", "At least (>=)"], ["lt", "Below (<)"], ["lte", "At most (<=)"],
-        ["eq", "Equals"], ["ne", "Does not equal"], ["contains", "Contains"], ["not_contains", "Does not contain"],
-        ["is_empty", "Is empty"], ["not_empty", "Is not empty"],
-    ];
-    const ruleRows = config.rules.map((rule, index) => {
-        const noValue = ["is_empty", "not_empty"].includes(rule.operator);
-        return `<div class="rec-rule-row" data-index="${index}">
-            <select class="rec-rule-column" data-index="${index}" aria-label="Rule column">
-                ${(preview?.columns || []).map(column => `<option value="${esc(column)}" ${column === rule.column_name ? "selected" : ""}>${esc(column)}</option>`).join("")}
-            </select>
-            <select class="rec-rule-operator" data-index="${index}" aria-label="Rule operator">
-                ${operatorOptions.map(([value, label]) => `<option value="${value}" ${value === rule.operator ? "selected" : ""}>${label}</option>`).join("")}
-            </select>
-            <input class="rec-rule-value" data-index="${index}" type="text" value="${esc(rule.compare_value || "")}" placeholder="Threshold or value" aria-label="Rule comparison value" ${noValue ? "disabled" : ""}>
-            <button class="btn-sm btn-outline rec-rule-remove" data-index="${index}">Remove rule</button>
-        </div>`;
-    }).join("");
-    return `
-        <div class="rec-step-content">
-            <h2>Preview and define email rows</h2>
-            <p class="rec-step-intro">Row rules are optional. Send all eligible rows to one recipient list, or split them into subgroup emails. If a required rule or subgroup column disappears, the run fails and sends nothing.</p>
-            ${_recPreviewTable(preview)}
-            <section class="rec-config-section">
-                <h3>Email delivery</h3>
-                <p>Choose whether this recurrence sends one email or a separate email for each subgroup value.</p>
-                <label class="rec-field">Delivery method
-                    <select id="rec-delivery-mode">
-                        <option value="single" ${config.delivery_mode === "single" ? "selected" : ""}>One email with all eligible rows</option>
-                        <option value="subgroups" ${config.delivery_mode === "subgroups" ? "selected" : ""}>Separate emails by subgroup</option>
-                    </select>
-                </label>
-                ${config.delivery_mode === "single" ? `
-                    <label class="rec-field" style="margin-top:var(--space-md)">Recipients
-                        <input id="rec-single-recipients" type="text" value="${esc(config.recipients)}" placeholder="name@example.com; team@example.com">
-                        <small>All rows that pass the optional rules will be included in one email.</small>
-                    </label>` : `
-                    <div style="margin-top:var(--space-md)">
-                        <label class="rec-field">Subgroup column
-                            <select id="rec-group-column"><option value="">Select a column</option>${columnOptions}</select>
-                        </label>
-                        ${config.group_column ? `
-                            <div class="rec-groups-wrap" style="margin-top:var(--space-md)">
-                                <table class="rec-groups-table">
-                                    <thead><tr><th>Send</th><th>Column value</th><th>Email group name</th><th>Recipients</th></tr></thead>
-                                    <tbody>${groupRows}</tbody>
-                                </table>
-                            </div>` : ""}
-                    </div>`}
-            </section>
-            <section class="rec-config-section">
-                <h3>Row rules</h3>
-                <p>All configured rules are combined. Only rows matching every rule are eligible for email.</p>
-                <div class="rec-rules-list">${ruleRows || '<div class="rec-table-note">No row rules. Every exported row is eligible.</div>'}</div>
-                <button class="btn-outline" id="rec-add-rule" style="margin-top:var(--space-md)">Add row rule</button>
-            </section>
-            <div class="rec-step-footer">
-                <button class="btn-outline" id="rec-back-visual">Back to visual</button>
-                <button class="btn-new-task" id="rec-next-schedule">Continue to schedule</button>
-            </div>
-        </div>`;
-}
-
-function _recStepFour(state) {
-    const config = state.config;
-    const weekdayLabels = Object.entries({ monday: "Monday", tuesday: "Tuesday", wednesday: "Wednesday", thursday: "Thursday", friday: "Friday", saturday: "Saturday", sunday: "Sunday" });
-    const knownOwner = state.people.some(person => person.name === config.owner_name);
-    const ownerOptions = [
-        ...(!knownOwner && config.owner_name ? [{ name: config.owner_name, email: null, unavailable: true }] : []),
-        ...state.people,
-    ].map(person => `
-        <option value="${esc(person.name)}" ${person.name === config.owner_name ? "selected" : ""}>
-            ${esc(person.name)}${person.email ? ` - ${esc(person.email)}` : " - email not mapped"}${person.unavailable ? " (unavailable)" : ""}
-        </option>`).join("");
-    return `
-        <div class="rec-step-content">
-            <h2>Name and schedule the recurrence</h2>
-            <p class="rec-step-intro">Metronome checks due recurrences every minute . It sends only after the semantic model's latest refresh succeeds. If a send run fails, the alert owner receives the reason by email.</p>
-            <div class="rec-form-grid">
-                <label class="rec-field full">Recurrence name
-                    <input id="rec-name" type="text" maxlength="200" value="${esc(config.name)}" placeholder="Weekly subsidiary exceptions">
-                </label>
-                <label class="rec-field full">Alert message
-                    <textarea id="rec-alert-message" maxlength="2000" placeholder="Action required: Review these alerts and update the affected records before the next refresh.">${esc(config.alert_message)}</textarea>
-                    <small>Optional. Shown in an information box above the results. Use it for definitions, key actions, warnings, ownership, or other context specific to this alert.</small>
-                </label>
-                <label class="rec-enable-row full"><input id="rec-enabled" type="checkbox" ${config.enabled ? "checked" : ""}> Enable scheduled sending after save</label>
-                <label class="rec-field full">Alert owner
-                    <select id="rec-owner">
-                        <option value="">Select an owner</option>
-                        ${ownerOptions}
-                    </select>
-                    <small>Defaults to the selected report owner. The owner's email comes from Users.</small>
-                </label>
-                <label class="rec-field full">Email subject
-                    <input id="rec-subject" type="text" maxlength="500" value="${esc(config.subject_template)}">
-                    <small>Available placeholders: {recurrence}, {group}, {row_count}, {report}, {date}</small>
-                </label>
-                <label class="rec-field">Frequency
-                    <select id="rec-frequency">
-                        <option value="daily" ${config.recurrence === "daily" ? "selected" : ""}>Daily</option>
-                        <option value="weekly" ${config.recurrence === "weekly" ? "selected" : ""}>Weekly</option>
-                        <option value="weekdays" ${config.recurrence === "weekdays" ? "selected" : ""}>Weekdays</option>
-                        <option value="monthly" ${config.recurrence === "monthly" ? "selected" : ""}>Monthly</option>
-                    </select>
-                </label>
-                <label class="rec-field">Send time
-                    <input id="rec-send-time" type="time" value="${esc(config.send_time)}">
-
-                </label>
-                ${config.recurrence === "monthly" ? `
-                    <label class="rec-field">Day of month
-                        <input id="rec-month-day" type="number" min="1" max="31" value="${config.month_day || 1}">
-                        <small>Short months use their final calendar day.</small>
-                    </label>` : ""}
-                ${config.recurrence === "weekly" ? `
-                    <div class="rec-field full"><span>Send on</span>
-                        <div class="rec-weekdays">${weekdayLabels.map(([value, label]) => `
-                            <label class="rec-weekday"><input class="rec-weekday-input" type="checkbox" value="${value}" ${config.weekdays.includes(value) ? "checked" : ""}> ${label}</label>
-                        `).join("")}</div>
-                    </div>` : ""}
-            </div>
-            <div class="rec-step-footer">
-                <button class="btn-outline" id="rec-back-rules">Back to data rules</button>
-                <button class="btn-new-task" id="rec-save">${state.id ? "Save changes" : "Create recurrence"}</button>
-            </div>
-        </div>`;
-}
-
-function _recRenderBuilder() {
-    const state = window._recBuilder;
-    if (!state) return;
-    const stepContent = state.step === 1 ? _recStepOne(state)
-        : state.step === 2 ? _recStepTwo(state)
-        : state.step === 3 ? _recStepThree(state)
-        : _recStepFour(state);
-    $("#app").innerHTML = `
-        <div class="rec-builder-heading">
-            <div><h1>${state.id ? "Edit recurrence" : "Create recurrence"}</h1><p>Configure one live Power BI table visual and its scheduled emails.</p></div>
-            <button class="btn-outline" id="rec-close-builder">Close builder</button>
-        </div>
-        ${_recStepButtons(state.step)}
-        ${state.error ? `<div class="rec-inline-error" role="alert" style="margin-bottom:var(--space-lg)">${esc(state.error)}</div>` : ""}
-        ${state.loading ? `<div class="rec-loading" role="status" style="margin-bottom:var(--space-lg)"><strong>${esc(state.loading)}</strong><br>Keep this page open. Power BI visual operations usually take 10-60 seconds.</div>` : ""}
-        <div class="rec-builder-shell">
-            <main class="rec-builder-main">${stepContent}</main>
-            ${_recBuilderSummary(state)}
-        </div>`;
-    _recBindBuilder();
-}
-
-function _recSelectedReport(state) {
-    return state.reports.find(report => report.id === state.config.report_id) || null;
-}
-
-function _recMergeGroups(state, reset = false) {
-    const column = state.config.group_column;
-    const values = state.preview?.values?.[column] || [];
-    const existing = new Map((reset ? [] : state.config.groups).map(group => [String(group.match_value).trim().toLowerCase(), group]));
-    state.config.groups = values.map(value => {
-        const found = existing.get(String(value).trim().toLowerCase());
-        return found || {
-            match_value: String(value),
-            display_name: String(value).trim() || "Blank",
-            recipients: "",
-            enabled: true,
-        };
-    });
-}
-
-async function _recRunLoading(label, operation) {
-    const state = window._recBuilder;
-    state.loading = label;
-    state.error = "";
-    _recRenderBuilder();
-    try {
-        await operation();
-        state.loading = "";
-    } catch (error) {
-        state.loading = "";
-        state.error = error.message;
-    }
-    _recRenderBuilder();
-}
-
-function _recValidateDelivery(state) {
-    if (state.config.delivery_mode === "single") {
-        if (!state.config.recipients.trim()) return "Enter at least one recipient email address.";
-    } else {
-        if (!state.config.group_column) return "Choose a subgroup column or select one-email delivery.";
-        const enabled = state.config.groups.filter(group => group.enabled);
-        if (!enabled.length) return "Enable at least one subgroup or select one-email delivery.";
-        for (const group of enabled) {
-            if (!group.display_name.trim()) return `Enter a name for subgroup '${group.match_value || "(Blank)"}'.`;
-            if (!group.recipients.trim()) return `Enter recipients for subgroup '${group.display_name}'.`;
-        }
-    }
-    for (const rule of state.config.rules) {
-        if (!["is_empty", "not_empty"].includes(rule.operator) && !String(rule.compare_value || "").trim()) {
-            return `Enter a comparison value for the ${rule.column_name} rule.`;
-        }
-    }
-    return "";
-}
-
-function _recPayload(state) {
-    const config = state.config;
-    return {
-        name: config.name.trim(),
-        enabled: !!config.enabled,
-        workspace_id: config.workspace_id,
-        workspace_name: config.workspace_name || null,
-        report_id: config.report_id,
-        report_name: config.report_name,
-        report_url: config.report_url || null,
-        embed_url: config.embed_url,
-        dataset_id: config.dataset_id || null,
-        page_name: config.page_name,
-        page_display_name: config.page_display_name || null,
-        visual_name: config.visual_name,
-        visual_title: config.visual_title || null,
-        visual_type: config.visual_type,
-        owner_name: config.owner_name || null,
-        delivery_mode: config.delivery_mode,
-        recipients: config.delivery_mode === "single" ? config.recipients.trim() : null,
-        group_column: config.delivery_mode === "subgroups" ? config.group_column : "",
-        subject_template: config.subject_template.trim(),
-        alert_message: config.alert_message.trim() || null,
-        recurrence: config.recurrence,
-        weekdays: config.weekdays,
-        month_day: config.recurrence === "monthly" ? Number(config.month_day || 1) : null,
-        send_time: config.send_time,
-        groups: (config.delivery_mode === "subgroups" ? config.groups : []).map(group => ({
-            match_value: String(group.match_value),
-            display_name: group.display_name.trim(),
-            recipients: group.recipients.trim(),
-            enabled: !!group.enabled,
-        })),
-        rules: config.rules.map(rule => ({
-            column_name: rule.column_name,
-            operator: rule.operator,
-            compare_value: ["is_empty", "not_empty"].includes(rule.operator) ? null : String(rule.compare_value || "").trim(),
-        })),
-    };
-}
-
-function _recBindBuilder() {
-    const state = window._recBuilder;
-    $("#rec-close-builder")?.addEventListener("click", () => {
-        if (confirm("Close the recurrence builder? Unsaved changes will be lost.")) {
-            window._recBuilder = null;
-            navigate("recurrences");
-        }
-    });
-    $("#rec-report-select")?.addEventListener("change", event => {
-        const report = state.reports.find(item => item.id === event.target.value);
-        state.config.report_id = report?.id || "";
-        state.config.report_name = report?.name || "";
-        state.config.report_url = report?.web_url || null;
-        state.config.embed_url = report?.embed_url || "";
-        state.config.dataset_id = report?.dataset_id || null;
-        state.config.workspace_id = state.workspace?.id || state.config.workspace_id;
-        state.config.workspace_name = state.workspace?.name || state.config.workspace_name;
-        state.config.page_name = "";
-        state.config.page_display_name = "";
-        state.config.visual_name = "";
-        state.config.visual_title = "";
-        state.config.visual_type = "";
-        state.config.owner_name = report?.owner_name || "";
-        state.pages = [];
-        state.visuals = [];
-        state.preview = null;
-    });
-    $("#rec-next-report")?.addEventListener("click", async () => {
-        if (!state.config.report_id) { state.error = "Choose a Power BI report."; _recRenderBuilder(); return; }
-        await _recRunLoading("Loading report pages...", async () => {
-            const data = await _recRequest(`/api/recurrences/reports/${encodeURIComponent(state.config.report_id)}/pages?workspace_id=${encodeURIComponent(state.config.workspace_id)}`);
-            state.pages = data.pages || [];
-            if (!state.pages.some(page => page.name === state.config.page_name)) {
-                state.config.page_name = "";
-                state.config.page_display_name = "";
-            }
-            state.step = 2;
-        });
-    });
-    $("#rec-back-page")?.addEventListener("click", () => { state.step = 1; state.error = ""; _recRenderBuilder(); });
-    $("#rec-page-select")?.addEventListener("change", event => {
-        const page = state.pages.find(item => item.name === event.target.value);
-        state.config.page_name = page?.name || "";
-        state.config.page_display_name = page?.display_name || "";
-        state.config.visual_name = "";
-        state.config.visual_title = "";
-        state.config.visual_type = "";
-        state.visuals = [];
-        state.preview = null;
-        _recRenderBuilder();
-    });
-    $("#rec-load-visuals")?.addEventListener("click", async () => {
-        if (!state.config.page_name) return;
-        await _recRunLoading("Loading live table visuals...", async () => {
-            const data = await _recRequest("/api/recurrences/visuals/discover", {
-                method: "POST",
-                body: JSON.stringify({ report_id: state.config.report_id, embed_url: state.config.embed_url, page_name: state.config.page_name }),
-            });
-            state.visuals = data.visuals || [];
-            const selectedVisual = state.visuals.find(
-                visual => visual.name === state.config.visual_name && visual.is_table
-            );
-            if (!selectedVisual) {
-                state.config.visual_name = "";
-                state.config.visual_title = "";
-                state.config.visual_type = "";
-            } else {
-                state.config.visual_title = selectedVisual.title || "";
-                state.config.visual_type = selectedVisual.type || state.config.visual_type;
-            }
-        });
-    });
-    document.querySelectorAll('input[name="rec-visual"]').forEach(input => input.addEventListener("change", () => {
-        const visual = state.visuals.find(item => item.name === input.value);
-        state.config.visual_name = visual?.name || "";
-        state.config.visual_title = visual?.title || "";
-        state.config.visual_type = visual?.type || "";
-        _recRenderBuilder();
-    }));
-    $("#rec-next-preview")?.addEventListener("click", async () => {
-        if (!state.config.visual_name) return;
-        await _recRunLoading("Exporting a live data preview...", async () => {
-            state.preview = await _recRequest("/api/recurrences/preview", {
-                method: "POST",
-                body: JSON.stringify({
-                    report_id: state.config.report_id,
-                    embed_url: state.config.embed_url,
-                    page_name: state.config.page_name,
-                    visual_name: state.config.visual_name,
-                    workspace_id: state.config.workspace_id,
-                    dataset_id: state.config.dataset_id,
-                }),
-            });
-            if (state.preview.visual?.title) {
-                state.config.visual_title = state.preview.visual.title;
-                state.config.visual_type = state.preview.visual.type || state.config.visual_type;
-            }
-            if (!state.preview.columns.includes(state.config.group_column)) {
-                state.config.group_column = "";
-                state.config.groups = [];
-            } else {
-                _recMergeGroups(state);
-            }
-            state.config.rules = state.config.rules.filter(rule => state.preview.columns.includes(rule.column_name));
-            state.step = 3;
-        });
-    });
-    $("#rec-back-visual")?.addEventListener("click", () => { state.step = 2; state.error = ""; _recRenderBuilder(); });
-    $("#rec-delivery-mode")?.addEventListener("change", event => {
-        state.config.delivery_mode = event.target.value;
-        state.error = "";
-        _recRenderBuilder();
-    });
-    $("#rec-single-recipients")?.addEventListener("input", event => {
-        state.config.recipients = event.target.value;
-    });
-    $("#rec-group-column")?.addEventListener("change", event => {
-        const changed = state.config.group_column !== event.target.value;
-        state.config.group_column = event.target.value;
-        _recMergeGroups(state, changed);
-        _recRenderBuilder();
-    });
-    document.querySelectorAll(".rec-group-enabled").forEach(input => input.addEventListener("change", () => {
-        state.config.groups[Number(input.dataset.index)].enabled = input.checked;
-    }));
-    document.querySelectorAll(".rec-group-name").forEach(input => input.addEventListener("input", () => {
-        state.config.groups[Number(input.dataset.index)].display_name = input.value;
-    }));
-    document.querySelectorAll(".rec-group-recipients").forEach(input => input.addEventListener("input", () => {
-        state.config.groups[Number(input.dataset.index)].recipients = input.value;
-    }));
-    $("#rec-add-rule")?.addEventListener("click", () => {
-        const firstColumn = state.preview?.columns?.[0] || "";
-        state.config.rules.push({ column_name: firstColumn, operator: "gt", compare_value: "" });
-        _recRenderBuilder();
-    });
-    document.querySelectorAll(".rec-rule-column").forEach(input => input.addEventListener("change", () => {
-        state.config.rules[Number(input.dataset.index)].column_name = input.value;
-    }));
-    document.querySelectorAll(".rec-rule-operator").forEach(input => input.addEventListener("change", () => {
-        const rule = state.config.rules[Number(input.dataset.index)];
-        rule.operator = input.value;
-        if (["is_empty", "not_empty"].includes(rule.operator)) rule.compare_value = "";
-        _recRenderBuilder();
-    }));
-    document.querySelectorAll(".rec-rule-value").forEach(input => input.addEventListener("input", () => {
-        state.config.rules[Number(input.dataset.index)].compare_value = input.value;
-    }));
-    document.querySelectorAll(".rec-rule-remove").forEach(button => button.addEventListener("click", () => {
-        state.config.rules.splice(Number(button.dataset.index), 1);
-        _recRenderBuilder();
-    }));
-    $("#rec-next-schedule")?.addEventListener("click", () => {
-        const error = _recValidateDelivery(state);
-        if (error) { state.error = error; _recRenderBuilder(); return; }
-        state.error = "";
-        state.step = 4;
-        _recRenderBuilder();
-    });
-    $("#rec-back-rules")?.addEventListener("click", () => { state.step = 3; state.error = ""; _recRenderBuilder(); });
-    $("#rec-name")?.addEventListener("input", event => { state.config.name = event.target.value; });
-    $("#rec-owner")?.addEventListener("change", event => { state.config.owner_name = event.target.value; });
-    $("#rec-enabled")?.addEventListener("change", event => { state.config.enabled = event.target.checked; });
-    $("#rec-subject")?.addEventListener("input", event => { state.config.subject_template = event.target.value; });
-    $("#rec-alert-message")?.addEventListener("input", event => { state.config.alert_message = event.target.value; });
-    $("#rec-send-time")?.addEventListener("change", event => { state.config.send_time = event.target.value; });
-    $("#rec-month-day")?.addEventListener("input", event => { state.config.month_day = Number(event.target.value || 1); });
-    $("#rec-frequency")?.addEventListener("change", event => {
-        state.config.recurrence = event.target.value;
-        if (state.config.recurrence === "weekly" && !state.config.weekdays.length) state.config.weekdays = ["monday"];
-        _recRenderBuilder();
-    });
-    document.querySelectorAll(".rec-weekday-input").forEach(input => input.addEventListener("change", () => {
-        state.config.weekdays = [...document.querySelectorAll(".rec-weekday-input:checked")].map(item => item.value);
-    }));
-    $("#rec-save")?.addEventListener("click", async () => {
-        if (!state.config.name.trim()) { state.error = "Enter a recurrence name."; _recRenderBuilder(); return; }
-        if (!state.config.owner_name) { state.error = "Choose an alert owner."; _recRenderBuilder(); return; }
-        const alertOwner = state.people.find(person => person.name === state.config.owner_name);
-        if (!alertOwner?.email) {
-            state.error = `Alert owner '${state.config.owner_name}' needs an email in Users.`;
-            _recRenderBuilder();
-            return;
-        }
-        if (!state.config.subject_template.trim()) { state.error = "Enter an email subject."; _recRenderBuilder(); return; }
-        if (state.config.recurrence === "weekly" && !state.config.weekdays.length) { state.error = "Choose at least one weekday."; _recRenderBuilder(); return; }
-        const deliveryError = _recValidateDelivery(state);
-        if (deliveryError) { state.error = deliveryError; _recRenderBuilder(); return; }
-        await _recRunLoading(state.id ? "Saving recurrence changes..." : "Creating recurrence...", async () => {
-            const method = state.id ? "PUT" : "POST";
-            const path = state.id ? `/api/recurrences/${state.id}` : "/api/recurrences";
-            await _recRequest(path, { method, body: JSON.stringify(_recPayload(state)) });
-            toast(state.id ? "Recurrence saved" : "Recurrence created");
-            window._recBuilder = null;
-            await navigate("recurrences");
-        });
-    });
-}
-
-async function _recLoadHistory(id, row) {
-    try {
-        const runs = await _recRequest(`/api/recurrences/${id}/runs`);
-        if (!runs.length) {
-            row.querySelector("td").innerHTML = '<div class="rec-empty"><strong>No run history yet</strong>Use Create drafts or Run now to test this recurrence.</div>';
-            return;
-        }
-        const body = runs.map(run => `
-            <tr>
-                <td>${_recStatusHtml(run.status)} ${_recExportLimitHtml(run.detail, run.exported_rows)}</td>
-                <td>${esc(run.trigger_type)}</td>
-                <td>${esc(_recDateTime(run.started_at))}</td>
-                <td>${Number(run.exported_rows || 0).toLocaleString()}</td>
-                <td>${Number(run.matched_rows || 0).toLocaleString()}</td>
-                <td>${Number(run.email_count || 0).toLocaleString()}</td>
-                <td class="rec-history-error">${esc(run.error || "")}</td>
-            </tr>`).join("");
-        row.querySelector("td").innerHTML = `<div class="rec-history-wrap"><table class="rec-history-table"><thead><tr><th>Status</th><th>Trigger</th><th>Started</th><th>Exported</th><th>Matched</th><th>Emails</th><th>Error</th></tr></thead><tbody>${body}</tbody></table></div>`;
-    } catch (error) {
-        row.querySelector("td").innerHTML = `<div class="rec-inline-error">Run history could not be loaded. ${esc(error.message)}</div>`;
-    }
-}
-
-function bindRecurrencesPage() {
-    const create = () => _recOpenBuilder();
-    $("#rec-create")?.addEventListener("click", create);
-    $("#rec-create-empty")?.addEventListener("click", create);
-    document.querySelectorAll(".rec-edit").forEach(button => button.addEventListener("click", () => {
-        const item = (window._recurrences || []).find(value => String(value.id) === button.dataset.id);
-        if (item) _recOpenBuilder(item);
-    }));
-    document.querySelectorAll(".rec-draft").forEach(button => button.addEventListener("click", async () => {
-        button.disabled = true;
-        try {
-            const result = await _recRequest(`/api/recurrences/${button.dataset.id}/run`, { method: "POST", body: JSON.stringify({ mode: "draft" }) });
-            toast(result.email_count ? `${result.email_count} Outlook draft${result.email_count === 1 ? "" : "s"} launched` : "No matching rows. No drafts created.");
-            await navigate("recurrences");
-        } catch (error) {
-            button.disabled = false;
-            toast("Draft test failed: " + error.message);
-        }
-    }));
-    document.querySelectorAll(".rec-run").forEach(button => button.addEventListener("click", async () => {
-        const item = (window._recurrences || []).find(value => String(value.id) === button.dataset.id);
-        if (!item || !confirm(`Run '${item.name}' now and send all matching subgroup emails through Outlook?`)) return;
-        button.disabled = true;
-        try {
-            const result = await _recRequest(`/api/recurrences/${button.dataset.id}/run`, { method: "POST", body: JSON.stringify({ mode: "send" }) });
-            toast(result.status === "not_sent" ? result.reason
-                : result.email_count ? `${result.email_count} email${result.email_count === 1 ? "" : "s"} launched through Outlook` : "No matching rows. No emails sent.");
-            await navigate("recurrences");
-        } catch (error) {
-            button.disabled = false;
-            toast("Recurrence failed: " + error.message);
-        }
-    }));
-    document.querySelectorAll(".rec-delete").forEach(button => button.addEventListener("click", async () => {
-        const item = (window._recurrences || []).find(value => String(value.id) === button.dataset.id);
-        if (!item || !confirm(`Delete recurrence '${item.name}' and its run history? This cannot be undone.`)) return;
-        try {
-            await _recRequest(`/api/recurrences/${button.dataset.id}`, { method: "DELETE" });
-            toast("Recurrence deleted");
-            await navigate("recurrences");
-        } catch (error) {
-            toast("Delete failed: " + error.message);
-        }
-    }));
-    document.querySelectorAll(".rec-history").forEach(button => button.addEventListener("click", async () => {
-        const row = $(`#rec-history-${button.dataset.id}`);
-        if (!row) return;
-        row.hidden = !row.hidden;
-        button.textContent = row.hidden ? "History" : "Hide history";
-        if (!row.hidden && !row.dataset.loaded) {
-            row.dataset.loaded = "1";
-            await _recLoadHistory(button.dataset.id, row);
-        }
-    }));
-}
-
-
 // ── Full Export ──
 
 async function renderExport() {
@@ -6409,18 +3573,9 @@ async function renderExport() {
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:1rem;margin-bottom:1rem">
         <fieldset style="border:1px solid var(--border);border-radius:6px;padding:0.75rem 1rem;min-width:220px;flex:1">
-            <legend style="font-weight:600;font-size:0.82rem;padding:0 0.4rem">PBI Reports</legend>
+            <legend style="font-weight:600;font-size:0.82rem;padding:0 0.4rem">Reports</legend>
             <label style="display:block;margin:0.3rem 0;font-size:0.8rem;cursor:pointer">
-                <input type="checkbox" class="export-opt" data-section="reports-overview" checked> Report overview (name, owner, status, frequency, pages, sources)
-            </label>
-            <label style="display:block;margin:0.3rem 0;font-size:0.8rem;cursor:pointer">
-                <input type="checkbox" class="export-opt" data-section="visuals-fields"> Visuals and fields (visual -> table.field mapping per page)
-            </label>
-            <label style="display:block;margin:0.3rem 0;font-size:0.8rem;cursor:pointer">
-                <input type="checkbox" class="export-opt" data-section="measures-dax"> Measures and DAX expressions
-            </label>
-            <label style="display:block;margin:0.3rem 0;font-size:0.8rem;cursor:pointer">
-                <input type="checkbox" class="export-opt" data-section="columns"> Table columns (all columns per report table)
+                <input type="checkbox" class="export-opt" data-section="reports-overview" checked> Report overview (name, owner, status, frequency, sources)
             </label>
         </fieldset>
         <fieldset style="border:1px solid var(--border);border-radius:6px;padding:0.75rem 1rem;min-width:220px;flex:1">
@@ -6486,12 +3641,9 @@ function bindExportPage() {
 
         try {
             // Determine which API calls we need
-            const needReports = selected.has("reports-overview") || selected.has("visuals-fields");
+            const needReports = selected.has("reports-overview");
             const needSources = selected.has("sources");
             const needLineage = selected.has("lineage") || selected.has("reports-overview") || selected.has("sources");
-            const needVisuals = selected.has("visuals-fields") || selected.has("reports-overview");
-            const needMeasures = selected.has("measures-dax");
-            const needColumns = selected.has("columns");
             const needDiagnostic = selected.has("diagnostic");
 
             // Fetch base data in parallel
@@ -6500,8 +3652,6 @@ function bindExportPage() {
             if (needReports) fetches.reports = api("/api/reports");
             if (needSources) fetches.sources = api("/api/sources");
             if (needLineage) fetches.edges = api("/api/lineage");
-            if (needMeasures) fetches.measures = api("/api/reports/all-measures");
-            if (needColumns) fetches.columns = api("/api/reports/all-columns");
             if (needDiagnostic) fetches.diagnostic = api("/api/scanner/diagnostic");
 
             const keys = Object.keys(fetches);
@@ -6512,18 +3662,6 @@ function bindExportPage() {
             const reports = data.reports || [];
             const sources = data.sources || [];
             const edges = data.edges || [];
-
-            // Fetch visuals per report if needed
-            let visualsMap = {};
-            if (needVisuals && reports.length > 0) {
-                status.textContent = `Fetching visuals for ${reports.length} reports...`;
-                const promises = reports.map(r =>
-                    api(`/api/reports/${r.id}/visuals`)
-                        .then(v => { visualsMap[r.id] = v; })
-                        .catch(() => { visualsMap[r.id] = []; })
-                );
-                await Promise.all(promises);
-            }
 
             // Build lineage maps
             const reportSourceMap = {};
@@ -6558,82 +3696,9 @@ function bindExportPage() {
                     md += `- Frequency: ${r.frequency || "-"}\n`;
                     const srcNames = reportSourceMap[r.id] || [];
                     md += `- Sources: ${srcNames.length > 0 ? srcNames.join(", ") : "-"}\n`;
-                    const pages = (visualsMap[r.id] || []).map(p => p.page_name).filter(Boolean);
-                    md += `- Pages: ${pages.length > 0 ? pages.join(", ") : "-"}\n`;
-                    md += `- Unused: ${r.unused_pct != null ? r.unused_pct + "%" : "-"}\n`;
                     md += "\n";
                 }
                 sections.push(`${reports.length} reports`);
-            }
-
-            // ── Visuals & Fields ──
-            if (selected.has("visuals-fields")) {
-                md += `## Visuals & Fields\n\n`;
-                for (const r of reports) {
-                    const rpages = visualsMap[r.id] || [];
-                    if (rpages.length === 0) continue;
-                    md += `### ${r.name}\n\n`;
-                    for (const pg of rpages) {
-                        md += `#### Page: ${pg.page_name}\n`;
-                        for (const v of pg.visuals) {
-                            const label = v.title ? `${v.visual_type} - "${v.title}"` : v.visual_type;
-                            md += `- **${label}**\n`;
-                            for (const f of v.fields) {
-                                md += `  - ${f.table}.${f.field}\n`;
-                            }
-                        }
-                        md += "\n";
-                    }
-                }
-                const totalVisuals = reports.reduce((sum, r) =>
-                    sum + (visualsMap[r.id] || []).reduce((s, p) => s + p.visuals.length, 0), 0);
-                sections.push(`${totalVisuals} visuals`);
-            }
-
-            // ── Measures & DAX ──
-            if (selected.has("measures-dax")) {
-                const allMeasures = data.measures || [];
-                md += `## Measures & DAX (${allMeasures.length})\n\n`;
-                // Group by report
-                const byReport = {};
-                allMeasures.forEach(m => {
-                    if (!byReport[m.report_name]) byReport[m.report_name] = {};
-                    if (!byReport[m.report_name][m.table_name]) byReport[m.report_name][m.table_name] = [];
-                    byReport[m.report_name][m.table_name].push(m);
-                });
-                for (const [rptName, tables] of Object.entries(byReport).sort()) {
-                    md += `### ${rptName}\n\n`;
-                    for (const [tblName, measures] of Object.entries(tables).sort()) {
-                        md += `**Table: ${tblName}**\n\n`;
-                        for (const m of measures) {
-                            md += `\`${m.measure_name}\`\n`;
-                            if (m.measure_dax) {
-                                md += "```dax\n" + m.measure_dax + "\n```\n";
-                            }
-                            md += "\n";
-                        }
-                    }
-                }
-                sections.push(`${allMeasures.length} measures`);
-            }
-
-            // ── Table Columns ──
-            if (selected.has("columns")) {
-                const allCols = data.columns || [];
-                md += `## Table Columns (${allCols.length})\n\n`;
-                const byReport = {};
-                allCols.forEach(c => {
-                    if (!byReport[c.report_name]) byReport[c.report_name] = {};
-                    if (!byReport[c.report_name][c.table_name]) byReport[c.report_name][c.table_name] = [];
-                    byReport[c.report_name][c.table_name].push(c.column_name);
-                });
-                for (const [rptName, tables] of Object.entries(byReport).sort()) {
-                    md += `### ${rptName}\n\n`;
-                    for (const [tblName, cols] of Object.entries(tables).sort()) {
-                        md += `**${tblName}:** ${cols.join(", ")}\n\n`;
-                    }
-                }
-                sections.push(`${allCols.length} columns`);
             }
 
             // ── Data Sources ──
@@ -6771,7 +3836,7 @@ function bindExportPage() {
                     md += `**Scan #${scan.id}** (${scan.status})\n`;
                     md += `- Started: ${scan.started_at || "-"}\n`;
                     md += `- Finished: ${scan.finished_at || "-"}\n`;
-                    md += `- Reports: ${scan.reports_scanned}, Sources: ${scan.sources_found}, New: ${scan.new_sources}, Changed: ${scan.changed_queries}, Broken: ${scan.broken_refs}\n`;
+                    md += `- Sources: ${scan.sources_found}, Changed: ${scan.changed_queries}\n`;
                     if (scan.log) md += `- Log:\n\`\`\`\n${scan.log}\n\`\`\`\n`;
                     md += "\n";
                 }
@@ -7110,7 +4175,7 @@ async function _renderDocForm(existing) {
             <div style="margin-bottom:0.75rem;padding:0.5rem;background:var(--bg-card);border:1px solid var(--border);border-radius:6px">
                 <strong style="font-size:0.82rem">Information Tab</strong>
                 <div class="create-fields" style="margin-top:0.5rem">
-                    <div class="create-field" style="grid-column:1/-1"><label>Paste PBI Information tab content here</label><textarea id="doc-f-info" rows="6" style="width:100%">${esc(d.information_tab || "")}</textarea></div>
+                    <div class="create-field" style="grid-column:1/-1"><label>Paste the report's Information tab content here</label><textarea id="doc-f-info" rows="6" style="width:100%">${esc(d.information_tab || "")}</textarea></div>
                 </div>
             </div>
 
@@ -7373,8 +4438,6 @@ const LINEAGE_COLS = [
     { key: "flows", label: "Flows" },
     { key: "mv_upstream", label: "Source Dependencies" },
     { key: "sources", label: "Sources" },
-    { key: "tables", label: "Power BI Tables" },
-    { key: "visuals", label: "Visuals" },
 ];
 
 const LINEAGE_COL_STORAGE_KEY = "lineage_cols_v2";
@@ -7382,8 +4445,6 @@ const LINEAGE_FLOW_DIAGNOSTIC_DISMISSALS_KEY = "lineage_flow_diagnostic_dismissa
 
 function _getLineageCols() {
     const defaults = Object.fromEntries(LINEAGE_COLS.map(c => [c.key, true]));
-    defaults.visuals = false;
-    defaults.tables = false;
     try { const s = sessionStorage.getItem(LINEAGE_COL_STORAGE_KEY); if (s) return { ...defaults, ...JSON.parse(s) }; } catch (_) {}
     return defaults;
 }
@@ -7498,7 +4559,7 @@ function _flowPostgresDiagnostic(postgres) {
     const repairMessage = repairNeedsAttention
         ? (unconfigured
             ? ` This report reads ${[unconfigured.server, unconfigured.database].filter(Boolean).join("/")}, but Scanner has no configured catalog connection for that endpoint.`
-            : ` Report source repair needs attention${issueCount ? ` for ${issueCount} table${issueCount === 1 ? "" : "s"}` : ""}; open Scanner for the exact reason or run a Full Scan to reread Power BI metadata.`)
+            : ` Report source repair needs attention${issueCount ? ` for ${issueCount} table${issueCount === 1 ? "" : "s"}` : ""}; open Scanner for the exact reason or run a Full Scan.`)
         : "";
     const globalMessage = globalUnconfigured && !unconfigured
         ? ` Scanner has no configured catalog connection for active source ${[globalUnconfigured.server, globalUnconfigured.database].filter(Boolean).join("/")}.`
@@ -7731,7 +4792,7 @@ async function renderLineageDiagram() {
     return `
         <div class="page-header">
             <h2>Pipelines</h2>
-            <p class="page-subtitle">Trace and refresh the governed path from each report to its upstream systems</p>
+            <p class="page-subtitle">Trace each report to its sources and the Flows that load them</p>
         </div>
         <div class="lineage-controls">
             <select id="lineage-report-select" class="lineage-dropdown">
@@ -7739,14 +4800,11 @@ async function renderLineageDiagram() {
                 ${reports.map(r => `<option value="${r.id}">${esc(r.name)}${r.archived ? " (archived)" : ""}${r.status === "degraded" ? " \u26a0" : ""}</option>`).join("")}
             </select>
             <button class="btn-outline lineage-refresh-report" id="lineage-recheck" type="button" disabled>Recheck lineage</button>
-            <button class="btn-outline lineage-refresh-report" id="lineage-report-refresh" type="button" disabled>Refresh report</button>
-            <button class="btn-primary lineage-refresh-report" id="lineage-full-refresh" type="button" disabled>Refresh full pipeline</button>
             <label class="lineage-archive-toggle"><input type="checkbox" id="lineage-show-archived" ${showArchived ? "checked" : ""}> Show archived reports</label>
             <div class="lineage-col-toggles" id="lineage-col-toggles">
                 ${LINEAGE_COLS.map(c => `<button class="lineage-col-toggle${colState[c.key] ? ' active' : ''}" data-col="${c.key}">${c.label}</button>`).join("")}
             </div>
         </div>
-        <div id="lineage-pipeline-status" class="pipeline-run-status" hidden></div>
         <div id="lineage-container" class="lineage-container">
             <div class="lineage-placeholder">Select a report above to view its data lineage</div>
         </div>
@@ -7756,8 +4814,6 @@ async function renderLineageDiagram() {
 function bindLineageDiagramPage() {
     const sel = document.getElementById("lineage-report-select");
     const lineageRecheck = document.getElementById("lineage-recheck");
-    const reportRefresh = document.getElementById("lineage-report-refresh");
-    const fullRefresh = document.getElementById("lineage-full-refresh");
     if (!sel) return;
     document.getElementById("lineage-show-archived")?.addEventListener("change", event => {
         sessionStorage.setItem("lineage_show_archived", event.target.checked ? "1" : "0");
@@ -7765,19 +4821,7 @@ function bindLineageDiagramPage() {
     });
     sel.addEventListener("change", async () => {
         const id = sel.value;
-        if (window._pipelineRunTimer) {
-            clearTimeout(window._pipelineRunTimer);
-            window._pipelineRunTimer = null;
-        }
-        const pipelineStatus = document.getElementById("lineage-pipeline-status");
-        if (pipelineStatus) {
-            pipelineStatus.hidden = true;
-            pipelineStatus.innerHTML = "";
-        }
         lineageRecheck.disabled = !id || !!lineageRecheck.dataset.lineageRecheckOperation;
-        reportRefresh.disabled = true;
-        fullRefresh.disabled = !id;
-        reportRefresh.dataset.canRefresh = "0";
         if (!id) {
             document.getElementById("lineage-container").innerHTML =
                 '<div class="lineage-placeholder">Select a report above to view its data lineage</div>';
@@ -7789,29 +4833,7 @@ function bindLineageDiagramPage() {
             const data = await api(`/api/lineage/report/${id}/diagram`);
             if (sel.value !== id) return;
             window._lineageData = data;
-            reportRefresh.dataset.canRefresh = data.report.can_refresh ? "1" : "0";
-            reportRefresh.disabled = !data.report.can_refresh;
-            reportRefresh.title = data.report.can_refresh
-                ? (data.report.pbi_dataset_id
-                    ? `Refresh ${data.report.name} in Power BI`
-                    : `Find ${data.report.name}'s semantic model in Power BI and refresh it`)
-                : data.report.kind === "html"
-                    ? "An HTML report is refreshed by its Flow in Flows"
-                    : "Power BI refresh is unavailable because no workspace is configured";
-            const htmlReport = data.report.kind === "html";
-            fullRefresh.disabled = htmlReport;
-            fullRefresh.title = htmlReport ? "An HTML report is refreshed from Flows > HTML Reports" : "";
             _renderLineageDiagram(data);
-            api(`/api/pipelines/reports/${id}/runs/latest`)
-                .then(run => {
-                    if (sel.value !== id || !run || Number(run.report_id) !== Number(id)) return;
-                    _renderPipelineRunStatus(run, Number(id));
-                    if (!["succeeded", "failed"].includes(run.status)
-                            || ["pending", "pending_receipt"].includes(run.notification_status)) {
-                        _pollPipelineRun(run.id, Number(id));
-                    }
-                })
-                .catch(() => {});
         } catch (e) {
             document.getElementById("lineage-container").innerHTML =
                 `<div class="lineage-placeholder" style="color:var(--red)">Error: ${e.message}</div>`;
@@ -7827,45 +4849,6 @@ function bindLineageDiagramPage() {
             () => !!sel.value,
         );
     });
-    reportRefresh?.addEventListener("click", async () => {
-        const reportId = sel.value;
-        if (!reportId || reportRefresh.dataset.canRefresh !== "1" || reportRefresh.disabled) return;
-        const original = reportRefresh.textContent;
-        reportRefresh.disabled = true;
-        reportRefresh.textContent = "Requesting...";
-        try {
-            await apiPost(`/api/reports/${reportId}/refresh`);
-            toast("Power BI refresh requested. Its status will update on the next Power BI sync.");
-        } catch (err) {
-            toast("Power BI refresh was not requested: " + err.message);
-        } finally {
-            reportRefresh.textContent = original;
-            reportRefresh.disabled = reportRefresh.dataset.canRefresh !== "1";
-        }
-    });
-    fullRefresh?.addEventListener("click", async () => {
-        const reportId = sel.value;
-        if (!reportId || fullRefresh.disabled) return;
-        const original = fullRefresh.textContent;
-        fullRefresh.disabled = true;
-        fullRefresh.textContent = "Checking...";
-        try {
-            const plan = await api(`/api/pipelines/reports/${reportId}/refresh-plan`);
-            _openPipelinePreview(plan, async () => {
-                const run = await apiPostJson(`/api/pipelines/reports/${reportId}/runs`, {
-                    plan_token: plan.plan_token,
-                });
-                _renderPipelineRunStatus(run, Number(reportId));
-                _pollPipelineRun(run.id, Number(reportId));
-                toast(`Full-pipeline refresh #${run.id} started.`);
-            });
-        } catch (err) {
-            toast("Pipeline preview failed: " + err.message);
-        } finally {
-            fullRefresh.textContent = original;
-            fullRefresh.disabled = !sel.value || window._lineageData?.report?.kind === "html";
-        }
-    });
     document.querySelectorAll(".lineage-col-toggle").forEach(btn => {
         btn.addEventListener("click", () => {
             const key = btn.dataset.col;
@@ -7877,19 +4860,6 @@ function bindLineageDiagramPage() {
             if (window._lineageData) _renderLineageDiagram(window._lineageData);
         });
     });
-}
-
-// Visual type classification
-const _linChartTypes = new Set(["barChart","clusteredBarChart","stackedBarChart","columnChart","clusteredColumnChart","stackedColumnChart","lineChart","areaChart","lineClusteredColumnComboChart","lineStackedColumnComboChart","pieChart","donutChart","treemap","waterfallChart","funnel","ribbonChart","scatterChart","decompositionTreeVisual","gauge"]);
-const _linCardTypes = new Set(["card","multiRowCard","cardVisual","kpi"]);
-const _linSlicerTypes = new Set(["slicer","advancedSlicerVisual"]);
-const _linMatrixTypes = new Set(["tableEx","pivotTable","table"]);
-function _linCat(t) {
-    if (_linChartTypes.has(t)) return "Charts";
-    if (_linCardTypes.has(t)) return "Cards";
-    if (_linSlicerTypes.has(t)) return "Slicers";
-    if (_linMatrixTypes.has(t)) return "Tables & Matrices";
-    return "Other";
 }
 
 function _lineageSourceLayers(data, directSourceIds) {
@@ -8121,12 +5091,9 @@ function _lineageHtmlReportCard(data) {
     </div>`;
 }
 
-// An HTML report has no Power BI tables or visuals: its diagram ends at the report.
+// The diagram ends at the report.
 function _lineageHtmlColumnDefs(columnDefs) {
-    return [
-        ...columnDefs.filter(col => !["tables", "visuals"].includes(col.key)),
-        { key: "html_report", label: "HTML report", stateKey: "html_report" },
-    ];
+    return [...columnDefs, { key: "html_report", label: "HTML report", stateKey: "html_report" }];
 }
 
 // Where one linked relation was found, for the connection's explanation.
@@ -8148,36 +5115,6 @@ function _renderLineageDiagram(data) {
     const colState = _getLineageCols();
 
     // === Process data ===
-    const visualNodes = [];
-    const fieldMap = new Map();
-    for (const page of data.pages) {
-        for (const v of page.visuals) {
-            const fieldKeys = (v.fields || []).map(f => `${f.table}.${f.field}`);
-            visualNodes.push({ id: `visual-${v.visual_db_id}`, type: v.visual_type, title: v.title, fields: fieldKeys, page: page.page_name });
-            for (const f of (v.fields || [])) {
-                const key = `${f.table}.${f.field}`;
-                if (!fieldMap.has(key)) fieldMap.set(key, { table: f.table, field: f.field });
-            }
-        }
-    }
-
-    // Group visuals: page -> type -> visuals
-    const pageGroups = new Map();
-    for (const v of visualNodes) {
-        if (!pageGroups.has(v.page)) pageGroups.set(v.page, new Map());
-        const cat = _linCat(v.type);
-        const pg = pageGroups.get(v.page);
-        if (!pg.has(cat)) pg.set(cat, []);
-        pg.get(cat).push(v);
-    }
-
-    // Fields grouped by table
-    const fieldsByTable = new Map();
-    for (const [key, f] of fieldMap) {
-        if (!fieldsByTable.has(f.table)) fieldsByTable.set(f.table, []);
-        fieldsByTable.get(f.table).push({ id: `field-${key}`, key, table: f.table, field: f.field });
-    }
-
     // Tables, sources, flows, upstreams
     const tableMap = new Map();
     for (const t of data.tables) tableMap.set(t.table_name, {
@@ -8190,9 +5127,8 @@ function _renderLineageDiagram(data) {
     const upstreamMap = new Map();
     for (const u of data.upstreams) upstreamMap.set(u.id, u);
 
-    // Filter to used items only
-    const usedTableNames = new Set([...fieldMap.values()].map(f => f.table));
-    const tableNodes = [...tableMap.values()].filter(t => usedTableNames.has(t.name) || t.source_id);
+    // Only relations linked to a source are drawn.
+    const tableNodes = [...tableMap.values()].filter(t => t.source_id);
     const usedSourceIds = new Set(tableNodes.map(t => t.source_id).filter(Boolean));
     const { layers: sourceLayers } = _lineageSourceLayers(data, usedSourceIds);
     const sourceNodes = sourceLayers[0] || [];
@@ -8206,13 +5142,8 @@ function _renderLineageDiagram(data) {
     const flowNodes = [...(data.flows || [])];
     const flowPayloadWarnings = _lineageFlowPayloadWarnings(flowNodes, allSourceIds);
 
-    const htmlReport = data.report?.kind === "html";
-    if (htmlReport && tableNodes.length === 0) {
+    if (tableNodes.length === 0) {
         container.innerHTML = _lineageHtmlReportHtml(data);
-        return;
-    }
-    if (visualNodes.length === 0 && tableNodes.length === 0) {
-        container.innerHTML = '<div class="lineage-placeholder">No visual lineage data. Run a layout scan from Scanner.</div>';
         return;
     }
 
@@ -8259,47 +5190,6 @@ function _renderLineageDiagram(data) {
 
     // === Column HTML builders ===
     const colHtml = {};
-    const catOrder = ["Charts", "Cards", "Slicers", "Tables & Matrices", "Other"];
-    let visCount = 0;
-
-    // -- Visuals --
-    let visH = "";
-    for (const [pageName, typeMap] of pageGroups) {
-        let pCount = 0;
-        for (const arr of typeMap.values()) pCount += arr.length;
-        visCount += pCount;
-        let typeH = "";
-        for (const cat of catOrder) {
-            const vs = typeMap.get(cat);
-            if (!vs) continue;
-            let vr = "";
-            for (const v of vs) {
-                const label = v.title || (v.fields.length > 0 ? v.fields.slice(0, 2).map(f => f.split(".").pop().replace(/_/g, " ")).join(", ") : "") || _visualTypeLabel(v.type);
-                vr += `<div class="lin-subrow" data-lin-id="${v.id}"><span class="lin-vtype">${_visualTypeLabel(v.type)}</span><span class="lin-subrow-label">${esc(label)}</span></div>`;
-            }
-            typeH += `<div class="lin-subgroup"><div class="lin-subgroup-hdr"><button type="button" class="lin-chev" data-lin-toggle aria-label="Expand ${esc(cat)}">&#9654;</button><span>${cat}</span><span class="lin-cnt">${vs.length}</span></div><div class="lin-subgroup-body">${vr}</div></div>`;
-        }
-        visH += `<div class="lin-card" data-lin-id="page-${pageName.replace(/"/g, "&quot;")}"><div class="lin-card-hdr"><button type="button" class="lin-chev" data-lin-toggle aria-label="Expand ${esc(pageName)}">&#9654;</button><span class="lin-card-lbl">${esc(pageName)}</span><span class="lin-card-meta">${pCount}</span></div><div class="lin-card-body">${typeH}</div></div>`;
-    }
-    colHtml.visuals = visH;
-
-    // -- Tables --
-    let tblH = "";
-    for (const t of tableNodes) {
-        const fields = fieldsByTable.get(t.name) || [];
-        const noSrc = t.source_id ? "" : ' <span class="lin-hint">no source</span>';
-        let fH = "";
-        if (fields.length > 0) {
-            const fRows = fields.map(f => {
-                const isMeasure = /^[A-Z]/.test(f.field) && /\s/.test(f.field);
-                return `<div class="lin-subrow" data-lin-id="${f.id}"><span class="lin-ficon">${isMeasure ? "fx" : "&#9632;"}</span><span class="lin-subrow-label">${esc(f.field)}</span>${isMeasure ? '<span class="lin-fbadge">measure</span>' : ""}</div>`;
-            }).join("");
-            fH = `<div class="lin-card-body">${fRows}</div>`;
-        }
-        tblH += `<div class="lin-card" data-lin-id="table-${t.name}"><div class="lin-card-hdr">${fields.length ? `<button type="button" class="lin-chev" data-lin-toggle aria-label="Expand ${esc(t.name)} fields">&#9654;</button>` : ''}<span class="lin-card-lbl">${esc(t.name)}</span>${fields.length ? `<span class="lin-card-meta">${fields.length} fields</span>` : ""}${noSrc}</div>${fH}</div>`;
-    }
-    colHtml.tables = tblH;
-
     // -- Sources and every recursively upstream level --
     // Build dep map: source_id -> list of upstream source objects
     const depMap = new Map();
@@ -8374,18 +5264,16 @@ function _renderLineageDiagram(data) {
         upH += `<div class="lin-card lin-upstream" data-lin-id="upstream-${u.id}"><div class="lin-card-hdr"><span class="lin-card-lbl">${esc(u.name)}</span>${u.refresh_day ? `<span class="lin-card-meta">${esc(u.refresh_day)}</span>` : ""}</div></div>`;
     }
     colHtml.upstreams = upH;
-    if (htmlReport) colHtml.html_report = _lineageHtmlReportCard(data);
+    colHtml.html_report = _lineageHtmlReportCard(data);
 
-    const colCounts = { visuals: visCount, tables: tableNodes.length, sources: sourceNodes.length, flows: flowNodes.length, upstreams: upstreamNodes.length, html_report: 1 };
+    const colCounts = { sources: sourceNodes.length, flows: flowNodes.length, upstreams: upstreamNodes.length, html_report: 1 };
     for (let depth = 1; depth < sourceLayers.length; depth++) {
         colCounts[`mv_upstream_${depth}`] = (sourceLayers[depth] || []).length;
     }
 
     // Build grid
-    const columnDefs = htmlReport
-        ? _lineageHtmlColumnDefs(_lineageColumnDefs(colState, upstreamColumnDefs))
-        : _lineageColumnDefs(colState, upstreamColumnDefs);
-    const activeCols = columnDefs.filter(col => colHtml[col.key] || ["flows", "visuals", "tables"].includes(col.key));
+    const columnDefs = _lineageHtmlColumnDefs(_lineageColumnDefs(colState, upstreamColumnDefs));
+    const activeCols = columnDefs.filter(col => colHtml[col.key] || col.key === "flows");
     const gridCols = activeCols.map(() => "minmax(180px, 1fr)").join(" ");
     let gridH = "";
     for (const col of activeCols) {
@@ -8410,7 +5298,7 @@ function _renderLineageDiagram(data) {
             <span class="lineage-report-status lineage-report-status-${stLabel.replace(/\s+/g, "-")}">${stLabel}</span>
             ${data.report.owner ? `<span class="lineage-report-owner">${esc(data.report.owner)}</span>` : ""}
         </div>
-        ${htmlReport ? _lineageHtmlReportHtml(data) : ""}
+        ${_lineageHtmlReportHtml(data)}
         ${flowsHiddenWarning}
         ${flowDiagnostics}
         <div class="lin-wrap" id="lin-wrap">
@@ -8422,7 +5310,7 @@ function _renderLineageDiagram(data) {
         <div class="lin-hint-bar">Hover or focus a connection to read its explanation. Click any node to trace its lineage. Scroll horizontally for deeper levels. Click empty space to reset.</div>
     `;
 
-    _buildLinGraph(data, visualNodes, fieldsByTable, tableNodes, allSourceNodes, upstreamNodes);
+    _buildLinGraph(data, tableNodes, allSourceNodes, upstreamNodes);
     _bindLineageFlowDiagnosticActions(container, data, { payloadWarnings: flowPayloadWarnings });
     window._lineageBindTimer = setTimeout(() => {
         window._lineageBindTimer = null;
@@ -8500,7 +5388,7 @@ async function _showLineageSourceDetail(sourceId) {
     }
 }
 
-function _buildLinGraph(data, visualNodes, fieldsByTable, tableNodes, sourceNodes, upstreamNodes) {
+function _buildLinGraph(data, tableNodes, sourceNodes, upstreamNodes) {
     const fwd = new Map(), bwd = new Map(), svgEdges = [];
     const sourceById = new Map((data.sources || []).map(item => [Number(item.id), item]));
     const upstreamById = new Map((data.upstreams || []).map(item => [Number(item.id), item]));
@@ -8523,35 +5411,11 @@ function _buildLinGraph(data, visualNodes, fieldsByTable, tableNodes, sourceNode
         if (!bwd.has(b)) bwd.set(b, new Set()); bwd.get(b).add(a);
         if (svg) svgEdges.push({ from: a, to: b, tentative, ...edgeMeta(a, b, insight, fallback, explainable) });
     }
-    // Field -> Visual (detail)
-    for (const v of visualNodes) for (const fk of v.fields) add(`field-${fk}`, v.id, false);
-    // Table -> Page (SVG)
-    const ptDone = new Set();
-    for (const v of visualNodes) for (const fk of v.fields) {
-        const tbl = fk.split(".")[0];
-        const k = `page-${v.page}|table-${tbl}`;
-        if (!ptDone.has(k)) {
-            ptDone.add(k);
-            add(`table-${tbl}`, `page-${v.page}`, true, false, null,
-                `The ${tbl} table supplies the fields used by visuals on the ${v.page} page: `
-                + `${[...new Set(visualNodes.filter(x => x.page === v.page).flatMap(x => x.fields).filter(f => f.startsWith(`${tbl}.`)).map(f => f.split(".").slice(1).join(".")))].join(", ") || "no named fields"}.`);
-        }
-    }
-    // Table -> Field (detail)
-    for (const [tbl, fields] of fieldsByTable) for (const f of fields) add(`table-${tbl}`, f.id, false);
     // Source -> HTML report (SVG): the report reads the relation directly.
-    const htmlReport = data.report?.kind === "html";
-    for (const t of (htmlReport ? tableNodes : [])) if (t.source_id) {
+    for (const t of tableNodes) if (t.source_id) {
         const source = sourceById.get(Number(t.source_id));
         add(`source-${t.source_id}`, "html-report", true, false, null,
             `${data.report.name || "This HTML report"} reads ${source?.name || t.name}: ${_lineageHtmlSourceEvidence(t)}.`);
-    }
-    // Source -> Table (SVG)
-    for (const t of (htmlReport ? [] : tableNodes)) if (t.source_id) {
-        const source = sourceById.get(Number(t.source_id));
-        add(`source-${t.source_id}`, `table-${t.name}`, true, false, t.edge_insight,
-            `The Power BI table ${t.name} is loaded from ${source?.name || `source ${t.source_id}`}`
-            + `${(fieldsByTable.get(t.name) || []).length ? ` and exposes ${(fieldsByTable.get(t.name) || []).map(f => f.field).join(", ")}` : ""}. ${noInsightNote}`, true);
     }
     // Upstream dependency -> target source (upstream table -> MV) (SVG)
     for (const d of (data.source_deps || [])) {
@@ -9287,17 +6151,6 @@ function _traceLinLineage(startId) {
     const bwdSeen = new Set();
     const q2 = [startId];
     while (q2.length) { const c = q2.shift(); if (bwdSeen.has(c)) continue; bwdSeen.add(c); visited.add(c); const n = bwd.get(c); if (n) for (const x of n) if (!bwdSeen.has(x)) q2.push(x); }
-    // Include parent containers
-    for (const id of [...visited]) {
-        if (id.startsWith("visual-")) {
-            const el = document.querySelector(`[data-lin-id="${CSS.escape(id)}"]`);
-            if (el) { const p = el.closest(".lin-card[data-lin-id^='page-']"); if (p) visited.add(p.dataset.linId); }
-        }
-        if (id.startsWith("field-")) {
-            const tbl = id.replace("field-", "").split(".")[0];
-            visited.add(`table-${tbl}`);
-        }
-    }
     return visited;
 }
 
@@ -9495,15 +6348,15 @@ function bindEventLogPage() {
 const FAQ_ITEMS = [
     {
         q: "What does this platform do?",
-        a: "The data governance panel automatically discovers Power BI reports and their data sources, monitors data freshness, flags issues, and gives the BI team a single place to manage data quality and accountability."
+        a: "Metronome runs scheduled automations called Flows, tracks the PostgreSQL tables and materialized views they load and the HTML reports built on them, monitors data freshness, and flags issues for the team to review."
     },
     {
         q: "Where does the data come from?",
-        a: "The scanner reads .pbix files and TMDL exports from a shared folder you configure (DG_TMDL_ROOT). It extracts all tables, data sources, measures, and columns automatically. It also scans PostgreSQL materialized view dependencies and pg_cron schedules."
+        a: "Flows load files, portal exports and script output into PostgreSQL. The scanner reads PostgreSQL materialized view dependencies and pg_cron schedules, and each HTML report's repository to find the tables it reads."
     },
     {
         q: "What data source types are supported?",
-        a: "SQL Server, PostgreSQL, MySQL, Oracle, CSV files, Excel workbooks, SharePoint lists, web sources, and folder-based imports. The scanner identifies the type from the Power Query M expression in each report."
+        a: "PostgreSQL tables and materialized views, plus CSV files, Excel workbooks and folders that Flows read or write."
     },
     {
         q: "How does freshness monitoring work?",
@@ -9511,15 +6364,15 @@ const FAQ_ITEMS = [
     },
     {
         q: "What are Report Owner and Business Owner?",
-        a: "These are metadata tables inside each Power BI report. Report Owner is typically the developer or analyst who maintains the report. Business Owner is the stakeholder accountable for the data. Both are extracted automatically during scans. You can also assign owners manually from Users."
+        a: "Report Owner is the developer or analyst who maintains the report. Business Owner is the stakeholder accountable for the data. Assign both on the Reports page."
     },
     {
         q: "How do alerts work?",
-        a: "Alerts are auto-generated when sources become stale, go offline, have broken references, or have changed queries. Each alert can be assigned to an owner, acknowledged, or resolved with a reason."
+        a: "Alerts are generated when sources become stale or go offline, when a query changes, or when a Flow fails. The dashboard shows failed Flows and data issues to review."
     },
     {
         q: "What is the Lineage view?",
-        a: "Lineage shows the full dependency chain as a horizontal DAG: Visuals, Tables, Sources, every upstream source level, and Flows. Select a report to see exactly which sources feed each visual, how materialized views depend on one another, and which Flows refresh the data."
+        a: "Pipelines shows the full dependency chain of a report: its sources, every upstream source level, and the Flows that load them. Select a report to see how materialized views depend on one another and which Flows refresh the data."
     },
     {
         q: "How do upstream systems work?",
@@ -9527,15 +6380,15 @@ const FAQ_ITEMS = [
     },
     {
         q: "What does the Schedule Discrepancies check do?",
-        a: "It validates that data flows in the right order: Upstream System refreshes before Source, which refreshes before Report. If the timing is wrong (e.g., a report refreshes before its source), it flags a warning or critical issue. pg_cron schedules are also scanned for mismatches."
+        a: "It validates that data flows in the right order: an upstream system refreshes before the sources built on it. pg_cron schedules are also scanned for mismatches."
     },
     {
         q: "What is the Archive feature?",
         a: "Reports, sources, and upstream systems can be archived to remove them from active views without deleting data. Archived items are hidden by default but can be shown with the Show Archived toggle."
     },
     {
-        q: "Can I add sources and reports manually?",
-        a: "Yes. Under Tools, Create Artifacts lets you add reports, sources or upstream systems manually. Users manages BI and Business team members, their emails and optional SQL usernames."
+        q: "Can I add sources manually?",
+        a: "Sources and upstream systems can be added under Tools, Create Artifacts. A report appears when a Flow that refreshes an HTML report is saved. Users manages BI and Business team members, their emails and optional SQL usernames."
     },
     {
         q: "What is the Full Export?",
@@ -9547,7 +6400,7 @@ const FAQ_ITEMS = [
     },
     {
         q: "What is the AI Assistant?",
-        a: "The bottom-right Operations Investigator explains one selected Flow or Pipeline run using bounded read-only evidence. It can recommend a next step, but it cannot retry, resume, refresh, edit, or send anything."
+        a: "The bottom-right Operations Investigator explains one selected Flow run using bounded read-only evidence. It can recommend a next step, but it cannot retry, resume, refresh, edit, or send anything."
     },
     {
         q: "What database does the platform use?",
@@ -9603,65 +6456,6 @@ function bindFaqPage() {
             if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
         });
     });
-}
-
-async function renderPremiumViewers() {
-    const data = await api("/api/usage/premium-viewers");
-    const viewers = data.viewers || [];
-    const emails = viewers.map(v => v.email).join("\n");
-    return `
-        <div class="page-header">
-            <h1>Premium Viewers</h1>
-            <span class="subtitle">${viewers.length} premium viewer${viewers.length === 1 ? "" : "s"} - ${data.weight || 5}x impact weight</span>
-            <button class="btn-outline" id="btn-premium-sync-usage" style="font-size:0.78rem">Sync Usage</button>
-        </div>
-        <div class="settings-panel" style="max-width:760px">
-            <label for="premium-viewers-input" style="display:block;font-size:0.78rem;font-weight:600;color:var(--text-dim);margin-bottom:0.35rem">Viewer emails</label>
-            <textarea id="premium-viewers-input" rows="12" spellcheck="false" style="width:100%;font-family:monospace;font-size:0.82rem;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:0.75rem">${esc(emails)}</textarea>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-top:0.75rem;flex-wrap:wrap">
-                <span style="color:var(--text-dim);font-size:0.78rem">One email per line. Commas and semicolons also work.</span>
-                <button id="btn-save-premium-viewers">Save Premium Viewers</button>
-            </div>
-        </div>
-    `;
-}
-
-function bindPremiumViewersPage() {
-    const saveBtn = document.getElementById("btn-save-premium-viewers");
-    const input = document.getElementById("premium-viewers-input");
-    if (saveBtn && input) {
-        saveBtn.addEventListener("click", async () => {
-            const emails = input.value.split(/[\n,;]+/).map(v => v.trim()).filter(Boolean);
-            saveBtn.disabled = true;
-            saveBtn.textContent = "Saving...";
-            try {
-                const result = await apiPut("/api/usage/premium-viewers", { emails });
-                toast(`Saved ${result.count} premium viewer${result.count === 1 ? "" : "s"}`);
-                await navigate("premiumviewers");
-            } catch (err) {
-                toast("Save failed: " + err.message);
-                saveBtn.disabled = false;
-                saveBtn.textContent = "Save Premium Viewers";
-            }
-        });
-    }
-
-    const syncBtn = document.getElementById("btn-premium-sync-usage");
-    if (syncBtn) {
-        syncBtn.addEventListener("click", async () => {
-            syncBtn.disabled = true;
-            syncBtn.textContent = "Syncing...";
-            try {
-                const result = await apiPost("/api/usage/sync");
-                toast(result.message || "Usage sync complete");
-                await navigate("premiumviewers");
-            } catch (err) {
-                toast("Usage sync failed: " + err.message);
-                syncBtn.disabled = false;
-                syncBtn.textContent = "Sync Usage";
-            }
-        });
-    }
 }
 
 // ── Settings > AI ──
@@ -10617,9 +7411,8 @@ function bindUpdatesPage() {
 }
 
 async function renderRefreshSchedule() {
-    const [schedule, pipelineSettings, insightSettings] = await Promise.all([
+    const [schedule, insightSettings] = await Promise.all([
         api("/api/system/refresh-schedule"),
-        api("/api/pipelines/settings"),
         api("/api/pipeline-insights/settings"),
     ]);
     const insightWeekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
@@ -10646,12 +7439,6 @@ async function renderRefreshSchedule() {
             </div>
         </div>
         <div class="section refresh-schedule-section">
-            <div class="section-header"><div><h2>Full-pipeline refresh</h2><p>Controls the manual Flows → materialized views → Power BI action. Disabling this does not affect metadata scans or report-only refresh.</p></div></div>
-            <label class="flow-check"><input type="checkbox" id="pipeline-refresh-enabled" ${pipelineSettings.enabled ? "checked" : ""}><span>Enable for all reports</span></label>
-            <label class="refresh-schedule-field" style="margin-top:0.75rem"><span>Canary allowlist</span><textarea id="pipeline-refresh-allowlist" rows="5" placeholder="One report ID or exact report name per line">${esc((pipelineSettings.report_allowlist || []).join("\n"))}</textarea><small>Allowlisted reports can use the button while general enablement remains off.</small></label>
-            <div class="refresh-schedule-actions"><button id="btn-save-pipeline-settings">Save full-pipeline settings</button></div>
-        </div>
-        <div class="section refresh-schedule-section">
             <div class="section-header"><div><h2>Pipeline Insights</h2><p>Runs cached relation samples first, then complete local-AI connection explanations. Both remain independently runnable from Scanner.</p></div></div>
             <div class="refresh-schedule-grid">
                 <label class="flow-check"><input type="checkbox" id="pipeline-insights-samples" ${insightSettings.samples_scheduled ? "checked" : ""}><span>Schedule 15-row relation samples</span></label>
@@ -10670,7 +7457,6 @@ function bindRefreshSchedulePage() {
     const input = document.getElementById("overall-refresh-time");
     const saveBtn = document.getElementById("btn-save-refresh-schedule");
     const runBtn = document.getElementById("btn-run-overall-refresh");
-    const pipelineSave = document.getElementById("btn-save-pipeline-settings");
     const insightsSave = document.getElementById("btn-save-pipeline-insights-settings");
 
     if (saveBtn && input) {
@@ -10697,7 +7483,7 @@ function bindRefreshSchedulePage() {
             runBtn.textContent = "Queueing...";
             try {
                 await apiPost("/api/system/refresh-now");
-                toast("Overall refresh queued; PBI sync launches first, then scan and probe run");
+                toast("Overall refresh queued: scan, then probe");
                 await navigate("scanner");
             } catch (err) {
                 toast("Refresh launch failed: " + err.message);
@@ -10706,25 +7492,6 @@ function bindRefreshSchedulePage() {
             }
         });
     }
-    pipelineSave?.addEventListener("click", async () => {
-        const values = document.getElementById("pipeline-refresh-allowlist").value
-            .split(/\r?\n/).map(value => value.trim()).filter(Boolean)
-            .map(value => /^\d+$/.test(value) ? Number(value) : value);
-        pipelineSave.disabled = true;
-        pipelineSave.textContent = "Saving...";
-        try {
-            await apiPut("/api/pipelines/settings", {
-                enabled: document.getElementById("pipeline-refresh-enabled").checked,
-                report_allowlist: values,
-            });
-            toast("Full-pipeline settings saved.");
-            await navigate("refreshschedule");
-        } catch (err) {
-            toast("Full-pipeline settings were not saved: " + err.message);
-            pipelineSave.disabled = false;
-            pipelineSave.textContent = "Save full-pipeline settings";
-        }
-    });
     insightsSave?.addEventListener("click", async () => {
         const exclusions = document.getElementById("pipeline-insights-exclusions").value
             .split(/\r?\n/).map(value => value.trim()).filter(Boolean);
@@ -11674,7 +8441,7 @@ function _flowSqlLinkHtml(existing) {
         return `<label class="flow-span-2"><span>Confirm exact pipeline source</span><select id="flow-sql-target-source"><option value="">Choose the exact source...</option>${candidates.map(item => `<option value="${item.id}">${esc(item.name)} · source #${item.id}</option>`).join("")}</select><small>Required because more than one structured source identity matches this SQL target.</small></label>`;
     }
     const legacy = existing.sql_target_legacy_suggestions || [];
-    return `<div class="flow-span-2 flow-dialog-help pipeline-warning">Pipeline link unresolved. Run a full TMDL and PostgreSQL dependency scan, then reopen this Flow.${legacy.length ? ` Legacy display-name suggestion: ${legacy.map(item => esc(item.name)).join(", ")}. Suggestions are not executable.` : ""}</div>`;
+    return `<div class="flow-span-2 flow-dialog-help pipeline-warning">Pipeline link unresolved. Run a full scan, then reopen this Flow.${legacy.length ? ` Legacy display-name suggestion: ${legacy.map(item => esc(item.name)).join(", ")}. Suggestions are not executable.` : ""}</div>`;
 }
 
 function _flowDestinationHtml(existing) {
@@ -11933,7 +8700,7 @@ function _flowPythonBuilderHtml(existing = null) {
                         <div id="flow-python-file-fields" class="flow-form-grid flow-span-2" ${sql ? "hidden" : ""}>
                             <label><span>File type</span><select id="flow-file-format"><option value="csv" ${format === "csv" ? "selected" : ""}>CSV</option><option value="xlsx" ${format === "xlsx" ? "selected" : ""}>Excel workbook (.xlsx)</option></select></label>
                             <label><span>Filename template</span><input id="flow-filename" maxlength="200" value="${esc(existing?.filename_template || `{flow}.${format}`)}"><small>Tokens: {flow}, {date}, {index}, {value}. Several values in the last script need {value} or {index}. The extension follows the file type.</small></label>
-                            <label><span>Output files</span><select id="flow-output-mode"><option value="run_folders" ${direct ? "" : "selected"}>Separate runs · keep last 3</option><option value="direct_replace" ${direct ? "selected" : ""}>Fixed file path · replace previous output</option></select><small id="flow-output-mode-help">${direct ? "Use this file path in Power BI or Excel. Each successful run replaces the previous file." : "Each run has a separate folder. The last 3 runs are kept."}</small></label>
+                            <label><span>Output files</span><select id="flow-output-mode"><option value="run_folders" ${direct ? "" : "selected"}>Separate runs · keep last 3</option><option value="direct_replace" ${direct ? "selected" : ""}>Fixed file path · replace previous output</option></select><small id="flow-output-mode-help">${direct ? "Use this file path in Excel or another tool. Each successful run replaces the previous file." : "Each run has a separate folder. The last 3 runs are kept."}</small></label>
                             ${_flowDestinationHtml(existing)}
                         </div>
                         <div id="flow-python-sql-fields" class="flow-form-grid flow-span-2" ${sql ? "" : "hidden"}>
@@ -13497,109 +10264,6 @@ function _pipelineDuration(seconds) {
     return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes}m`;
 }
 
-function _pipelineFlowTargetLabel(flow) {
-    const target = flow?.target || {};
-    if (flow?.target_kind === "file") {
-        return target.path || target.filename || "File output";
-    }
-    return [target.database, target.schema, target.table].filter(Boolean).join(".")
-        || "PostgreSQL output";
-}
-
-function _openPipelinePreview(plan, onConfirm) {
-    const restoreFocus = document.activeElement;
-    const overlay = document.createElement("div");
-    overlay.className = "task-modal-overlay";
-    const blockers = plan.blockers || [];
-    const warnings = plan.warnings || [];
-    const recipient = plan.recipient;
-    const flowDiagnostics = _flowDiagnosticsHtml(plan);
-    overlay.innerHTML = `
-        <div class="task-modal pipeline-preview" role="dialog" aria-modal="true" aria-labelledby="pipeline-preview-title">
-            <h2 id="pipeline-preview-title">Refresh full pipeline</h2>
-            <p class="pipeline-preview-lead">${esc(plan.report.name)} will run in strict order. A failed or uncertain data stage stops everything downstream.</p>
-            <dl class="pipeline-preview-summary">
-                <div><dt>Recipient</dt><dd>${recipient ? `${esc(recipient.name)} · ${esc(recipient.email)}<small>${esc(recipient.reason)}</small>` : "Unavailable"}</dd></div>
-                <div><dt>Power BI</dt><dd>${esc(plan.powerbi?.workspace_name || "Unavailable")}<small>${esc(plan.powerbi?.dataset_id || "Dataset unresolved")}</small></dd></div>
-                <div><dt>Estimate</dt><dd>${esc(_pipelineDuration(plan.estimated_duration_seconds))}<small>Based on conservative stage defaults</small></dd></div>
-            </dl>
-            ${flowDiagnostics}
-            <section><h3>1. Flows (${plan.flows.length})</h3>${plan.flows.length ? `<ol>${plan.flows.map(flow => `<li><strong>${esc(flow.name)}</strong><span>${esc(flow.browser_mode)} · ${esc(_pipelineFlowTargetLabel(flow))}</span></li>`).join("")}</ol>` : '<p class="pipeline-empty">No automatically connected upstream Flows.</p>'}</section>
-            <section><h3>2. Materialized views (${plan.materialized_views.length})</h3>${plan.materialized_views.length ? `<ol>${plan.materialized_views.map(mv => `<li><strong>${esc(mv.database)}.${esc(mv.schema)}.${esc(mv.relation)}</strong><span>commits before the next MV · exact row count after commit</span></li>`).join("")}</ol>` : '<p class="pipeline-empty">No materialized views in the report closure.</p>'}</section>
-            <section><h3>Worker readiness</h3>${plan.worker_readiness.length ? `<ul>${plan.worker_readiness.map(worker => `<li class="${worker.ready ? "pipeline-ready" : "pipeline-warning"}"><strong>${esc(worker.mode)}</strong><span>${worker.ready ? `ready · heartbeat ${esc(formatDate(worker.last_seen_at))}` : "will be started; must register within 60 seconds"}</span></li>`).join("")}</ul>` : '<p class="pipeline-empty">No Flow workers are required.</p>'}</section>
-            ${warnings.length ? `<div class="pipeline-message pipeline-warning"><strong>Warnings</strong><ul>${warnings.map(item => `<li>${esc(item)}</li>`).join("")}</ul></div>` : ""}
-            ${blockers.length ? `<div class="pipeline-message pipeline-blocked"><strong>Cannot run</strong><ul>${blockers.map(item => `<li>${esc(item)}</li>`).join("")}</ul></div>` : ""}
-            <p class="pipeline-token-note">This preview expires at ${esc(formatDate(plan.expires_at))}. Configuration changes invalidate it.</p>
-            <div class="flow-builder-actions"><button type="button" class="btn-secondary pipeline-cancel">Cancel</button><button type="button" class="btn-primary pipeline-confirm" ${blockers.length ? "disabled" : ""}>Start full refresh</button></div>
-        </div>`;
-    document.body.appendChild(overlay);
-    const close = () => { overlay.remove(); restoreFocus?.focus?.(); };
-    _bindLineageFlowDiagnosticActions(overlay, plan, { afterRecheck: close });
-    overlay.querySelector(".pipeline-cancel").addEventListener("click", close);
-    overlay.addEventListener("click", event => { if (event.target === overlay) close(); });
-    overlay.querySelector(".pipeline-confirm").addEventListener("click", async event => {
-        const button = event.currentTarget;
-        button.disabled = true;
-        button.textContent = "Starting...";
-        try { await onConfirm(); close(); }
-        catch (err) { button.disabled = false; button.textContent = "Start full refresh"; toast("Full refresh was not started: " + err.message); }
-    });
-    overlay.querySelector(".pipeline-cancel").focus();
-}
-
-function _renderPipelineRunStatus(run, expectedReportId = null) {
-    const panel = document.getElementById("lineage-pipeline-status");
-    const selectedReportId = Number(document.getElementById("lineage-report-select")?.value);
-    if (!panel
-            || (expectedReportId && selectedReportId !== Number(expectedReportId))
-            || (expectedReportId && Number(run.report_id) !== Number(expectedReportId))) return false;
-    const terminal = ["succeeded", "failed"].includes(run.status);
-    panel.hidden = false;
-    panel.className = `pipeline-run-status pipeline-run-${esc(run.status)}`;
-    panel.innerHTML = `
-        <div class="pipeline-run-title"><strong>Full-pipeline run #${esc(run.id)}</strong><span class="badge ${run.status === "succeeded" ? "badge-green" : run.status === "failed" ? "badge-red" : "badge-blue"}">${esc(run.status.replaceAll("_", " "))}</span><button class="btn-sm btn-outline" data-ai-pipeline-investigate="${esc(run.id)}">Investigate</button></div>
-        <div class="pipeline-step-strip">${(run.steps || []).map(step => `<span class="pipeline-step pipeline-step-${esc(step.status)}"><b>${esc(step.step_type)}</b>${esc(step.entity_name || "")} · ${esc(step.status)}</span>`).join("")}</div>
-        ${run.requires_inspection ? '<p class="pipeline-message pipeline-warning"><strong>Manual inspection required.</strong> Do not replay an unknown external outcome.</p>' : ""}
-        ${run.error ? `<p>${esc(run.error)}</p>` : ""}
-        <small>Summary: ${esc((run.notification_status || "pending").replaceAll("_", " "))}${run.notification_status === "not_sent" && run.notification_error ? ` · ${esc(run.notification_error)}` : ""}${terminal && ["unknown", "failed", "not_sent"].includes(run.notification_status) ? ` · <button class="btn-link" data-pipeline-resend="${run.id}">resend</button>` : ""}</small>
-        ${(run.recent_runs || []).length > 1 ? `<details class="pipeline-history"><summary>Recent full-pipeline runs</summary>${run.recent_runs.map(item => `<span><b>#${item.id}</b> ${esc(item.status)} · ${esc(formatDate(item.created_at))}${item.error ? ` · ${esc(item.error)}` : ""}</span>`).join("")}</details>` : ""}`;
-    panel.querySelector("[data-pipeline-resend]")?.addEventListener("click", async event => {
-        event.currentTarget.disabled = true;
-        try { await apiPost(`/api/pipelines/runs/${run.id}/resend-summary`); toast("Pipeline summary queued for submission."); }
-        catch (err) { toast("Summary was not queued: " + err.message); event.currentTarget.disabled = false; }
-    });
-    panel.querySelector("[data-ai-pipeline-investigate]")?.addEventListener("click", () => {
-        openAIInvestigator(
-            { type: "pipeline_run", id: Number(run.id) },
-            "Explain what happened in this Pipeline run, what completed, and the safest next step."
-        );
-    });
-    return true;
-}
-
-function _pollPipelineRun(runId, expectedReportId) {
-    if (window._pipelineRunTimer) clearTimeout(window._pipelineRunTimer);
-    const poll = async () => {
-        const selectedReportId = Number(document.getElementById("lineage-report-select")?.value);
-        if (!document.getElementById("lineage-pipeline-status")
-                || selectedReportId !== Number(expectedReportId)) return;
-        try {
-            const run = await api(`/api/pipelines/runs/${runId}`);
-            if (Number(run.report_id) !== Number(expectedReportId)
-                    || Number(document.getElementById("lineage-report-select")?.value) !== Number(expectedReportId)) return;
-            _renderPipelineRunStatus(run, expectedReportId);
-            if (!["succeeded", "failed"].includes(run.status) || ["pending", "pending_receipt"].includes(run.notification_status)) {
-                window._pipelineRunTimer = setTimeout(poll, 5000);
-            }
-        } catch (_) {
-            if (Number(document.getElementById("lineage-report-select")?.value) === Number(expectedReportId)) {
-                window._pipelineRunTimer = setTimeout(poll, 10000);
-            }
-        }
-    };
-    poll();
-}
-
 function _flowStepSummary(form, key) {
     const control = id => form.querySelector(`#${id}`);
     const value = id => control(id)?.value || "";
@@ -14198,7 +10862,7 @@ function _bindFlowWorkspace() {
         const direct = event.target.value === "direct_replace";
         if (help) help.textContent = direct
             ? outlook ? 'Replaces the same attachment name. Dated attachment names still create different files.'
-                : 'Use this file path in Power BI or Excel. Each successful run replaces the previous file.'
+                : 'Use this file path in Excel or another tool. Each successful run replaces the previous file.'
             : 'Each run has a separate folder. The last 3 runs are kept.';
         const existingFiles = $("#flow-existing-files-summary");
         const retention = $("#flow-file-retention-summary");
@@ -14753,8 +11417,6 @@ const settingsSubpages = [
       shared: { "flows.browser": "#flow-browser-channel", "flows.total_workers": "#flow-total-capacity",
                 "flows.background_workers": "#flow-headless-capacity", "flows.visible_windows": "#flow-headed-capacity",
                 "flows.recording_wait_seconds": "#flow-recording-wait" } },
-    { id: "premiumviewers", name: "Premium Viewers", about: "Viewer emails whose report views weigh more in usage and impact.",
-      hostOnly: false, render: renderPremiumViewers, bind: bindPremiumViewersPage },
 ];
 
 // "paths" (the old address) and "settings/paths" both name a section of
@@ -14780,7 +11442,6 @@ const pages = {
     dataquality: renderDataQuality,
     dataauditor: () => window.DataAuditor.render(),
     email: renderEmail,
-    recurrences: renderRecurrences,
     export: renderExport,
     flows: renderFlows,
     eventlog: renderEventLog,
@@ -14873,70 +11534,6 @@ async function navigate(page) {
         }
         if (page === "dashboard") {
             window.DataOverview.bind();
-            // Update nav health dot
-            const navDot = document.getElementById("nav-health-dot");
-            const dd = window._dashboardData;
-            if (navDot && dd) {
-                if (dd.sources_outdated > 0 || dd.alerts_active > 5) navDot.style.background = "var(--red)"; // degraded
-                else if (dd.sources_stale > 0) navDot.style.background = "var(--red)"; // degraded (legacy stale)
-                else navDot.style.background = "var(--green)"; // healthy
-            }
-            // Clickable stat card sub-labels: filter navigation
-            document.querySelectorAll(".stat-filter[data-filter]").forEach(dot => {
-                dot.addEventListener("click", async (e) => {
-                    e.stopPropagation();
-                    const filterVal = dot.dataset.filter;
-                    await navigate("sources");
-                    const dt = window._dt && window._dt["dt-sources"];
-                    if (dt) {
-                        dt.filters["status"] = filterVal;
-                        const filterInput = document.querySelector('tr.filter-row input[data-dt="dt-sources"][data-fcol="status"]');
-                        if (filterInput) filterInput.value = filterVal;
-                        _refreshDT("dt-sources");
-                    }
-                });
-            });
-            // Clickable stat cards: navigate to target page
-            document.querySelectorAll(".stat-card-clickable[data-navigate]").forEach(card => {
-                card.addEventListener("click", () => navigate(card.dataset.navigate));
-                card.addEventListener("keydown", (e) => {
-                    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate(card.dataset.navigate); }
-                });
-            });
-            // Health bar tooltips
-            const healthTooltip = document.getElementById("health-tooltip");
-            if (healthTooltip) {
-                document.querySelectorAll(".health-bar .segment[data-tooltip]").forEach(seg => {
-                    seg.addEventListener("mouseenter", () => {
-                        healthTooltip.textContent = seg.dataset.tooltip;
-                        healthTooltip.classList.add("visible");
-                        const rect = seg.getBoundingClientRect();
-                        const containerRect = seg.closest(".health-bar-container").getBoundingClientRect();
-                        healthTooltip.style.left = (rect.left + rect.width / 2 - containerRect.left) + "px";
-                    });
-                    seg.addEventListener("mouseleave", () => {
-                        healthTooltip.classList.remove("visible");
-                    });
-                });
-            }
-            // Health bar click-to-filter navigation
-            document.querySelectorAll(".segment-clickable[data-filter]").forEach(seg => {
-                seg.addEventListener("click", async () => {
-                    const filterVal = seg.dataset.filter;
-                    await navigate("sources");
-                    const dt = window._dt && window._dt["dt-sources"];
-                    if (dt) {
-                        dt.filters["status"] = filterVal;
-                        const filterInput = document.querySelector('tr.filter-row input[data-dt="dt-sources"][data-fcol="status"]');
-                        if (filterInput) filterInput.value = filterVal;
-                        _refreshDT("dt-sources");
-                    }
-                });
-            });
-            // Dashboard alerts (table + person filter chips)
-            bindDashboardAlerts();
-            // Draw health trend chart
-            drawHealthTrendChart();
         }
         if (page === "scanner") bindScannerAdmin();
         if (page === "sources") bindSourcesPage();
@@ -14949,7 +11546,6 @@ async function navigate(page) {
         if (page === "dataquality") bindDataQualityPage();
         if (page === "dataauditor") window.DataAuditor.bind();
         if (page === "email") bindEmailPage();
-        if (page === "recurrences") bindRecurrencesPage();
         if (page === "export") bindExportPage();
         if (page === "faq") bindFaqPage();
         if (page === "eventlog") bindEventLogPage();
@@ -15124,189 +11720,25 @@ function bindScannerButtons() {
         });
     }
 
-    const btnDiagnose = $("#btn-diagnose");
-    if (btnDiagnose) {
-        btnDiagnose.addEventListener("click", async () => {
-            const panel = $("#diagnose-panel");
-            if (!panel) return;
-            // Toggle off if already showing
-            if (panel.style.display !== "none") {
-                panel.style.display = "none";
-                return;
-            }
-            btnDiagnose.disabled = true;
-            btnDiagnose.textContent = "Diagnosing...";
+    const btnStopScanner = $("#btn-stop-scanner");
+    if (btnStopScanner) {
+        btnStopScanner.addEventListener("click", async () => {
+            if (!confirm("Stop all running or pending scanner refresh and probe work?")) return;
+            btnStopScanner.disabled = true;
+            btnStopScanner.textContent = "Stopping...";
             try {
-                const d = await api("/api/scanner/diagnose");
-                panel.innerHTML = renderDiagnosePanel(d);
-                panel.style.display = "";
-            } catch (err) {
-                panel.innerHTML = `<div class="section" style="border-left:3px solid var(--red);padding-left:0.75rem;margin-bottom:1.25rem"><h2>Diagnostics Error</h2><pre class="scan-log">${esc(err.message)}</pre></div>`;
-                panel.style.display = "";
-            }
-            btnDiagnose.disabled = false;
-            btnDiagnose.textContent = "Diagnose";
-        });
-    }
-
-    const btnStopPbiSync = $("#btn-stop-pbi-sync");
-    if (btnStopPbiSync) {
-        btnStopPbiSync.addEventListener("click", async () => {
-            if (!confirm("Stop all running or pending scanner refresh, probe, and Power BI sync work?")) return;
-            btnStopPbiSync.disabled = true;
-            btnStopPbiSync.textContent = "Stopping...";
-            try {
-                const result = await apiPost("/api/scanner/pbi-sync/stop");
-                toast(result.message || "Sync stop requested");
+                const result = await apiPost("/api/scanner/stop");
+                toast(result.message || "Stop requested");
                 navigate("scanner");
             } catch (err) {
                 toast("Stop refresh work failed: " + err.message);
-                btnStopPbiSync.disabled = false;
-                btnStopPbiSync.textContent = "Stop Refresh Work";
+                btnStopScanner.disabled = false;
+                btnStopScanner.textContent = "Stop refresh work";
             }
         });
     }
 
-    const btnPbiConnect = $("#btn-pbi-connect");
-    if (btnPbiConnect) {
-        btnPbiConnect.addEventListener("click", async () => {
-            btnPbiConnect.disabled = true;
-            btnPbiConnect.textContent = "Starting sign-in...";
-            const box = document.getElementById("pbi-connect-box");
-            if (box) box.innerHTML = '<div class="pbi-sync-warning">Contacting the Microsoft sign-in service from the server... this can take up to a minute if the network blocks or proxies the connection.</div>';
-            try {
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), 75000);
-                const res = await fetch("/api/scanner/pbi-auth/connect", { method: "POST", headers: apiHeaders(), signal: controller.signal });
-                clearTimeout(timer);
-                if (!res.ok) {
-                    const hint = res.status === 404
-                        ? "The app service is still running old code. Update and restart the service, then reload this page."
-                        : `The connect endpoint returned HTTP ${res.status}. Check the service error log.`;
-                    if (box) box.innerHTML = `<div class="pbi-sync-warning">${esc(hint)}</div>`;
-                    toast("Connect failed: " + hint);
-                    return;
-                }
-                const flow = await res.json();
-                if (box) box.innerHTML = _pbiDeviceFlowHtml(flow);
-                if (flow.status === "pending") {
-                    btnPbiConnect.textContent = "Waiting for sign-in...";
-                    _watchPbiDeviceFlow();
-                    return;
-                }
-                toast(flow.message || "Could not start the Microsoft sign-in");
-            } catch (err) {
-                const msg = err.name === "AbortError"
-                    ? "No reply from the app after 75 seconds. The server may be unable to reach login.microsoftonline.com (firewall or missing proxy). Check the service error log."
-                    : "Connect failed: " + err.message;
-                if (box) box.innerHTML = `<div class="pbi-sync-warning">${esc(msg)}</div>`;
-                toast(msg);
-            } finally {
-                if (btnPbiConnect.textContent === "Starting sign-in...") {
-                    btnPbiConnect.disabled = false;
-                    btnPbiConnect.textContent = "Connect Power BI";
-                }
-            }
-        });
-    }
-
-    const btnPbiDisconnect = $("#btn-pbi-disconnect");
-    if (btnPbiDisconnect) {
-        btnPbiDisconnect.addEventListener("click", async () => {
-            if (!confirm("Forget the saved Microsoft account? Scheduled syncs will fall back to the interactive sign-in window until you connect again.")) return;
-            try {
-                const result = await apiPost("/api/scanner/pbi-auth/disconnect");
-                toast(result.message || "Disconnected");
-                navigate("scanner");
-            } catch (err) {
-                toast("Disconnect failed: " + err.message);
-            }
-        });
-    }
-
-    // Resume polling if a device-code sign-in is already in progress
-    const flowNote = document.getElementById("pbi-flow-note");
-    if (flowNote) _watchPbiDeviceFlow();
     _pollScannerWorkStatus();
-}
-
-function renderDiagnosePanel(d) {
-    const errBlock = d.errors.length > 0
-        ? `<div style="background:rgba(239,68,68,0.08);border:1px solid var(--red);border-radius:6px;padding:0.6rem 0.75rem;margin-bottom:0.75rem">
-            <strong style="color:var(--red)">Errors (${d.errors.length})</strong>
-            <ul style="margin:0.4rem 0 0 1.2rem;padding:0;color:var(--red)">${d.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>
-           </div>`
-        : "";
-
-    const pathStatus = d.exists
-        ? (d.is_dir ? '<span style="color:var(--green)">exists (directory)</span>' : '<span style="color:var(--yellow)">exists (not a directory)</span>')
-        : '<span style="color:var(--red)">does not exist</span>';
-
-    // Directory listing
-    let dirListHtml = "";
-    if (d.directory_listing.length > 0) {
-        const rows = d.directory_listing.map(e => {
-            const icon = e.is_dir ? "DIR" : "FILE";
-            const size = e.size_bytes != null ? ` (${(e.size_bytes / 1024).toFixed(1)} KB)` : "";
-            const isPbix = e.name.endsWith(".pbix") ? ' style="color:var(--green)"' : "";
-            const isSemantic = e.name.toLowerCase().endsWith(".semanticmodel") ? ' style="color:var(--blue)"' : "";
-            return `<span style="color:var(--text-dim);display:inline-block;width:3rem">${icon}</span> <span${isPbix || isSemantic}>${esc(e.name)}</span>${size}`;
-        }).join("\n");
-        dirListHtml = `<pre class="scan-log" style="max-height:200px">${rows}</pre>`;
-    } else if (d.exists) {
-        dirListHtml = `<div style="color:var(--text-dim);font-size:0.8rem">Directory is empty</div>`;
-    }
-
-    // Steps
-    const stepsHtml = d.steps.map(s => {
-        const found = s.found != null ? ` - found ${s.found}` : "";
-        const result = s.result ? ` - ${s.result}` : "";
-        const extra = s.tables != null ? ` (${s.tables} tables, ${s.measures} measures)` : "";
-        const files = s.files && s.files.length > 0 ? `\n    ${s.files.join("\n    ")}` : "";
-        return `${esc(s.action)}${found}${result}${extra}${files}`;
-    }).join("\n");
-
-    // TMDL folder analysis
-    let tmdlHtml = "";
-    if (d.tmdl_folders.length > 0) {
-        const rows = d.tmdl_folders.map(f => {
-            const checks = [
-                f.has_semantic_model ? '<span style="color:var(--green)">SemanticModel</span>' : '<span style="color:var(--red)">SemanticModel</span>',
-                f.has_definition ? '<span style="color:var(--green)">Definition</span>' : '<span style="color:var(--text-dim)">Definition</span>',
-                f.has_tables ? '<span style="color:var(--green)">Tables</span>' : '<span style="color:var(--text-dim)">Tables</span>',
-            ].join(" / ");
-            const tmdlCount = f.tmdl_file_count > 0 ? ` - ${f.tmdl_file_count} .tmdl files` : "";
-            const reason = f.skip_reason ? `<div style="color:var(--yellow);font-size:0.72rem;margin-left:1rem">${esc(f.skip_reason)}</div>` : `<div style="color:var(--green);font-size:0.72rem;margin-left:1rem">OK${tmdlCount}</div>`;
-            const contents = f.contents.length > 0 ? `<div style="color:var(--text-dim);font-size:0.68rem;margin-left:1rem">Contents: ${f.contents.join(", ")}</div>` : "";
-            return `<div style="padding:0.3rem 0;border-bottom:1px solid var(--border)"><strong>${esc(f.folder)}</strong> ${checks}${reason}${contents}</div>`;
-        }).join("");
-        tmdlHtml = `<div class="section"><h2>TMDL Folder Analysis</h2><div style="font-size:0.82rem">${rows}</div></div>`;
-    }
-
-    // PBIX file list
-    let pbixHtml = "";
-    if (d.pbix_files.length > 0) {
-        pbixHtml = `<div class="section"><h2>PBIX Files Found (${d.pbix_files.length})</h2><pre class="scan-log">${d.pbix_files.map(f => esc(f)).join("\n")}</pre></div>`;
-    }
-
-    return `
-        <div class="section" style="border-left:3px solid var(--blue);padding-left:0.75rem;margin-bottom:1.25rem">
-            <h2>Scanner Diagnostics</h2>
-            ${errBlock}
-            <table style="font-size:0.82rem;margin-bottom:0.75rem">
-                <tr><td style="padding-right:1rem;color:var(--text-dim)">Raw path</td><td><code>${esc(d.raw_path)}</code></td></tr>
-                <tr><td style="padding-right:1rem;color:var(--text-dim)">Resolved path</td><td><code>${esc(d.resolved_path)}</code></td></tr>
-                <tr><td style="padding-right:1rem;color:var(--text-dim)">Status</td><td>${pathStatus}</td></tr>
-                <tr><td style="padding-right:1rem;color:var(--text-dim)">Mode</td><td>${d.mode ? esc(d.mode).toUpperCase() : "N/A"}</td></tr>
-            </table>
-            <h3 style="font-size:0.82rem;margin-bottom:0.4rem">Directory Listing</h3>
-            ${dirListHtml}
-            <h3 style="font-size:0.82rem;margin:0.75rem 0 0.4rem">Discovery Steps</h3>
-            <pre class="scan-log">${stepsHtml}</pre>
-            ${pbixHtml}
-            ${tmdlHtml}
-        </div>
-    `;
 }
 
 
@@ -15601,78 +12033,6 @@ function _alertOccurrencesHtml(actionId, occurrences, { fallback = false } = {})
         </ol>`;
 }
 
-function _bindAlertOccurrenceControls(surface) {
-    surface.querySelectorAll("[data-alert-analyze-occurrence]").forEach(button => {
-        button.addEventListener("click", () => {
-            const focus = {
-                type: button.dataset.focusType,
-                id: _positiveInteger(button.dataset.focusId),
-            };
-            if (!_validAIFocus(focus)) return;
-            const actionId = _positiveInteger(button.dataset.actionId);
-            const occurrenceId = _positiveInteger(button.dataset.occurrenceId);
-            const analysisRunId = _positiveInteger(button.dataset.analysisRunId);
-            const holder = surface.querySelector("[data-alert-analysis-result]");
-            if (!holder || !actionId) return;
-            if (analysisRunId) {
-                _showAlertInvestigationRun(analysisRunId, holder, focus, actionId, occurrenceId);
-            } else {
-                _startAlertInvestigation(holder, focus, actionId, occurrenceId);
-            }
-        });
-    });
-}
-
-async function _loadAlertOccurrences(actionId, expandRow) {
-    const surface = expandRow?.querySelector(`[data-alert-analysis][data-action-id="${actionId}"]`);
-    const container = surface?.querySelector("[data-alert-occurrences]");
-    if (!surface || !container || surface.dataset.occurrencesState) return;
-    surface.dataset.occurrencesState = "loading";
-    container.innerHTML = '<div class="alerts-occurrence-loading"><span></span>Loading exact run occurrences…</div>';
-    const action = (window._dashboardActions || []).find(item => Number(item.id) === Number(actionId));
-    let payload = null;
-    let fallback = false;
-    try {
-        payload = await api(`/api/actions/${actionId}/occurrences`);
-    } catch (error) {
-        fallback = true;
-    }
-    if (!surface.isConnected) return;
-    const occurrences = _normalizeAlertOccurrences(payload, action);
-    surface.dataset.occurrencesState = fallback ? "fallback" : "loaded";
-    container.innerHTML = _alertOccurrencesHtml(actionId, occurrences, { fallback });
-    _bindAlertOccurrenceControls(surface);
-    const holder = surface.querySelector("[data-alert-analysis-result]");
-    if (holder) _loadAutomaticAlertAnalysis(payload, holder, actionId);
-}
-
-function _loadAutomaticAlertAnalysis(payload, holder, actionId) {
-    if (!holder?.isConnected) return;
-    const runId = _positiveInteger(payload?.current_analysis_run_id);
-    if (runId) {
-        const generation = ++_alertAnalysisGeneration;
-        holder.dataset.analysisGeneration = String(generation);
-        _pollAutomaticAlertAnalysis(runId, holder, actionId, generation, 0);
-        return;
-    }
-    const generation = ++_alertAnalysisGeneration;
-    holder.dataset.analysisGeneration = String(generation);
-    holder.className = "alerts-analysis-result ai-investigation";
-    if (!["open", "acknowledged", "investigating"].includes(payload?.action_status)) {
-        holder.innerHTML = `
-            <div class="ai-result-meta"><span>Automatic review</span><span>Read-only</span><span>Inactive</span></div>
-            <p class="ai-connection-note">This alert is no longer active, so Metronome will not queue a new assessment.</p>`;
-        return;
-    }
-    holder.innerHTML = `
-        <div class="ai-result-meta"><span>Automatic review</span><span>Read-only</span><span>Pending</span></div>
-        <p class="ai-connection-note">This alert is waiting for its automatic assessment. The deterministic alert remains active while the local model is unavailable, busy, or still working.</p>`;
-    setTimeout(
-        () => _waitForAutomaticAlertAnalysis(holder, actionId, generation),
-        5000
-    );
-}
-
 async function _waitForAutomaticAlertAnalysis(holder, actionId, generation) {
     if (!holder?.isConnected || holder.dataset.analysisGeneration !== String(generation)) return;
     try {
@@ -15826,17 +12186,6 @@ async function _startAlertInvestigation(holder, focus, actionId, occurrenceId) {
         );
         _setAlertAnalysisBusy(holder, false);
     }
-}
-
-function _showAlertInvestigationRun(runId, holder, focus, actionId, occurrenceId) {
-    if (!_validAIFocus(focus) || !holder?.isConnected) return;
-    const generation = ++_alertAnalysisGeneration;
-    holder.dataset.analysisGeneration = String(generation);
-    delete holder.dataset.renderedAnalysisRunId;
-    holder.className = "alerts-analysis-result ai-investigation";
-    holder.innerHTML = _aiProgressHtml({ status: "queued", steps: [] });
-    _setAlertAnalysisBusy(holder, true);
-    _pollAlertInvestigation(runId, holder, focus, actionId, occurrenceId, generation, 0);
 }
 
 async function _pollAlertInvestigation(
@@ -16406,11 +12755,6 @@ function _applyAccessUi(user) {
     const updateBtn = document.getElementById("btn-update-app");
     if (refreshLink) refreshLink.style.display = "";
     if (updateBtn) updateBtn.style.display = "";
-    // Premium Viewers is a section of Settings now (always offered in its
-    // rail); it is still redrawn once the user is known, as its page was.
-    if (currentPage === "settings" && settingsState.section === "premiumviewers") {
-        navigate("premiumviewers");
-    }
 }
 
 const _HOST_WITHOUT_USER_KEY = "metronome.hostWithoutUser";

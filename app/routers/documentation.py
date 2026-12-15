@@ -184,15 +184,6 @@ def suggest_doc(report_id: int):
             ORDER BY rt.table_name
         """, (report_id,)).fetchall()
 
-        # Key measures (top 20 by name)
-        measures = db.execute("""
-            SELECT table_name, measure_name, measure_dax
-            FROM report_measures
-            WHERE report_id = ?
-            ORDER BY table_name, measure_name
-            LIMIT 20
-        """, (report_id,)).fetchall()
-
         # Build Mermaid diagram
         mermaid_lines = ["graph LR"]
         seen_nodes = set()
@@ -234,23 +225,11 @@ def suggest_doc(report_id: int):
                     "upstream": t["upstream_name"],
                 })
 
-        # Build transformations text from measures
-        transformations = ""
-        if measures:
-            lines = []
-            for m in measures:
-                dax = m["measure_dax"] or ""
-                if len(dax) > 200:
-                    dax = dax[:200] + "..."
-                lines.append(f"**{m['measure_name']}** ({m['table_name']})\n{dax}")
-            transformations = "\n\n".join(lines)
-
     return {
         "title": report["name"],
         "business_cadence": report["frequency"],
         "technical_lineage_mermaid": "\n".join(mermaid_lines),
         "technical_sources": json.dumps(sources_summary, indent=2),
-        "technical_transformations": transformations,
         "linked_entities": [{"entity_type": "report", "entity_id": report_id}],
     }
 
@@ -266,7 +245,7 @@ def _ai_suggest_doc(report_id: int, ai_settings):
         if not report:
             raise HTTPException(status_code=404, detail="Report not found")
 
-        # Gather context: tables, sources, measures
+        # Gather context: tables and sources
         tables = db.execute("""
             SELECT rt.table_name, s.name AS source_name, s.type AS source_type,
                    us.name AS upstream_name
@@ -276,37 +255,6 @@ def _ai_suggest_doc(report_id: int, ai_settings):
             WHERE rt.report_id = ?
             ORDER BY rt.table_name
         """, (report_id,)).fetchall()
-
-        measures = db.execute("""
-            SELECT measure_name, table_name, measure_dax
-            FROM report_measures WHERE report_id = ?
-            ORDER BY table_name, measure_name LIMIT 30
-        """, (report_id,)).fetchall()
-
-        # Report pages and visuals
-        pages = db.execute(
-            "SELECT rp.page_name, rp.page_ordinal, rp.id AS page_id "
-            "FROM report_pages rp WHERE rp.report_id = ? ORDER BY rp.page_ordinal",
-            (report_id,)
-        ).fetchall()
-
-        pages_info = []
-        for page in pages:
-            visuals = db.execute(
-                "SELECT rv.visual_type, rv.title FROM report_visuals rv "
-                "WHERE rv.page_id = ? ORDER BY rv.id",
-                (page["page_id"],)
-            ).fetchall()
-            # Count visuals by type
-            type_counts = {}
-            for v in visuals:
-                vtype = v["visual_type"] or "Unknown"
-                type_counts[vtype] = type_counts.get(vtype, 0) + 1
-            type_summary = ", ".join(f"{count} {vtype}" for vtype, count in type_counts.items())
-            pages_info.append(
-                f"Page {page['page_ordinal']}: {page['page_name']} - {type_summary}"
-                if type_summary else f"Page {page['page_ordinal']}: {page['page_name']}"
-            )
 
     # Build structured context for the prompt
     source_types = {}
@@ -318,24 +266,17 @@ def _ai_suggest_doc(report_id: int, ai_settings):
 
     sources_text = ", ".join(f"{k}: {len(v)} ({', '.join(v)})" for k, v in source_types.items())
 
-    # Send measure NAMES only - the small model parrots raw DAX back if we include it
-    measure_details = []
-    for m in measures[:25]:
-        measure_details.append(f"- {m['measure_name']}")
-
     context = (
         f"Report: {report['name']}\n"
         f"Owner: {report['owner'] or 'Unknown'}\n"
         f"Business Owner: {report['business_owner'] or 'Unknown'}\n"
         f"Frequency: {report['frequency'] or 'Unknown'}\n"
-        f"\nPages and visuals:\n" + ("\n".join(pages_info) if pages_info else "No page data available") + "\n"
         f"\nData sources ({len(tables)} tables): {sources_text}\n"
         f"Upstream systems: {', '.join(set(t['upstream_name'] for t in tables if t['upstream_name'])) or 'None detected'}\n"
-        f"\nMeasures ({len(measures)}):\n" + "\n".join(measure_details) + "\n"
     )
 
     system_prompt = (
-        "You document Power BI reports for a regional analytics team. "
+        "You document reports for a regional analytics team. "
         "These reports track sales performance, profitability, market share, "
         "and operational metrics.\n\n"
         "Write documentation that helps someone understand what a report does "
@@ -344,13 +285,13 @@ def _ai_suggest_doc(report_id: int, ai_settings):
         "- purpose: 2-3 sentences. State what business questions the report answers. "
         "Reference specific metrics visible in the report (e.g. \"Tracks net sales, "
         "gross margin, and operating profit across subsidiaries\").\n"
-        "- formulas: One line per key measure, separated by newlines. "
+        "- formulas: One line per key metric, separated by newlines. "
         "Format each line as: \"Metric Name = simple definition\". "
         "Example: \"Gross Margin = Gross Sales minus Cost of Goods Sold\". "
         "Example: \"SD% = Sales Deduction divided by Gross Sales\". "
         "Example: \"vs LY = Current year value divided by last year value\". "
-        "NEVER reference DAX, table names, column filters, or P2 codes. "
-        "Max 15 measures.\n\n"
+        "NEVER reference table names, column filters, or P2 codes. "
+        "Max 15 metrics.\n\n"
         "Respond with valid JSON only. No markdown fences. "
         "Keys: purpose, formulas"
     )

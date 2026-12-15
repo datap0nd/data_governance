@@ -540,7 +540,7 @@ def build_flow_diagnostics(
         }
         items.append(item)
 
-    # Host-alias gaps are meaningful only for the report's direct Power BI
+    # Host-alias gaps are meaningful only for the report's direct
     # sources. Running this check across the recursive closure can falsely
     # flag a legitimate upstream leaf that merely shares a name with an
     # unrelated object on another server. Callers that cannot identify direct
@@ -582,7 +582,7 @@ def build_flow_diagnostics(
                     f"This report uses PostgreSQL server '{gap['report_server']}', but "
                     f"the dependency graph for {relation} was discovered under "
                     f"'{gap['catalog_server']}'. If these are aliases for one server, "
-                    "make the Power BI connection and PGHOST use the same canonical host, "
+                    "make the report's connection and PGHOST use the same canonical host, "
                     "then run a Full Scan. Metronome did not merge them automatically."
                 ),
                 "recommended_action": "canonicalize_server",

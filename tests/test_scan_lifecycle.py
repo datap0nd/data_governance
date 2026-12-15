@@ -17,7 +17,6 @@ def _fresh_database(monkeypatch):
 
 
 def _stub_scan_components(monkeypatch, pg_result, *, cron_result=None):
-    from app import usage
     from app.routers import documentation, schedules
     from app.scanner import pg_cron, pg_deps
 
@@ -38,10 +37,6 @@ def _stub_scan_components(monkeypatch, pg_result, *, cron_result=None):
         observe("postgres_schedules")
         return cron_result or {"status": "completed"}
 
-    def sync_usage(db):
-        observe("usage")
-        return {"status": "completed"}
-
     def schedule_scan(persist=True):
         observe("schedule_discrepancies")
         return {"status": "completed"}
@@ -51,11 +46,8 @@ def _stub_scan_components(monkeypatch, pg_result, *, cron_result=None):
         return {"status": "completed"}
 
     monkeypatch.setattr(runner, "_backup_db", lambda: None)
-    monkeypatch.setattr(runner, "walk_reports_root", lambda root: [])
-    monkeypatch.setattr(runner, "deduplicate_sources", lambda reports: {})
     monkeypatch.setattr(pg_deps, "scan_pg_dependencies", scan_dependencies)
     monkeypatch.setattr(pg_cron, "scan_pg_cron", scan_schedules)
-    monkeypatch.setattr(usage, "sync_usage_from_csv_if_configured", sync_usage)
     monkeypatch.setattr(schedules, "run_schedule_discrepancy_scan", schedule_scan)
     monkeypatch.setattr(
         documentation,
@@ -243,7 +235,7 @@ def test_runner_stays_running_until_warning_components_finish(monkeypatch):
         }
         observations = _stub_scan_components(monkeypatch, raw_pg_result)
 
-        result = runner.run_scan("unused", run_followup_probe=False)
+        result = runner.run_scan(run_followup_probe=False)
 
         assert result["status"] == "completed_with_warnings"
         assert observations
@@ -252,7 +244,6 @@ def test_runner_stays_running_until_warning_components_finish(monkeypatch):
             "core",
             "postgres_dependencies",
             "postgres_schedules",
-            "usage",
             "probe",
             "governance",
         }
@@ -286,7 +277,7 @@ def test_pg_skips_are_neutral_only_without_active_postgres_work(monkeypatch):
             {"status": "skipped", "databases": {}, "reason": "not configured"},
             cron_result={"status": "skipped", "reason": "not configured"},
         )
-        neutral = runner.run_scan("unused", run_followup_probe=False)
+        neutral = runner.run_scan(run_followup_probe=False)
 
         assert observations
         assert neutral["status"] == "completed"
@@ -300,7 +291,7 @@ def test_pg_skips_are_neutral_only_without_active_postgres_work(monkeypatch):
                 )
 
         observations.clear()
-        required = runner.run_scan("unused", run_followup_probe=False)
+        required = runner.run_scan(run_followup_probe=False)
 
         assert required["status"] == "completed_with_warnings"
         assert required["components"]["postgres_dependencies"]["status"] == "skipped"
@@ -324,7 +315,7 @@ def test_pg_not_requested_stays_warning_for_active_unidentified_source(monkeypat
                    VALUES ('unidentified_postgres', 'postgresql', 'manual', 0)"""
             )
 
-        result = runner.run_scan("unused", run_followup_probe=False)
+        result = runner.run_scan(run_followup_probe=False)
 
         assert result["status"] == "completed_with_warnings"
         dependencies = result["components"]["postgres_dependencies"]
@@ -373,7 +364,7 @@ def test_final_inactive_pg_target_makes_not_requested_components_neutral(monkeyp
 
         monkeypatch.setattr(pg_deps, "scan_pg_dependencies", finalize_to_no_target)
 
-        result = runner.run_scan("unused", run_followup_probe=False)
+        result = runner.run_scan(run_followup_probe=False)
 
         assert result["status"] == "completed"
         dependencies = result["components"]["postgres_dependencies"]
@@ -393,12 +384,12 @@ def test_core_failure_gets_one_redacted_terminal_update(monkeypatch):
     try:
         monkeypatch.setattr(runner, "_backup_db", lambda: None)
 
-        def fail_core(root):
+        def fail_core(db, **_kwargs):
             raise RuntimeError("password=core-secret catalog failed")
 
-        monkeypatch.setattr(runner, "walk_reports_root", fail_core)
+        monkeypatch.setattr(runner, "reconcile_all_flow_targets", fail_core)
 
-        result = runner.run_scan("unused", run_followup_probe=False)
+        result = runner.run_scan(run_followup_probe=False)
 
         assert result["status"] == "failed"
         assert result["error"] == "Redacted; review server logs."
@@ -423,8 +414,6 @@ def test_hard_pg_interruption_remains_running_until_startup_recovery(monkeypatch
     temp_dir, _ = _fresh_database(monkeypatch)
     try:
         monkeypatch.setattr(runner, "_backup_db", lambda: None)
-        monkeypatch.setattr(runner, "walk_reports_root", lambda root: [])
-        monkeypatch.setattr(runner, "deduplicate_sources", lambda reports: {})
 
         def interrupt_process(scan_run_id=None, **_kwargs):
             raise SystemExit("simulated hard interruption")
@@ -432,7 +421,7 @@ def test_hard_pg_interruption_remains_running_until_startup_recovery(monkeypatch
         monkeypatch.setattr(pg_deps, "scan_pg_dependencies", interrupt_process)
 
         with pytest.raises(SystemExit, match="simulated hard interruption"):
-            runner.run_scan("unused", run_followup_probe=False)
+            runner.run_scan(run_followup_probe=False)
 
         with database.get_db() as db:
             interrupted = db.execute(

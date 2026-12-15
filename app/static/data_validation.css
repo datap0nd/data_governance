@@ -114,7 +114,6 @@
 
 .nav-count { background: var(--red); color: #fff; border-radius: 999px; font-size: .64rem; font-weight: 700; line-height: 1; padding: .18rem .38rem; font-variant-numeric: tabular-nums; }
 .nav-count[hidden] { display: none; }
-.ov-reports-title { margin: var(--space-2xl) 0 var(--space-lg); font-size: 1.05rem; }
 #ov-refresh[hidden] { display: none; }
 
 /* --- Deciding with a few words ---------------------------------------------------- */

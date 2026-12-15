@@ -8,7 +8,7 @@ import pytest
 
 from app import database
 from app.routers import scanner
-from app.scanner import jobs, pg_deps, prober
+from app.scanner import control, jobs, pg_deps, prober
 
 
 def _fresh_database(monkeypatch):
@@ -382,27 +382,23 @@ def test_oversized_job_result_keeps_structured_lineage_diagnostics():
     assert "log" not in decoded["databases"]["warehouse"]
 
 
-def test_full_scan_job_covers_pre_scan_power_bi_failure(monkeypatch):
+def test_full_scan_job_is_running_when_the_scan_starts_and_keeps_its_result(monkeypatch):
     temp_dir = _fresh_database(monkeypatch)
     observed = []
     try:
         job_id = jobs.create_job("full_scan")
 
-        def pbi_sync(*args, **kwargs):
-            observed.append(jobs.get_job(job_id))
-            return {"status": "failed", "message": "refresh unavailable"}
-
         def local_scan(**kwargs):
-            observed.append(kwargs["initial_components"])
+            observed.append(jobs.get_job(job_id))
+            observed.append(kwargs)
             jobs.finish_job(
                 job_id,
                 status="completed_with_warnings",
                 result={"status": "completed_with_warnings"},
-                message="Local catalog completed after Power BI failed.",
+                message="Scan completed after a component failed.",
             )
             return {"status": "completed_with_warnings"}
 
-        monkeypatch.setattr(scanner, "trigger_pbi_sync_and_wait", pbi_sync)
         monkeypatch.setattr(scanner, "run_scan", local_scan)
         monkeypatch.setattr(
             scanner.scanner_notifications,
@@ -412,27 +408,25 @@ def test_full_scan_job_covers_pre_scan_power_bi_failure(monkeypatch):
         scanner._execute_full_scan_job(job_id, None, {})
 
         assert observed[0]["status"] == "running"
-        assert observed[0]["current_step"] == "Syncing Power BI metadata"
-        assert observed[1]["power_bi_metadata"]["status"] == "failed"
+        assert observed[0]["current_step"] == "Starting the scan"
+        assert observed[1]["operation_id"] == job_id
+        assert observed[1]["run_followup_probe"] is True
+        assert "initial_components" not in observed[1]
         final = jobs.get_job(job_id)
         assert final["status"] == "completed_with_warnings"
         assert final["result"]["status"] == "completed_with_warnings"
-        assert "after Power BI failed" in final["message"]
+        assert "after a component failed" in final["message"]
     finally:
         temp_dir.cleanup()
 
 
-def test_full_scan_job_preserves_cancelled_pbi_as_stopped(monkeypatch):
+def test_full_scan_job_preserves_cancelled_scan_as_stopped(monkeypatch):
     temp_dir = _fresh_database(monkeypatch)
     try:
         job_id = jobs.create_job("full_scan")
-        monkeypatch.setattr(
-            scanner,
-            "trigger_pbi_sync_and_wait",
-            lambda *args, **kwargs: {"status": "cancelled", "message": "user stopped"},
-        )
+        stale_generation = control.current_cancel_generation() - 1
 
-        scanner._execute_full_scan_job(job_id, 8, {})
+        scanner._execute_full_scan_job(job_id, stale_generation, {})
 
         assert jobs.get_job(job_id)["status"] == "stopped"
     finally:

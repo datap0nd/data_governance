@@ -427,7 +427,8 @@ assert.match(goneHtml, /staging\.a/, 'the list this browser left open is open ag
 // --- Wiring ---------------------------------------------------------------------------------------
 
 const app = read('app.js');
-assert.match(app, /async function renderDashboard\(\) \{\s*const \[overview, reports\] = await Promise\.all\(\[window\.DataOverview\.render\(\), renderReportsOverview\(\)\]\);/);
+assert.match(app, /async function renderDashboard\(\) \{\s*return window\.DataOverview\.render\(\);\s*\}/,
+    'the dashboard is the overview and nothing else');
 assert.match(app, /if \(page === "dashboard"\) \{\s*window\.DataOverview\.bind\(\);/);
 assert.match(app, /window\.DataOverview\?\.dispose\(\);/);
 assert.match(app, /if \(\["dashboard", "flows", "users"\]\.includes\(currentPage\)\) navigate\(currentPage\);/,

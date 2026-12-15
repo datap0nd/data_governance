@@ -998,8 +998,7 @@ def _get_alert_context(args: AlertContextArgs) -> ToolEnvelope:
                 (action["source_id"], args.action_id),
             ).fetchall()
             linked_reports = db.execute(
-                """SELECT DISTINCT r.id, r.name, r.owner, r.pbi_last_refresh_at,
-                          r.pbi_refresh_status, r.pbi_refresh_error
+                """SELECT DISTINCT r.id, r.name, r.owner, r.last_published
                      FROM report_tables rt JOIN reports r ON r.id=rt.report_id
                     WHERE rt.source_id=? AND COALESCE(r.archived, 0)=0
                     ORDER BY r.name LIMIT 20""",
@@ -1042,7 +1041,7 @@ def _get_alert_context(args: AlertContextArgs) -> ToolEnvelope:
                 ),
                 "linked_reports": _safe_rows(
                     linked_reports,
-                    ("id", "name", "owner", "pbi_last_refresh_at", "pbi_refresh_status", "pbi_refresh_error"),
+                    ("id", "name", "owner", "last_published"),
                 ),
                 "upstream_sources": _safe_rows(upstream, ("id", "name", "type")),
                 "downstream_sources": _safe_rows(downstream, ("id", "name", "type")),
@@ -1052,8 +1051,7 @@ def _get_alert_context(args: AlertContextArgs) -> ToolEnvelope:
         if action["report_id"] is not None:
             report = db.execute(
                 """SELECT id, name, owner, business_owner, frequency,
-                          last_published, pbi_last_refresh_at, pbi_refresh_status,
-                          pbi_refresh_error, archived, updated_at
+                          last_published, archived, updated_at
                      FROM reports WHERE id=?""",
                 (action["report_id"],),
             ).fetchone()
@@ -1145,10 +1143,6 @@ def _get_alert_context(args: AlertContextArgs) -> ToolEnvelope:
                       outdated, unknown, status, log
                  FROM probe_runs ORDER BY id DESC LIMIT 1"""
         ).fetchone()
-        latest_pbi_sync = db.execute(
-            """SELECT id, sync_type, status, started_at, finished_at, message
-                 FROM pbi_sync_runs ORDER BY id DESC LIMIT 1"""
-        ).fetchone()
 
     action_data = {
         "id": int(action["id"]),
@@ -1185,9 +1179,6 @@ def _get_alert_context(args: AlertContextArgs) -> ToolEnvelope:
                 ("id", "started_at", "finished_at", "sources_probed", "fresh", "stale", "outdated", "unknown", "status", "log"),
                 limit=1,
             )[0] if latest_probe_run else None,
-            "latest_pbi_sync": _safe_rows(
-                [latest_pbi_sync], ("id", "sync_type", "status", "started_at", "finished_at", "message"), limit=1
-            )[0] if latest_pbi_sync else None,
         },
         "scope_note": (
             "Read-only, bounded operational metadata. Credentials, connection strings, "
@@ -1243,17 +1234,6 @@ def _get_alert_context(args: AlertContextArgs) -> ToolEnvelope:
             child = _get_pipeline_run(PipelineRunArgs(run_id=linked_id))
             data["focused_run"] = child.data
             evidence.extend(child.evidence)
-        elif occurrence["focus_type"] == "pbi_sync" and linked_id > 0:
-            with get_db() as db:
-                sync = db.execute(
-                    """SELECT id, sync_type, status, started_at, finished_at, message
-                         FROM pbi_sync_runs WHERE id=?""",
-                    (linked_id,),
-                ).fetchone()
-            if sync:
-                data["focused_pbi_sync"] = _safe_rows(
-                    [sync], ("id", "sync_type", "status", "started_at", "finished_at", "message"), limit=1
-                )[0]
 
     # The same entity may be returned by multiple bounded run projections.
     evidence = list({item.reference: item for item in evidence}.values())
@@ -1399,7 +1379,7 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         ),
         ToolSpec(
             "get_alert_context",
-            "Read the focused canonical Alert, its current evidence revision, linked asset health, exact run occurrence when present, and latest scanner/probe/Power BI observations through a bounded redacted projection.",
+            "Read the focused canonical Alert, its current evidence revision, linked asset health, exact run occurrence when present, and latest scanner/probe observations through a bounded redacted projection.",
             AlertContextArgs, _get_alert_context, "Reviewing Alert evidence", "alert",
         ),
     )

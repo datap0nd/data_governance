@@ -2,7 +2,7 @@ import os
 import sqlite3
 import time
 
-from app.config import DB_PATH, PBI_SYNC_HOUR, PBI_SYNC_MINUTE
+from app.config import DB_PATH
 
 
 SETTING_OVERALL_REFRESH_HOUR = "overall_refresh_hour"
@@ -19,8 +19,8 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
-DEFAULT_OVERALL_REFRESH_HOUR = _int_env("DG_OVERALL_REFRESH_HOUR", PBI_SYNC_HOUR)
-DEFAULT_OVERALL_REFRESH_MINUTE = _int_env("DG_OVERALL_REFRESH_MINUTE", PBI_SYNC_MINUTE)
+DEFAULT_OVERALL_REFRESH_HOUR = _int_env("DG_OVERALL_REFRESH_HOUR", 8)
+DEFAULT_OVERALL_REFRESH_MINUTE = _int_env("DG_OVERALL_REFRESH_MINUTE", 15)
 
 
 def _clamp_hour(value: int) -> int:

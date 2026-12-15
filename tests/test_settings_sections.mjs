@@ -1,4 +1,4 @@
-// AI, Paths, Flow workers and Premium Viewers are sections of System > Settings.
+// AI, Paths and Flow workers are sections of System > Settings.
 // This runs the router from app.js and the page from settings.js (no browser)
 // and checks where an address or a navigate() call lands, what the rail
 // offers, and that a moved page is drawn and wired by its own functions.
@@ -9,7 +9,7 @@ import vm from "node:vm";
 
 const appSource = fs.readFileSync(new URL("../app/static/app.js", import.meta.url), "utf8");
 const settingsSource = fs.readFileSync(new URL("../app/static/settings.js", import.meta.url), "utf8");
-const MOVED = ["ai", "paths", "flow-settings", "premiumviewers"];
+const MOVED = ["ai", "paths", "flow-settings"];
 
 // ── The router ──────────────────────────────────────────────────────────────
 
@@ -69,7 +69,7 @@ function browser({ hash = "", path = "/", settingsOnScreen = false } = {}) {
     for (const id of MOVED) assert.equal(page.pages[id], undefined, `${id} is not a page of its own any more`);
     for (const id of ["settings", "updates", "scanner", "changelog", "eventlog", "faq"]) assert.equal(typeof page.pages[id], "function", `${id} is still a page`);
     assert.deepEqual(Array.from(page.subpages, item => item.id), MOVED);
-    assert.deepEqual(Array.from(page.subpages, item => item.name), ["AI", "Paths", "Flow workers", "Premium Viewers"]);
+    assert.deepEqual(Array.from(page.subpages, item => item.name), ["AI", "Paths", "Flow workers"]);
     for (const item of page.subpages) assert.ok(item.about && typeof item.render === "function" && typeof item.bind === "function", `${item.id} brings its renderer and binder`);
 
     // An old address and the new one name the same section.
@@ -161,7 +161,8 @@ const REGISTRY = {
 };
 
 // settings.js with the helpers it borrows from app.js, a page made of plain
-// objects, and (unless told otherwise) the moved pages app.js lists.
+// objects, and (unless told otherwise) the moved pages app.js lists, plus a
+// stand-in ("Shared list") for a moved page that any computer may save.
 function settingsPage({ canEdit = true, withPages = true, failing = [] } = {}) {
     const log = [];
     const registry = structuredClone(REGISTRY);
@@ -186,7 +187,7 @@ function settingsPage({ canEdit = true, withPages = true, failing = [] } = {}) {
         },
     };
     if (withPages) {
-        context.settingsSubpages = ["AI|ai|1", "Paths|paths|1", "Flow workers|flow-settings|1", "Premium Viewers|premiumviewers|"].map(text => {
+        context.settingsSubpages = ["AI|ai|1", "Paths|paths|1", "Flow workers|flow-settings|1", "Shared list|sharedlist|"].map(text => {
             const [name, id, hostOnly] = text.split("|");
             return {
                 id, name, hostOnly: Boolean(hostOnly), about: id === "flow-settings" ? "Portal browser, worker capacity and slots." : `About ${name}.`,
@@ -212,7 +213,7 @@ const railNames = html => [...html.matchAll(/<button[^>]*data-st-section="([^"]+
     const page = settingsPage();
     const html = await page.run("renderSettings()");
     const rail = html.slice(html.indexOf('id="st-rail"'), html.indexOf('id="st-panel"'));
-    assert.deepEqual(railNames(rail), ["folders*", "updates", "ai", "paths", "flow-settings", "premiumviewers"]);
+    assert.deepEqual(railNames(rail), ["folders*", "updates", "ai", "paths", "flow-settings", "sharedlist"]);
     assert.ok(rail.indexOf('data-st-section="updates"') < rail.indexOf("More settings") && rail.indexOf("More settings") < rail.indexOf('data-st-section="ai"'),
         "the moved pages form their own labelled group after the registry sections");
     assert.match(html, /id="st-embed" hidden/, "a registry section shows the registry panel");
@@ -237,7 +238,7 @@ const railNames = html => [...html.matchAll(/<button[^>]*data-st-section="([^"]+
 {
     const page = settingsPage();
     const html = await page.run("renderSettings('paths')");
-    assert.deepEqual(railNames(html), ["folders", "updates", "ai", "paths*", "flow-settings", "premiumviewers"]);
+    assert.deepEqual(railNames(html), ["folders", "updates", "ai", "paths*", "flow-settings", "sharedlist"]);
     assert.match(html, /id="st-panel" hidden/);
     assert.match(html, /id="st-embed"><div class="page-header"><h1>Paths<\/h1><\/div><form id="paths-form">/);
     assert.match(html, /id="st-logged" hidden/, "the Event Log sentence is only claimed for registry settings");
@@ -251,7 +252,7 @@ const railNames = html => [...html.matchAll(/<button[^>]*data-st-section="([^"]+
 {
     const page = settingsPage();
     const html = await page.run("renderSettings('nowhere')");
-    assert.deepEqual(railNames(html), ["folders*", "updates", "ai", "paths", "flow-settings", "premiumviewers"]);
+    assert.deepEqual(railNames(html), ["folders*", "updates", "ai", "paths", "flow-settings", "sharedlist"]);
 }
 
 // Changing section in place: the page is loaded, drawn, wired, and addressed.
@@ -269,10 +270,10 @@ const railNames = html => [...html.matchAll(/<button[^>]*data-st-section="([^"]+
 
     // Two quick clicks: only the page that is still wanted is drawn and wired.
     const first = page.run("settingsOpenSection('ai')");
-    const second = page.run("settingsOpenSection('premiumviewers')");
+    const second = page.run("settingsOpenSection('sharedlist')");
     await Promise.all([first, second]);
-    assert.match(page.elements["#st-embed"].innerHTML, /id="premiumviewers-form"/);
-    assert.deepEqual(page.log.filter(entry => entry[0] === "bind").map(entry => entry[1]), ["flow-settings", "premiumviewers"]);
+    assert.match(page.elements["#st-embed"].innerHTML, /id="sharedlist-form"/);
+    assert.deepEqual(page.log.filter(entry => entry[0] === "bind").map(entry => entry[1]), ["flow-settings", "sharedlist"]);
 
     // Back to a registry section: its panel returns and the moved page is gone.
     await page.run("settingsOpenSection('updates')");
@@ -320,7 +321,7 @@ const railNames = html => [...html.matchAll(/<button[^>]*data-st-section="([^"]+
     assert.equal(page.elements["#st-embed"].hidden, true);
     assert.equal(page.elements["#st-embed"].innerHTML, "typed text lives here", "a search hides the moved page without discarding it");
     assert.match(page.elements["#st-panel"].innerHTML, /<a href="#settings\/flow-settings" data-st-section="flow-settings">Flow workers<\/a>/);
-    assert.doesNotMatch(page.elements["#st-panel"].innerHTML, /data-st-section="premiumviewers"/);
+    assert.doesNotMatch(page.elements["#st-panel"].innerHTML, /data-st-section="sharedlist"/);
     page.run("settingsState.query = ''; settingsRefresh()");
     assert.equal(page.elements["#st-embed"].hidden, false);
     assert.equal(page.elements["#st-embed"].innerHTML, "typed text lives here");
@@ -334,8 +335,8 @@ const railNames = html => [...html.matchAll(/<button[^>]*data-st-section="([^"]+
     page.run("settingsState.section = 'paths'");
     assert.match(page.run("settingsNoticeHtml()"), /Only the host PC can save changes to Paths\./);
     assert.doesNotMatch(page.run("settingsNoticeHtml()"), /read-only/);
-    page.run("settingsState.section = 'premiumviewers'");
-    assert.equal(page.run("settingsNoticeHtml()"), "", "Premium Viewers can be saved from any computer, as before");
+    page.run("settingsState.section = 'sharedlist'");
+    assert.equal(page.run("settingsNoticeHtml()"), "", "a page that is not host-only can be saved from any computer, as before");
 
     const host = settingsPage();
     await host.run("renderSettings('paths')");

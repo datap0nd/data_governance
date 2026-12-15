@@ -20,7 +20,7 @@ from ecdsa import BadSignatureError, Ed25519, VerifyingKey
 from fastapi import HTTPException
 
 from app.database import get_db
-from app.scanner.pbi_auth import resolve_proxy
+from app.outbound_proxy import resolve_proxy
 from app.settings import get_setting, set_setting
 
 
