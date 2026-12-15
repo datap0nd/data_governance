@@ -727,4 +727,3 @@ def test_report_names_never_merge_and_a_deleted_flow_leaves_an_archived_report(f
     assert report.id is not None and report.archived is False and report.refresh_flow_id == again["id"]
     assert [(item.name, item.kind) for item in reports.list_reports(include_archived=True)] == [
         ("Sell-out Overview", "html"), ("Trade-in value", "html")]
-

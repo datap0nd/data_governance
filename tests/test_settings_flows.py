@@ -585,4 +585,3 @@ def test_lowering_the_recipient_limit_does_not_switch_off_a_saved_flows_email(ap
     # ...and the limit is applied the next time someone saves an Email step.
     with pytest.raises(ValueError, match="Choose at most 5 recipients"):
         _flow(1, 1, email_delivery=_email_step(25))
-

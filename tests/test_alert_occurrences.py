@@ -248,4 +248,3 @@ def test_flow_failure_alert_tracks_exact_runs_owner_and_resolves_on_success(aler
         assert db.execute(
             "SELECT status FROM actions WHERE id=?", (action["id"],)
         ).fetchone()[0] == "resolved"
-
