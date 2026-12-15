@@ -105,8 +105,8 @@ tables and views; the queries are answered by a stand-in for PostgreSQL.
 - The dashboard already open in another browser shows a value read after a
   Flow run at its next refresh, within a minute.
 - Test files changed for behaviour this change replaces on purpose:
-  `tests/test_data_overview.py` (the nine tests of the script are replaced by
-  eighteen tests of the queries; the tests of owners, reasons, reports and
+  `tests/test_data_overview.py` (the ten tests of the script are replaced by
+  nineteen tests of the queries; the tests of owners, reasons, reports and
   Last refreshed are unchanged apart from where the report test gets its
   dates), `tests/test_data_overview_page.mjs` (the column, the note and the
   button label), `tests/test_settings_flows.py` (the data issue checks are
