@@ -192,11 +192,28 @@ def _name_subjects(files: list[dict]) -> None:
     The period when it has one. Otherwise the file name with its digits
     replaced, so a date in the name does not make every run's file new; when
     that makes two files of one run alike, the exact name is used.
+
+    A Flow with several exports produces several files for one period. There
+    the period alone would make them one file, so the name is added, and
+    ``family`` keeps each export apart: its files are compared with each
+    other, never with another export's, which may be a different size by
+    nature.
     """
     loose = [re.sub(r"\d+", "#", str(item["filename"]).casefold()) for item in files]
-    for item, name in zip(files, loose):
-        period = str(item.get("period_key") or "").strip()
-        item["subject"] = period or (name if loose.count(name) == 1 else str(item["filename"]).casefold())
+    periods = [str(item.get("period_key") or "").strip() for item in files]
+    pairs = list(zip(periods, loose))
+    several_exports = any(period and periods.count(period) > 1 for period in periods)
+    for item, name, period in zip(files, loose, periods):
+        exact = str(item["filename"]).casefold()
+        if not period:
+            subject = name if loose.count(name) == 1 else exact
+        elif periods.count(period) == 1:
+            subject = period
+        else:
+            subject = f"{period} · {name if pairs.count((period, name)) == 1 else exact}"
+        item["subject"] = subject
+        item["period_alone"] = bool(period) and periods.count(period) == 1
+        item["family"] = (_extension(item), name if several_exports else "")
 
 
 def _extension(item: dict) -> str:
@@ -269,7 +286,7 @@ def _low_outliers(values: list[float], percent: float) -> list[int]:
     return low
 
 
-def _usually_low(item: dict, key: str, check: str, earlier: list[tuple[int, list[dict]]], extension: str,
+def _usually_low(item: dict, key: str, check: str, earlier: list[tuple[int, list[dict]]], family: tuple,
                  config: dict, doubted: list) -> bool:
     """The same file was about this far below the others in the runs before.
 
@@ -281,7 +298,7 @@ def _usually_low(item: dict, key: str, check: str, earlier: list[tuple[int, list
         if any(row["check_key"] == check and row["subject"] == item["subject"]
                and row["first_run_id"] <= run_id <= row["run_id"] for row in doubted):
             continue
-        group = [other for other in files if _extension(other) == extension and other.get(key) is not None]
+        group = [other for other in files if other["family"] == family and other.get(key) is not None]
         mine = [other for other in group if other["subject"] == item["subject"]]
         if not mine or len(group) < config["min_files"]:
             continue
@@ -292,16 +309,23 @@ def _usually_low(item: dict, key: str, check: str, earlier: list[tuple[int, list
     return len(seen) >= 2 and all(seen) and float(item[key]) >= min(values) * 0.5
 
 
-def _newest_period_is_usually_low(key: str, earlier: list[tuple[int, list[dict]]], extension: str,
-                                  config: dict) -> bool | None:
-    """Whether the latest period was low in earlier runs too; None when history cannot say."""
+def _newest_period_is_usually_low(key: str, check: str, earlier: list[tuple[int, list[dict]]], family: tuple,
+                                  config: dict, doubted: list) -> bool | None:
+    """Whether the latest period was low in earlier runs too; None when history cannot say.
+
+    A run whose low latest period was reported and not accepted does not
+    count, as in ``_usually_low``.
+    """
     answers = []
-    for _run_id, files in earlier:
-        past = [item for item in files if _extension(item) == extension and item.get(key) is not None
+    for run_id, files in earlier:
+        past = [item for item in files if item["family"] == family and item.get(key) is not None
                 and str(item.get("period_key") or "").strip()]
-        if len(past) < config["min_files"]:
+        if len(past) < config["min_files"] or len({item["period_key"] for item in past}) != len(past):
             continue
-        newest = max(past, key=lambda item: _period_order(item["subject"]))
+        newest = max(past, key=lambda item: _period_order(str(item["period_key"])))
+        if any(row["check_key"] == check and row["subject"] == newest["subject"]
+               and row["first_run_id"] <= run_id <= row["run_id"] for row in doubted):
+            continue
         middle = statistics.median(float(item[key]) for item in past)
         answers.append(float(newest[key]) < middle * config["small_percent"] / 100)
     return any(answers) if len(answers) >= 2 else None
@@ -310,10 +334,10 @@ def _newest_period_is_usually_low(key: str, earlier: list[tuple[int, list[dict]]
 def _apart_from_siblings(files: list[dict], earlier: list[tuple[int, list[dict]]], config: dict, *, key: str,
                          floor: float, check: str, text, already: set[str], doubted: list = (),
                          short=None) -> list[dict]:
-    """Files far below the same run's other files of that type."""
+    """Files far below the same run's other files of that type (and, with several exports, of that export)."""
     findings = []
-    for extension in sorted({_extension(item) for item in files}):
-        group = [item for item in files if _extension(item) == extension and item.get(key) is not None]
+    for family in sorted({item["family"] for item in files}):
+        group = [item for item in files if item["family"] == family and item.get(key) is not None]
         if len(group) < config["min_files"]:
             continue
         values = [float(item[key]) for item in group]
@@ -329,12 +353,12 @@ def _apart_from_siblings(files: list[dict], earlier: list[tuple[int, list[dict]]
             item = group[index]
             if item["subject"] in already:
                 continue
-            if _usually_low(item, key, check, earlier, extension, config, doubted):
+            if _usually_low(item, key, check, earlier, family, config, doubted):
                 continue
-            if ordered and item["subject"] == max(periods, key=_period_order):
+            if ordered and periods[index] == max(periods, key=_period_order):
                 # The latest period is often still filling up. Report it only
                 # when earlier runs show the latest period at full size.
-                if _newest_period_is_usually_low(key, earlier, extension, config) is not False:
+                if _newest_period_is_usually_low(key, check, earlier, family, config, doubted) is not False:
                     continue
             usual = statistics.median(others)
             what = "download" if check == SMALL_FILE else "file"
@@ -347,6 +371,10 @@ def _apart_from_siblings(files: list[dict], earlier: list[tuple[int, list[dict]]
             findings.append({
                 "check": check, "subject": item["subject"], "reason": reason, "value": float(item[key]),
                 "mark": mark, "remember": True, "file": item,
+                "visual": {"kind": "bars", "bars": [
+                    {"label": item["filename"], "text": text(item[key]), "value": float(item[key]), "suspect": True},
+                    {"label": f"The other {len(others)}", "text": text(usual), "value": float(usual)},
+                ]},
                 "facts": [
                     {"label": "This file", "value": f"{item['filename']} · {text(item[key])}", "suspect": True},
                     {"label": f"Other {len(others)}", "value": f"{_range_text(others, text, short)}, typically {text(usual)}"},
@@ -371,6 +399,7 @@ def _duplicates(files: list[dict]) -> list[dict]:
             "reason": f"{shown} are byte for byte the same file ({size_text(same[0]['file_size'])}). "
                       "Different periods or files should not have identical content.",
             "mark": shown, "remember": True, "value": float(len(same)), "file": same[0],
+            "visual": {"kind": "same", "names": names[:3], "more": max(0, len(names) - 3)},
             "facts": [{"label": "Identical", "value": name, "suspect": True} for name in names[:8]],
         })
     return findings
@@ -384,7 +413,7 @@ def _missing_files(files: list[dict], history_files: list[list[dict]]) -> list[d
     now = {item["subject"] for item in files}
     missing = sorted(set(before) - now) if now <= set(before) else []
     # A period names itself; a file without one is named by its file name.
-    missing = [subject if any(item["subject"] == subject and str(item.get("period_key") or "").strip()
+    missing = [subject if any(item["subject"] == subject and item["period_alone"]
                               for item in history_files[0]) else before[subject] for subject in missing]
     named = f" Missing: {', '.join(missing[:10])}." if 0 < len(missing) <= 10 else ""
     facts = [
@@ -395,6 +424,7 @@ def _missing_files(files: list[dict], history_files: list[list[dict]]) -> list[d
         facts.append({"label": "Missing", "value": ", ".join(missing[:10]), "suspect": True})
     return [{
         "check": MISSING_FILES, "subject": "", "value": float(len(files)), "facts": facts,
+        "visual": {"kind": "count", "have": len(files), "usual": counts[0]},
         "mark": f"This run produced {count_text(len(files), 'file')}",
         "reason": f"This run produced {count_text(len(files), 'file')}. "
                   f"Each of the last {len(counts)} runs produced {counts[0]:,}.{named}",
@@ -456,6 +486,12 @@ def _volume(run, files: list[dict], history: list, history_files: dict, config: 
         ],
         "history": [{"run_id": row["id"], "at": row["finished_at"], "value": amount, "text": text(amount)}
                     for row, amount in earlier[:10]],
+        # Oldest first, this run last: read left to right as time.
+        "visual": {"kind": "runs", "bars": [
+            *({"label": row["finished_at"], "text": text(amount), "value": float(amount)}
+              for row, amount in reversed(earlier[:7])),
+            {"label": "This run", "text": "none" if value == 0 else text(value), "value": float(value), "suspect": True},
+        ]},
     }]
 
 
@@ -485,6 +521,7 @@ def _unchanged(run, files: list[dict], recent: list, recent_files: dict) -> list
             {"label": "Earlier runs", "value": "content changed each time"},
         ],
         "previous_run": {"run_id": recent[0]["id"], "at": recent[0]["finished_at"]},
+        "visual": {"kind": "same", "names": ["Previous run", "This run"], "more": 0},
     }]
 
 
@@ -594,7 +631,7 @@ def _keep(db, run, finding: dict, now: str) -> int | None:
         "facts": finding.get("facts") or [], "value": finding.get("value"),
         "folders": _folders(run, finding), "query": starter_query(run),
         "run_at": run["finished_at"], "mark": finding.get("mark") or "",
-        **{key: finding[key] for key in ("history", "previous_run") if key in finding},
+        **{key: finding[key] for key in ("history", "previous_run", "visual") if key in finding},
     }
     title = TITLES[finding["check"]]
     last = db.execute(
@@ -753,6 +790,7 @@ def _issue_out(row) -> dict:
         "run_at": detail.get("run_at"), "mark": detail.get("mark") or "", "facts": detail.get("facts") or [],
         "folders": detail.get("folders") or [], "query": detail.get("query"),
         "history": detail.get("history") or [], "previous_run": detail.get("previous_run"),
+        "visual": detail.get("visual"),
         "decided_by": row["decided_by"], "decided_at": row["decided_at"], "created_at": row["created_at"],
     }
 

@@ -3,37 +3,40 @@
 A Flow run can succeed and load while something in it is plainly off: one
 download of 100 KB among forty-nine of 200 MB, half the usual rows, two periods
 with the same content. Metronome checks every run the moment it succeeds and
-puts anything suspect on the **Data validation** page, where a person decides.
+puts anything suspect on the [dashboard](dashboard.md) as a card under **Data
+issues**, where a person decides.
 
 Nothing here stops, fails or reruns a Flow, and nothing is emailed.
 
-## The page
+## The cards
 
-Each issue is one card:
+Each issue is one card, top to bottom:
 
-- what looks wrong, as the title, and the reason with the suspect values marked;
-- the Flow, its owner, and when the run finished (Dubai time);
-- the folders to look in, and the run log;
-- a starter query for the table the Flow loads, with its database.
+- a picture of what is off: the suspect figure in red beside what it is compared
+  with (the small file beside the others, this run beside the last runs, the
+  missing file among the usual ones, the two identical files);
+- what looks wrong, the Flow, its owner and when the run finished (Dubai time);
+- the reason in one or two sentences, with the suspect values marked;
+- buttons for the folders to look in, the run log, and **Copy SQL**: a starter
+  query for the table the Flow loads;
+- **Wrong** and **Accept**.
 
-Two buttons:
-
-- **Accept**: a false positive, or not worth a rerun. The card leaves the queue.
-- **Wrong**: needs investigation. The card moves to the **Wrong** tab and stays
-  there until someone marks it **Fixed**.
+**Accept**: a false positive, or not worth a rerun. The card leaves the queue.
+**Wrong**: needs investigation. The card moves to the **Wrong** tab and stays
+there until someone marks it **Fixed**.
 
 **Undo** follows each decision, and **Closed** lists accepted and fixed issues,
 where **Reopen** puts one back. The page records who decided and when. Everyone
-sees every issue; the **Owner** box narrows the list to one person's Flows. The
-count in the menu is the number waiting for review.
+sees every issue; the **Owner** box narrows the cards to one person's Flows. The
+count beside **Dashboard** in the menu is the number waiting for review.
 
 A folder button opens the folder when the page is used on the Metronome computer
 itself. From another computer it copies the path, because a browser will not
 open a folder from a web page. Older run folders are removed as new runs arrive;
 the button says so when the folder is gone.
 
-The starter query appears when the Flow loads a table through its SQL step. A
-script that loads its data by itself has none.
+**Copy SQL** appears when the Flow loads a table through its SQL step. A script
+that loads its data by itself has none.
 
 ## What is checked
 
@@ -48,13 +51,17 @@ with earlier runs, and it does not count as history for later ones.
 
 | Issue | Raised when | Stays quiet when |
 | --- | --- | --- |
-| Suspiciously small download | A file is below 5% of the typical size of the run's other files of the same type, and well apart from the smallest of them | Fewer than 4 files of that type; the others are under 64 KB; more than one file in ten is small; the same file or period was just as small in earlier runs; it is the newest period and that period always starts small |
+| Suspiciously small download | A file is below 5% of the typical size of the run's other files of the same type, and well apart from the smallest of them | Fewer than 4 files of that type; the others are under 64 KB; more than one file in ten is small; the same file or period was just as small in earlier runs; it is the newest period and that period always starts small (a small newest period that was listed and not accepted does not count as that) |
 | Far fewer rows than the other files | The same comparison on row counts | The same guards, with a floor of 200 rows |
 | Same content in more than one file | Two or more files of one run are byte for byte identical | Files under 4 KB |
 | Fewer files than usual | The last three to five runs all produced the same number of files and this one produced fewer; the missing periods or files are named | The count has varied; fewer than three earlier runs |
 | Far less data than usual | Rows loaded are below 50% of the smallest of the last runs. Without a load, the rows in the files are used, then their total size | Fewer than three earlier runs; small volumes; earlier runs that carry an unresolved issue are not taken as normal |
 | Far more data than usual | The same measure is above the largest of the last runs by the same factor (twice, at 50%) | The same guards |
 | Nothing changed since the last run | Every file is identical to the previous run's, at least 12 hours later, in a Flow whose content changed in each of the three runs before | The Flow has recently repeated content; fewer than four earlier runs; a file without a checksum |
+
+A Flow with several exports produces several files for one period. Each export
+is compared within itself, never with another export, which may be a different
+size by nature.
 
 One issue is kept per Flow, check and subject. A later run that shows the same
 thing updates the card and its run count instead of adding another. An accepted
@@ -94,5 +101,5 @@ every run.
 
 `app/flow_validation.py` holds the checks and the queue,
 `app/routers/validation.py` the endpoints under `/api/validation`, and
-`app/static/data_validation.js` the page. The tables are
+`app/static/data_validation.js` the cards. The tables are
 `flow_validation_issues` and `flow_validation_runs`.

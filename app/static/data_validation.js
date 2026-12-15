@@ -1,10 +1,11 @@
-// Data validation: what the checks on succeeded Flow runs found, for a person
-// to accept or mark wrong. The list follows new runs while the page is open.
+// Data issues on the dashboard: what the checks on succeeded Flow runs found, one
+// card each, for a person to accept or mark wrong. The cards follow new runs
+// while the page is open.
 window.DataValidation = (() => {
     const OWNER_KEY = "dv-owner";
     const VIEWS = [["open", "To review"], ["wrong", "Wrong"], ["closed", "Closed"]];
     const DONE = { accept: "Accepted", wrong: "Marked wrong", fixed: "Marked fixed", reopen: "Back in To review" };
-    const state = { view: "open", owner: "all", data: null, busy: new Set(), timer: null, undo: null, drawn: "" };
+    const state = { view: "open", owner: "all", data: null, busy: new Set(), timer: null, undo: null, drawn: "", changed: null };
     const when = new Intl.DateTimeFormat("en-GB", {
         timeZone: "Asia/Dubai", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
     });
@@ -25,30 +26,69 @@ window.DataValidation = (() => {
 
     function actionsHtml(issue) {
         const button = (decision, label, cls) =>
-            `<button type="button" class="btn-sm ${cls}" data-decision="${decision}">${label}</button>`;
-        if (issue.status === "open") return button("accept", "Accept", "btn-outline dv-accept") + button("wrong", "Wrong", "btn-red");
-        if (issue.status === "wrong") return button("reopen", "Back to review", "btn-outline") + button("fixed", "Fixed", "btn-green");
-        return button("reopen", "Reopen", "btn-outline");
+            `<button type="button" class="${cls}" data-decision="${decision}">${label}</button>`;
+        // As on a swipe card: no on the left, yes on the right.
+        if (issue.status === "open") return button("wrong", "Wrong", "dv-no") + button("accept", "Accept", "dv-yes");
+        if (issue.status === "wrong") return button("reopen", "Back to review", "dv-plain") + button("fixed", "Fixed", "dv-yes");
+        return button("reopen", "Reopen", "dv-plain");
+    }
+
+    const share = (value, most) => Math.max(1.5, Math.min(100, most > 0 ? (Number(value) / most) * 100 : 0));
+
+    // The picture at the top of a card: the suspect figure beside what it is compared with.
+    function visualHtml(visual) {
+        if (!visual) return "";
+        if (visual.kind === "bars") {
+            const most = Math.max(...visual.bars.map(bar => Number(bar.value) || 0));
+            return `<div class="dv-visual dv-bars">${visual.bars.map(bar =>
+                `<div class="dv-bar-row${bar.suspect ? " dv-suspect" : ""}"><span class="dv-bar-label">${esc(bar.label)}</span>`
+                + `<span class="dv-bar-value">${esc(bar.text)}</span>`
+                + `<span class="dv-bar-track"><span style="width:${share(bar.value, most).toFixed(1)}%"></span></span></div>`).join("")}</div>`;
+        }
+        if (visual.kind === "runs") {
+            const most = Math.max(...visual.bars.map(bar => Number(bar.value) || 0));
+            const earlier = visual.bars.filter(bar => !bar.suspect);
+            const last = visual.bars[visual.bars.length - 1];
+            return `<div class="dv-visual dv-runs"><div class="dv-columns">${visual.bars.map(bar =>
+                `<span class="dv-column${bar.suspect ? " dv-suspect" : ""}" title="${esc(bar.suspect ? bar.label : time(bar.label))}: ${esc(bar.text)}">`
+                + `<span style="height:${share(bar.value, most).toFixed(1)}%"></span></span>`).join("")}</div>`
+                + `<div class="dv-runs-legend"><span>Last ${earlier.length} runs</span><span class="dv-suspect">This run: ${esc(last.text)}</span></div></div>`;
+        }
+        if (visual.kind === "count") {
+            const usual = Number(visual.usual) || 0, have = Number(visual.have) || 0;
+            const boxes = usual <= 30 ? `<div class="dv-boxes">${Array.from({ length: usual }, (_, index) =>
+                `<span class="${index < have ? "" : "dv-missing"}"></span>`).join("")}</div>` : "";
+            return `<div class="dv-visual dv-count-visual"><div class="dv-big"><strong>${have}</strong> of ${usual} files</div>${boxes}</div>`;
+        }
+        if (visual.kind === "same") {
+            const names = visual.names.map(name => `<span class="dv-file">${esc(name)}</span>`).join('<span class="dv-equals">=</span>');
+            return `<div class="dv-visual dv-same">${names}${visual.more ? `<span class="dv-more">+${Number(visual.more)} more</span>` : ""}</div>`;
+        }
+        return "";
     }
 
     function issueHtml(issue) {
-        const meta = [issue.flow_name, issue.owner_name || "No owner", time(issue.run_at)];
+        const meta = [issue.owner_name || "No owner", time(issue.run_at)];
         if (issue.seen_count > 1) meta.push(`${issue.seen_count} runs`);
         const decided = issue.status === "open" ? "" :
-            `<span class="dv-decided">${esc({ accepted: "Accepted", wrong: "Wrong", fixed: "Fixed" }[issue.status])}`
-            + `${issue.decided_by ? ` · ${esc(issue.decided_by)}` : ""} · ${esc(time(issue.decided_at))}</span>`;
+            `<div class="dv-decided">${esc({ accepted: "Accepted", wrong: "Wrong", fixed: "Fixed" }[issue.status])}`
+            + `${issue.decided_by ? ` · ${esc(issue.decided_by)}` : ""} · ${esc(time(issue.decided_at))}</div>`;
         const folders = (issue.folders || []).map((folder, index) =>
-            `<span class="dv-folder"><span>${esc(folder.label)}</span>`
-            + `<button type="button" class="dv-path" data-folder="${index}" title="Open this folder, or copy its path">${esc(folder.path)}</button></span>`).join("");
-        const query = issue.query ? `<div class="dv-query"><span>${esc(issue.query.database || "SQL")}</span>`
-            + `<pre>${esc(issue.query.text)}</pre>`
-            + `<button type="button" class="btn-sm btn-outline" data-copy-query>Copy</button></div>` : "";
+            `<button type="button" class="dv-chip" data-folder="${index}" title="${esc(folder.path)}">${esc(folder.label)}</button>`).join("");
+        const query = issue.query
+            ? `<button type="button" class="dv-chip" data-copy-query title="${esc(issue.query.text)}">Copy SQL${issue.query.table ? ` · ${esc(issue.query.table)}` : ""}</button>` : "";
         return `<article class="dv-issue" data-id="${Number(issue.id)}">
-            <div class="dv-head"><h2>${esc(issue.title)}</h2><span class="dv-meta">${meta.filter(Boolean).map(esc).join(" · ")}</span></div>
-            <p class="dv-reason">${reasonHtml(issue)}</p>
-            <div class="dv-links">${folders}<a href="/flow-runs/${Number(issue.run_id)}" target="_blank" rel="noopener">Run log</a></div>
-            ${query}
-            <div class="dv-foot">${decided}<span class="dv-error" role="alert"></span><span class="dv-buttons">${actionsHtml(issue)}</span></div>
+            ${visualHtml(issue.visual)}
+            <div class="dv-body">
+                <h3>${esc(issue.title)}</h3>
+                <div class="dv-flow">${esc(issue.flow_name)}</div>
+                <div class="dv-meta">${meta.filter(Boolean).map(esc).join(" · ")}</div>
+                <p class="dv-reason">${reasonHtml(issue)}</p>
+                <div class="dv-links">${folders}<a class="dv-chip" href="/flow-runs/${Number(issue.run_id)}" target="_blank" rel="noopener">Run log</a>${query}</div>
+                ${decided}
+            </div>
+            <div class="dv-error" role="alert"></div>
+            <div class="dv-buttons">${actionsHtml(issue)}</div>
         </article>`;
     }
 
@@ -62,7 +102,7 @@ window.DataValidation = (() => {
     }
 
     function listHtml(data) {
-        return data.issues.length ? data.issues.map(issueHtml).join("")
+        return data.issues.length ? `<div class="dv-grid">${data.issues.map(issueHtml).join("")}</div>`
             : `<div class="empty-state dv-empty">${esc(emptyText(data))}</div>`;
     }
 
@@ -82,14 +122,14 @@ window.DataValidation = (() => {
         }).join("");
     }
 
-    function pageHtml(data) {
-        return `<div class="dv-page">
-            <div class="page-header dv-header"><h1>Data validation</h1>
+    function sectionHtml(data) {
+        return `<section class="dv-page" id="data-issues">
+            <div class="dv-header"><h2>Data issues</h2>
+                <div class="dv-tabs" role="tablist" id="dv-tabs">${tabsHtml(data)}</div>
                 <label class="dv-owner">Owner <select id="dv-owner">${ownerOptions(data)}</select></label></div>
-            <div class="dv-bar"><div class="dv-tabs" role="tablist" id="dv-tabs">${tabsHtml(data)}</div>
-                <div class="dv-notice" id="dv-notice" role="status"></div></div>
+            <div class="dv-notice" id="dv-notice" role="status"></div>
             <div id="dv-list">${listHtml(data)}</div>
-        </div>`;
+        </section>`;
     }
 
     const el = id => document.getElementById(id);
@@ -115,6 +155,7 @@ window.DataValidation = (() => {
     function draw(data, force = false) {
         state.data = data;
         badge(data.counts.open);
+        if (state.changed) state.changed();
         if (!el("dv-list")) return;
         el("dv-tabs").innerHTML = tabsHtml(data);
         if (document.activeElement !== el("dv-owner")) el("dv-owner").innerHTML = ownerOptions(data);
@@ -198,29 +239,35 @@ window.DataValidation = (() => {
         state.owner = localStorage.getItem(OWNER_KEY) || "all";
         state.data = await load();
         state.drawn = listHtml(state.data);
-        return pageHtml(state.data);
+        return sectionHtml(state.data);
     }
 
-    function bind() {
+    function show(view) {
+        if (view === state.view) return;
+        state.view = view;
+        notice("");
+        reload(true).catch(error => notice(`Could not load. ${error.message}`));
+    }
+
+    // ``changed`` is called whenever the counts may have moved, for the numbers at the top.
+    function bind(changed = null) {
+        state.changed = changed;
         badge(state.data.counts.open);
         const page = document.querySelector(".dv-page");
         page.addEventListener("click", event => {
             const card = event.target.closest(".dv-issue");
             const tab = event.target.closest("[data-view]");
             if (event.target.id === "dv-undo") { undo(); return; }
-            if (tab) {
-                if (tab.dataset.view === state.view) return;
-                state.view = tab.dataset.view;
-                notice("");
-                reload(true).catch(error => notice(`Could not load. ${error.message}`));
-                return;
-            }
+            if (tab) { show(tab.dataset.view); return; }
             if (!card) return;
             const decision = event.target.closest("[data-decision]");
             const folder = event.target.closest("[data-folder]");
             if (decision) decide(card, decision.dataset.decision);
             else if (folder) openFolder(card, Number(folder.dataset.folder));
-            else if (event.target.closest("[data-copy-query]")) copy(card.querySelector(".dv-query pre").textContent, "Query copied.");
+            else if (event.target.closest("[data-copy-query]")) {
+                const issue = state.data.issues.find(item => item.id === Number(card.dataset.id));
+                if (issue?.query) copy(issue.query.text, "Query copied.");
+            }
         });
         el("dv-owner").addEventListener("change", event => {
             state.owner = event.target.value;
@@ -230,9 +277,9 @@ window.DataValidation = (() => {
         poll();
     }
 
-    function dispose() { clearTimeout(state.timer); state.timer = null; }
+    function dispose() { clearTimeout(state.timer); state.timer = null; state.changed = null; }
 
-    return { render, bind, dispose, refreshBadge, _test: { state, issueHtml, pageHtml, listHtml, reasonHtml, time } };
+    return { render, bind, dispose, show, refreshBadge, counts: () => state.data?.counts || null, _test: { state, issueHtml, sectionHtml, listHtml, reasonHtml, visualHtml, time } };
 })();
 
 // The count beside the menu entry, on every page.

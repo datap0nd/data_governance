@@ -2120,6 +2120,20 @@ MIGRATIONS = [
         checked_at      TEXT NOT NULL,
         issues          INTEGER NOT NULL DEFAULT 0
     )""",
+    # What the super view script returned: how far the data of each table or
+    # materialized view goes. Replaced as a whole at each read.
+    """CREATE TABLE IF NOT EXISTS data_up_to (
+        name_key    TEXT PRIMARY KEY,
+        name        TEXT NOT NULL,
+        up_to       TEXT,
+        read_at     TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS data_up_to_state (
+        id          INTEGER PRIMARY KEY CHECK (id = 1),
+        read_at     TEXT,
+        error       TEXT,
+        row_count   INTEGER
+    )""",
 ]
 
 

@@ -50,6 +50,7 @@ from app.scanner.pbi_auth import resolve_proxy
 from app.ai.router import router as ai_router
 from app.auditor.router import router as auditor_router
 from app.routers.validation import router as validation_router
+from app.routers.overview import router as overview_router
 from app.auditor import engine as auditor_engine, store as auditor_store
 
 # Show scanner logs in the console, without the request and scheduler chatter
@@ -1101,6 +1102,7 @@ app.include_router(flow_tasks_router)
 app.include_router(pipelines.router)
 app.include_router(pipeline_insights.router)
 app.include_router(validation_router)
+app.include_router(overview_router)
 
 # Serve static files (the web panel)
 static_dir = Path(__file__).parent / "static"

@@ -169,6 +169,78 @@ def test_the_latest_period_is_listed_only_when_earlier_runs_show_it_at_full_size
     assert [item["flow_name"] for item in _issues()] == ["Always complete"]
 
 
+def test_a_small_latest_period_that_nobody_accepted_is_not_taken_as_how_the_latest_period_looks(flow_db):
+    flow = _make_flow()
+    for day in range(2):
+        _run(flow, _weeks(10, first=1 + day), day=day, check=False)
+    _run(flow, _weeks(10, first=3, w12=100 * KB), day=2)
+    [first] = _issues()
+    assert first["reason"].startswith("sales_W12.csv is 100 KB.")
+
+    # The same week again, smaller still: the card follows the newer run.
+    again = _run(flow, _weeks(10, first=3, w12=10 * KB), day=3)
+    [issue] = _issues()
+    assert (issue["id"], issue["run_id"], issue["seen_count"]) == (first["id"], again, 2)
+    assert issue["reason"].startswith("sales_W12.csv is 10 KB.")
+
+    # The next week arrives small as well: a second card, not silence.
+    _run(flow, _weeks(10, first=4, w13=10 * KB), day=4)
+    assert sorted(item["reason"][:13] for item in _issues()) == ["sales_W12.csv", "sales_W13.csv"]
+
+    # Accepted, a small latest week is how this Flow looks, and the next one is not listed.
+    for item in _issues():
+        validation.decide(item["id"], "accept", "Ana Costa")
+    _run(flow, _weeks(10, first=5, w14=10 * KB), day=5)
+    assert _issues() == []
+
+
+def _exports(weeks=10, first=1, *, orders=200 * MB, summary=90 * KB, tag="", **changed):
+    """Two exports for every week: a large one and one that is small by nature."""
+    files = []
+    for week in range(first, first + weeks):
+        period = f"2026-W{week:02d}"
+        files.append(_file(f"orders_{period}.csv", changed.get(f"orders{week}", orders + week * KB), None,
+                           f"orders-{week}{tag}", period))
+        files.append(_file(f"summary_{period}.csv", changed.get(f"summary{week}", summary + week), None,
+                           f"summary-{week}{tag}", period))
+    return files
+
+
+def test_exports_that_share_a_period_are_separate_files_compared_within_their_own_export(flow_db):
+    quiet = _make_flow(1, "Two exports")
+    _run(quiet, _exports())
+    assert _issues() == []      # twenty files, each export alike within itself
+
+    # One small export among ten large files is a different export, not a failed download.
+    lone = _make_flow(2, "A summary beside the weeks")
+    _run(lone, _weeks(10) + [_file("summary_2026-W10.csv", 90 * KB, None, "summary", "2026-W10")])
+    assert _issues() == []
+
+    broken = _make_flow(3, "One export short")
+    _run(broken, _exports(orders5=100 * KB))
+    [issue] = _issues()
+    assert issue["flow_name"] == "One export short" and issue["check"] == "small_file"
+    assert issue["reason"] == "orders_2026-W05.csv is 100 KB. The other 9 downloads in this run are 200 MB."
+    # The summary of the same week is another file: the card stays about the orders export.
+    with database.get_db() as db:
+        subject = db.execute("SELECT subject FROM flow_validation_issues WHERE id=?", (issue["id"],)).fetchone()[0]
+    assert subject == "2026-W05 · orders_#-w#.csv"
+
+
+def test_nothing_changed_is_judged_on_every_file_of_a_period_not_the_last_one_recorded(flow_db):
+    def day_files(orders, summary):
+        return [_file("orders.csv", 6 * MB, None, orders, "2026-12"), _file("summary.csv", 6 * MB, None, summary, "2026-12")]
+
+    flow = _make_flow()
+    for day in range(4):
+        _run(flow, day_files(f"o{day}", f"s{day}"), day=day, check=False)
+    _run(flow, day_files("o4", "s3"), day=4)      # the summary repeats, the orders changed
+    assert _issues() == []
+    _run(flow, day_files("o4", "s3"), day=5)      # now both repeat
+    [issue] = _issues()
+    assert issue["reason"].startswith("All 2 files are byte for byte the same as in the previous run.")
+
+
 def test_far_fewer_rows_in_one_file_is_listed_once_and_not_twice_for_a_small_file(flow_db):
     flow = _make_flow()
     files = [_file(f"store_{index}.xlsx", 3 * MB + index, 40_000 + index, f"s{index}") for index in range(12)]
