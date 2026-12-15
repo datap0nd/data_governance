@@ -1,4 +1,4 @@
-"""Manual entry creation — reports, sources, upstream systems."""
+"""Manual entry creation: sources and upstream systems."""
 
 import sqlite3
 from datetime import datetime, timezone
@@ -10,7 +10,6 @@ from app.database import get_db
 from app.routers.eventlog import log_event, get_actor
 from app.models import (
     CreateSourceRequest,
-    CreateReportRequest,
     CreateUpstreamRequest,
     CustomEntryOut,
 )
@@ -35,7 +34,9 @@ def get_create_options():
             "SELECT id, name, code FROM upstream_systems ORDER BY name"
         ).fetchall()
         reports = db.execute(
-            "SELECT id, name FROM reports ORDER BY name"
+            """SELECT id, name FROM reports
+               WHERE report_kind = 'html' AND COALESCE(archived, 0) = 0
+               ORDER BY name"""
         ).fetchall()
         # Derive upstream codes from existing systems
         upstream_codes = db.execute(
@@ -49,7 +50,6 @@ def get_create_options():
         "source_types": ["postgresql", "csv", "excel", "sql server", "folder", "sql", "mysql", "oracle"],
         "weekdays": weekdays,
         "monthly_days": monthly_days,
-        "report_frequencies": [f"Weekly - {d}" for d in weekdays] + [f"Monthly - {d}" for d in monthly_days],
         "owners": [r["owner"] for r in owners],
         "upstream_systems": [dict(r) for r in upstreams],
         "upstream_codes": [r["code"] for r in upstream_codes],
@@ -94,26 +94,6 @@ def create_source(req: CreateSourceRequest, request: Request):
     return {"id": source_id, "name": req.name, "type": req.type, "status": "created"}
 
 
-@router.post("/report")
-def create_report(req: CreateReportRequest, request: Request):
-    """Create a new report manually."""
-    now = datetime.now(timezone.utc).isoformat()
-    try:
-        with get_db() as db:
-            cursor = db.execute(
-                """INSERT INTO reports (name, owner, business_owner, frequency, powerbi_url, discovered_by, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, 'manual', ?, ?)""",
-                (req.name, req.owner, req.business_owner, req.frequency,
-                 req.powerbi_url, now, now),
-            )
-            report_id = cursor.lastrowid
-            log_event(db, "report", report_id, req.name, "created", actor=get_actor(request))
-    except sqlite3.IntegrityError:
-        raise HTTPException(status_code=409, detail="A report with that name already exists")
-
-    return {"id": report_id, "name": req.name, "status": "created"}
-
-
 @router.post("/upstream")
 def create_upstream(req: CreateUpstreamRequest, request: Request):
     """Create a new upstream data source manually."""
@@ -135,14 +115,11 @@ def create_upstream(req: CreateUpstreamRequest, request: Request):
 
 @router.get("/custom-entries", response_model=list[CustomEntryOut])
 def list_custom_entries():
-    """List all manually-created entries across sources, reports, and upstream systems."""
+    """List all manually-created sources and upstream systems."""
     with get_db() as db:
         rows = db.execute("""
             SELECT id, 'source' AS entity_type, name, type AS detail, CAST(created_at AS TEXT) AS created_at
             FROM sources WHERE discovered_by = 'manual'
-            UNION ALL
-            SELECT id, 'report' AS entity_type, name, frequency AS detail, CAST(created_at AS TEXT) AS created_at
-            FROM reports WHERE discovered_by = 'manual'
             UNION ALL
             SELECT id, 'upstream' AS entity_type, name, code AS detail, CAST(created_at AS TEXT) AS created_at
             FROM upstream_systems WHERE discovered_by = 'manual'
@@ -183,22 +160,6 @@ def delete_source(source_id: int, request: Request):
     return {"status": "deleted", "id": source_id}
 
 
-@router.delete("/report/{report_id}")
-def delete_report(report_id: int, request: Request):
-    """Delete a manually-created report and clean up FK references."""
-    with get_db() as db:
-        row = db.execute(
-            "SELECT id FROM reports WHERE id = ? AND discovered_by = 'manual'",
-            (report_id,),
-        ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Manual report not found")
-        db.execute("DELETE FROM report_tables WHERE report_id = ?", (report_id,))
-        db.execute("DELETE FROM reports WHERE id = ?", (report_id,))
-        log_event(db, "report", report_id, None, "deleted", actor=get_actor(request))
-    return {"status": "deleted", "id": report_id}
-
-
 @router.delete("/upstream/{upstream_id}")
 def delete_upstream(upstream_id: int, request: Request):
     """Delete a manually-created upstream system and clean up FK references."""
@@ -218,7 +179,6 @@ def delete_upstream(upstream_id: int, request: Request):
 # ── PATCH endpoints ──
 
 _SOURCE_FIELDS = {"name", "type", "connection_info", "source_query", "owner", "refresh_schedule", "tags", "upstream_id"}
-_REPORT_FIELDS = {"name", "owner", "business_owner", "frequency", "powerbi_url"}
 _UPSTREAM_FIELDS = {"name", "code", "refresh_day"}
 
 
@@ -241,27 +201,6 @@ def update_source(source_id: int, request: Request, body: dict[str, Any] = Body(
             raise HTTPException(status_code=404, detail="Manual source not found")
         log_event(db, "source", source_id, None, "updated", ", ".join(updates.keys()), get_actor(request))
     return {"status": "updated", "id": source_id}
-
-
-@router.patch("/report/{report_id}")
-def update_report(report_id: int, request: Request, body: dict[str, Any] = Body(...)):
-    """Partially update a manually-created report."""
-    updates = {k: v for k, v in body.items() if k in _REPORT_FIELDS}
-    if not updates:
-        raise HTTPException(status_code=400, detail="No valid fields to update")
-    now = datetime.now(timezone.utc).isoformat()
-    updates["updated_at"] = now
-    set_clause = ", ".join(f"{k} = ?" for k in updates)
-    values = list(updates.values()) + [report_id]
-    with get_db() as db:
-        cursor = db.execute(
-            f"UPDATE reports SET {set_clause} WHERE id = ? AND discovered_by = 'manual'",
-            values,
-        )
-        if cursor.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Manual report not found")
-        log_event(db, "report", report_id, None, "updated", ", ".join(updates.keys()), get_actor(request))
-    return {"status": "updated", "id": report_id}
 
 
 @router.patch("/upstream/{upstream_id}")

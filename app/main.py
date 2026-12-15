@@ -34,7 +34,7 @@ from app import log_housekeeping, logging_setup
 from app.routers.flow_tasks import router as flow_tasks_router
 from app.local_access import is_host_request, is_server_machine, require_app_access, require_host
 from app import user_identity
-from app.routers import sources, reports, scanner, lineage, alerts, dashboard, actions, changelog, schedules, create, best_practices, data_quality, tasks, eventlog, people, archive, documentation, email, email_schedules, usage, materialized_views, recurrences, flows, query_history, pipelines, pipeline_insights
+from app.routers import sources, reports, scanner, lineage, alerts, dashboard, actions, changelog, schedules, create, best_practices, data_quality, tasks, eventlog, people, archive, documentation, email, email_schedules, materialized_views, flows, query_history, pipeline_insights
 from app.settings import (
     get_overall_refresh_time,
     get_setting,
@@ -46,7 +46,7 @@ from app.scanner.lifecycle import (
     recover_interrupted_scan_runs,
 )
 from app.scanner import limits as operator_limits
-from app.scanner.pbi_auth import resolve_proxy
+from app.outbound_proxy import resolve_proxy
 from app.ai.router import router as ai_router
 from app.auditor.router import router as auditor_router
 from app.routers.validation import router as validation_router
@@ -97,24 +97,18 @@ class NoCacheStaticMiddleware(BaseHTTPMiddleware):
 
 _DRAINED_WORK_START_PATHS = (
     re.compile(
-        r"^/api/scanner/(?:run|probe|jobs/[^/]+|pbi-sync|"
-        r"pg-deps|pg-cron|pbi-usage-sync)$"
+        r"^/api/scanner/(?:run|probe|jobs/[^/]+|pg-deps|pg-cron)$"
     ),
     re.compile(r"^/api/flows/\d+/run$"),
     re.compile(r"^/api/flows/runs/\d+/(?:retry-sql|retry-views|resume)$"),
     re.compile(r"^/api/flows/(?:sites|reports)/\d+/scan$"),
     re.compile(r"^/api/flows/sql/catalog/refresh$"),
-    re.compile(r"^/api/pipelines/reports/\d+/runs$"),
-    re.compile(r"^/api/pipelines/runs/\d+/resend-summary$"),
-    re.compile(r"^/api/reports/\d+/refresh$"),
     re.compile(r"^/api/materialized-views/\d+/refresh$"),
     re.compile(r"^/api/data-quality/(?:run|checks/\d+/run)$"),
-    re.compile(r"^/api/recurrences/(?:\d+/run|visuals/discover|preview)$"),
     re.compile(r"^/api/ai/(?:chat|settings/test|operations/runs)$"),
     re.compile(r"^/api/documentation/(?:ai-suggest/\d+|ai-suggest-all)$"),
     re.compile(r"^/api/email/(?:send-task-summaries|send-alert-summaries)$"),
     re.compile(r"^/api/email-schedules/task-summary/send-now$"),
-    re.compile(r"^/api/usage/sync$"),
     re.compile(r"^/api/system/refresh-now$"),
 )
 
@@ -252,61 +246,6 @@ def _scheduled_backup():
     log.info("Scheduled backup complete")
 
 
-@_tracked_scheduled_start("scheduled scan")
-def _scheduled_scan(cancel_generation: int | None = None, stop_existing: bool = True):
-    """Submit a report scan through the durable global scanner lane."""
-    from app.routers.scanner import start_scheduled_scan_job
-
-    return start_scheduled_scan_job(
-        cancel_generation=cancel_generation,
-        stop_existing=stop_existing,
-    )
-
-
-@_tracked_scheduled_start("Power BI sync")
-def _scheduled_pbi_sync(
-    cancel_generation: int | None = None,
-    *,
-    stop_existing: bool = True,
-    wait: bool = False,
-):
-    """Daily Power BI Service refresh metadata sync."""
-    from app.scanner.pbi_sync import trigger_pbi_sync_and_wait, trigger_pbi_sync_or_defer
-    log = logging.getLogger("scheduler")
-    log.info("Running scheduled PBI sync")
-    try:
-        if wait:
-            result = trigger_pbi_sync_and_wait(
-                "scheduled_overall_refresh",
-                cancel_existing=stop_existing,
-                cancel_generation=cancel_generation,
-            )
-        else:
-            result = trigger_pbi_sync_or_defer(
-                "scheduled_overall_refresh",
-                cancel_existing=stop_existing,
-                cancel_generation=cancel_generation,
-            )
-        log.info("PBI sync result: %s", result.get("status"))
-        return result
-    except Exception as e:
-        log.exception("Scheduled PBI sync failed: %s", e)
-        return {"status": "failed", "error": str(e)}
-
-
-@_tracked_scheduled_start("pending Power BI sync retry")
-def _scheduled_pending_pbi_sync_retry():
-    """Retry scheduled PBI sync after RDP/lock-screen conditions clear."""
-    from app.scanner.pbi_sync import retry_pending_pbi_sync
-    log = logging.getLogger("scheduler")
-    try:
-        result = retry_pending_pbi_sync()
-        if result.get("status") not in {"idle", "waiting"}:
-            log.info("Pending PBI sync retry result: %s", result.get("status"))
-    except Exception as e:
-        log.exception("Pending PBI sync retry failed: %s", e)
-
-
 def _latest_overall_refresh_due(now: datetime) -> datetime:
     """Return the most recent daily refresh time at or before *now*.
 
@@ -435,11 +374,9 @@ def _scheduled_overall_refresh(*, daily: bool = False, retry_until: str | None =
         result = {"accepted": False, "status": "failed", "error_type": type(exc).__name__}
     if not result.get("accepted"):
         active = result.get("job") if isinstance(result.get("job"), dict) else {}
-        context = active.get("context") if isinstance(active.get("context"), dict) else {}
         already_running_this_schedule = bool(
             active.get("job_type") == "full_scan"
             and active.get("trigger_source") == "scheduled"
-            and context.get("includes_usage_sync")
         )
         if not already_running_this_schedule:
             retry_at = datetime.now(timezone.utc) + timedelta(
@@ -540,17 +477,14 @@ def _scheduled_scanner_notification_watchdog():
         log.exception("Scanner notification watchdog failed: %s", exc)
 
 
-@_tracked_scheduled_start("Power BI recurrence")
-def _scheduled_recurrence_dispatch():
-    """Export due Power BI visuals and launch subgroup emails."""
-    from app.routers.recurrences import dispatch_due_recurrences
-    log = logging.getLogger("scheduler")
+def _scheduled_outlook_reconcile():
+    """Read the receipts Outlook leaves for emails handed to it."""
+    from app.routers.email import reconcile_outlook_dispatches
+
     try:
-        results = dispatch_due_recurrences()
-        if results:
-            log.info("Power BI recurrence runs: %s", results)
-    except Exception as e:
-        log.exception("Power BI recurrence dispatch failed: %s", e)
+        reconcile_outlook_dispatches()
+    except Exception as exc:
+        logging.getLogger("scheduler").exception("Outlook receipt check failed: %s", exc)
 
 
 @_tracked_scheduled_start("Alert AI enrichment")
@@ -752,24 +686,6 @@ def _configure_scheduler_jobs() -> dict:
         coalesce=True,
     )
     _scheduler.add_job(
-        _scheduled_recurrence_dispatch,
-        "interval",
-        minutes=1,
-        id="pbi_recurrence_dispatch",
-        replace_existing=True,
-        max_instances=1,
-        coalesce=True,
-    )
-    _scheduler.add_job(
-        _scheduled_pending_pbi_sync_retry,
-        "interval",
-        minutes=1,
-        id="pending_pbi_sync_retry",
-        replace_existing=True,
-        max_instances=1,
-        coalesce=True,
-    )
-    _scheduler.add_job(
         _scheduled_alert_ai_enrichment,
         "interval",
         seconds=30,
@@ -808,10 +724,10 @@ def _configure_scheduler_jobs() -> dict:
         coalesce=True,
     )
     _scheduler.add_job(
-        pipelines.pipeline_tick,
+        _scheduled_outlook_reconcile,
         "interval",
         seconds=5,
-        id="pipeline_full_refresh_tick",
+        id="outlook_receipt_check",
         replace_existing=True,
         max_instances=1,
         coalesce=True,
@@ -859,13 +775,6 @@ def _recover_startup_scan_runs() -> int:
     """Close scan rows left running when the prior service process ended."""
     with get_db() as db:
         return recover_interrupted_scan_runs(db)
-
-
-def _recover_startup_pbi_syncs() -> int:
-    """Reject callbacks from Power BI processes launched before this restart."""
-    from app.scanner.pbi_sync import recover_interrupted_pbi_syncs
-
-    return recover_interrupted_pbi_syncs()
 
 
 def _run_optional_startup_step(name: str, function, *, default=None):
@@ -950,14 +859,6 @@ def _start_runtime():
             "Recovered %d scanner module run(s) interrupted by restart",
             interrupted_modules,
         )
-    interrupted_pbi_syncs = _run_optional_startup_step(
-        "Power BI sync recovery", _recover_startup_pbi_syncs, default=0
-    )
-    if interrupted_pbi_syncs:
-        logging.getLogger(__name__).warning(
-            "Recovered %d Power BI sync attempt(s) interrupted by restart",
-            interrupted_pbi_syncs,
-        )
     interrupted_scans = _run_optional_startup_step(
         "scan recovery", _recover_startup_scan_runs, default=0
     )
@@ -1001,11 +902,6 @@ def _start_runtime():
             )
         )
     _run_optional_startup_step("local Flow worker start", flows.ensure_local_worker)
-    # Let Pipeline restart reconciliation establish authoritative unknown/
-    # terminal states before queued read-only investigations can observe it.
-    _run_optional_startup_step(
-        "Pipeline restart reconciliation", pipelines.pipeline_tick
-    )
     from app.ai.operations_agent import recover_and_start as recover_ai_runs
     recovered_ai_runs = _run_optional_startup_step(
         "AI investigation recovery", recover_ai_runs, default=0
@@ -1057,7 +953,6 @@ async def lifespan(app):
     from app.ai.operations_agent import shutdown_executor as shutdown_ai_executor
     shutdown_ai_executor()
     auditor_engine.shutdown()
-    pipelines.shutdown_pipeline_executor()
 
 
 app = FastAPI(title="Metronome", version="0.1.0", lifespan=lifespan)
@@ -1088,9 +983,7 @@ app.include_router(archive.router)
 app.include_router(documentation.router)
 app.include_router(email.router)
 app.include_router(email_schedules.router)
-app.include_router(usage.router)
 app.include_router(materialized_views.router)
-app.include_router(recurrences.router)
 from app.routers.flow_recordings import router as flow_recordings_router
 app.include_router(flow_recordings_router)
 app.include_router(flows.router)
@@ -1099,7 +992,6 @@ app.include_router(system_flows_router)
 app.include_router(system_logs_router)
 app.include_router(system_settings_router)
 app.include_router(flow_tasks_router)
-app.include_router(pipelines.router)
 app.include_router(pipeline_insights.router)
 app.include_router(validation_router)
 app.include_router(overview_router)
@@ -1530,19 +1422,6 @@ def _active_update_work(db) -> dict[str, int]:
             "flow_catalog_scans",
             "status IN ('queued','claimed','running')",
         ),
-        "pipeline_runs": (
-            "pipeline_runs",
-            "status NOT IN ('succeeded','failed')",
-        ),
-        "pipeline_notifications": (
-            "pipeline_run_steps",
-            "step_type='notification' AND status IN ('pending','running')",
-        ),
-        # A ``pending`` row records a deferred future retry, not a running
-        # process. It survives the restart and resumes afterward; only a
-        # launched sync must finish before services stop.
-        "pbi_sync_runs": ("pbi_sync_runs", "status='launched'"),
-        "pbi_recurrence_runs": ("pbi_recurrence_runs", "status='running'"),
         # AI investigations are advisory, durable, and recovered after a
         # restart, so they must never keep production code pinned while a local
         # model drains its queue.
@@ -2202,12 +2081,12 @@ def update_refresh_schedule(body: RefreshScheduleRequest, request: Request):
 @app.post("/api/system/refresh-now")
 def run_refresh_now(request: Request):
     """Queue a one-off overall refresh for immediate testing."""
-    from app.scanner.pbi_sync import stop_pbi_sync_processes
+    from app.scanner.control import stop_scanner_work
 
     require_app_access(request)
     if not getattr(_scheduler, "running", False):
         raise HTTPException(status_code=503, detail="Scheduler is not running")
-    stop_result = stop_pbi_sync_processes("Manual refresh now requested.")
+    stop_result = stop_scanner_work("Manual refresh now requested.")
     removed_jobs = []
     for job in list(_scheduler.get_jobs()):
         if job.id.startswith("manual_overall_refresh_"):

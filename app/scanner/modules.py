@@ -17,29 +17,6 @@ from app.scanner.diagnostics import with_diagnostic
 
 MODULE_DEFINITIONS = (
     {
-        "key": "power_bi_metadata",
-        "label": "Power BI metadata",
-        "description": (
-            "Reads report, dataset, refresh-status, and refresh-schedule metadata "
-            "from the configured Power BI workspace. Local report discovery can "
-            "still run when this service sync is unavailable."
-        ),
-        "scans": "Power BI workspace reports, datasets, refresh history, and schedules.",
-        "prerequisites": "A configured Power BI connection; otherwise this module is skipped.",
-        "legacy_component": None,
-    },
-    {
-        "key": "report_catalog",
-        "label": "PBIX / TMDL catalog",
-        "description": (
-            "Discovers PBIX files and TMDL semantic-model exports together, then "
-            "updates reports, tables, measures, visuals, and source expressions."
-        ),
-        "scans": "PBIX and TMDL definitions within four folders of the configured root.",
-        "prerequisites": "The report root must be reachable and contain at least one valid report.",
-        "legacy_component": "core",
-    },
-    {
         "key": "postgres_lineage",
         "label": "PostgreSQL lineage",
         "description": (
@@ -78,12 +55,12 @@ MODULE_DEFINITIONS = (
         "description": (
             "Uses the configured local Qwen model to explain the business purpose "
             "and exact joins, columns, filters, and transformations behind PostgreSQL "
-            "and Power BI lineage connections. Each answer is checked against a "
-            "digest of the SQL or Power Query definition; generic answers are "
+            "lineage connections. Each answer is checked against a "
+            "digest of the SQL definition; generic answers are "
             "retried once with the exact gaps and otherwise replaced by a "
             "definition-derived description."
         ),
-        "scans": "Pipeline dependency edges, SQL/TMDL definitions, schemas, and bounded row evidence.",
+        "scans": "Pipeline dependency edges, SQL definitions, schemas, and bounded row evidence.",
         "prerequisites": "Local AI mode, the Pipeline explanations feature, and read-only PostgreSQL access.",
         "legacy_component": None,
     },
@@ -108,17 +85,6 @@ MODULE_DEFINITIONS = (
         "scans": "Refresh-chain schedules and documentation coverage.",
         "prerequisites": "Uses the currently stored reports and sources.",
         "legacy_component": "governance",
-    },
-    {
-        "key": "usage_metadata",
-        "label": "Usage metadata",
-        "description": (
-            "Imports configured usage CSV exports and synchronizes Power BI usage "
-            "activity, reporting each sub-step separately."
-        ),
-        "scans": "Configured usage files and Power BI activity events.",
-        "prerequisites": "Usage files are optional; Power BI activity requires a configured connection.",
-        "legacy_component": "usage",
     },
 )
 

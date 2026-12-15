@@ -105,7 +105,7 @@ def mock_chat(message: str, context: dict) -> dict:
         scan = context.get("last_scan")
         scan_ago = _time_ago(scan.get("started_at")) if scan else "never"
         lines = ["## Ecosystem Overview\n"]
-        lines.append(f"Tracking **{len(sources)} data sources** across **{len(reports)} Power BI reports**.\n")
+        lines.append(f"Tracking **{len(sources)} data sources** across **{len(reports)} reports**.\n")
         lines.append("| Status | Count |")
         lines.append("|--------|-------|")
         lines.append(f"| Healthy | {len(healthy)} |")

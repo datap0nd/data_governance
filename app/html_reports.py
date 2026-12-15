@@ -586,11 +586,9 @@ def history_line(block: dict | None) -> str:
 # Every HTML report refresh Flow has one row in Reports (``reports.report_kind``
 # 'html', ``reports.refresh_flow_id`` the Flow). The row carries the report's
 # repository and site links, its owner and schedule; its health comes from the
-# Flow's runs and any sources linked to it. The Power BI sync never archives it,
-# and the report scanner never writes a Power BI report over it.
+# Flow's runs and any sources linked to it.
 
 KIND_HTML = "html"
-KIND_POWER_BI = "powerbi"
 
 
 class ReportNameTaken(ValueError):
@@ -624,9 +622,10 @@ def sync_report(db, flow_id: int, *, now: str) -> int | None:
     """Create or update the Reports row of one HTML report refresh Flow.
 
     Returns the report id, or None when the Flow is not an HTML report
-    refresh. Raises ``ReportNameTaken`` when a Power BI report (or another
-    Flow's HTML report) already uses the Flow's name, so the caller can refuse
-    the save instead of merging two reports.
+    refresh. Raises ``ReportNameTaken`` when another Flow's HTML report already
+    uses the Flow's name, so the caller can refuse the save instead of merging
+    two reports. A retired (non-HTML) report of that name is renamed out of the
+    way.
     """
     flow = db.execute(
         """SELECT f.id, f.name, f.html_report_json, f.schedule_type, f.schedule_time,
@@ -643,6 +642,13 @@ def sync_report(db, flow_id: int, *, now: str) -> int | None:
     holder = db.execute(
         "SELECT id, report_kind, refresh_flow_id FROM reports WHERE name=?", (flow["name"],),
     ).fetchone()
+    if holder and holder["report_kind"] != KIND_HTML:
+        # A retired report keeps its row but gives up its name.
+        db.execute(
+            "UPDATE reports SET name=?, archived=1, updated_at=? WHERE id=?",
+            (f"{flow['name']} (retired {holder['id']})", now, holder["id"]),
+        )
+        holder = None
     if holder and (not linked or holder["id"] != linked["id"]):
         orphan = holder["report_kind"] == KIND_HTML and holder["refresh_flow_id"] is None
         if not orphan:

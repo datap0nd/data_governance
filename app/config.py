@@ -59,21 +59,6 @@ def _live_values(env) -> dict:
     These are the values an operator changes on the Settings page. They are
     derived in one place so that start-up and ``refresh`` cannot disagree.
     """
-    # Folder where .pbix reports live (or TMDL exports as fallback). Prefer
-    # bio_path for BI report originals, while keeping the older documented
-    # variables as fallbacks for existing installs.
-    report_root = (
-        env.get("bio_path")
-        or env.get("BIO_PATH")
-        or env.get("DG_TMDL_ROOT")
-        or env.get("DG_REPORTS_PATH")
-        or env.get("DG_DEFAULT_REPORTS_PATH")
-        or "reports"
-    )
-    # A relative reports path is taken from the code folder, wherever the
-    # process was started from.
-    tmdl_root = report_root if os.path.isabs(report_root) else str(BASE_DIR / report_root)
-    pbi_tenant = env.get("DG_PBI_TENANT_ID", "")
     # PostgreSQL credentials for READ-ONLY freshness probing
     # WARNING: These credentials must ONLY be used for SELECT queries.
     # NEVER use them for INSERT, UPDATE, DELETE, DROP, or any write operation.
@@ -81,34 +66,13 @@ def _live_values(env) -> dict:
     pgport = env.get("PGPORT", "") or "5432"
     pgdatabase = env.get("PGDATABASE", "postgres")
     return {
-        "REPORTS_PATH": report_root,
-        "TMDL_ROOT": tmdl_root,
-        # Power BI workspace name for refresh schedule sync
-        "PBI_WORKSPACE": env.get("DG_PBI_WORKSPACE", ""),
-        "PBI_TENANT_ID": pbi_tenant,
-        "PBI_CLIENT_ID": env.get("DG_PBI_CLIENT_ID", ""),
-        "PBI_CLIENT_SECRET": env.get("DG_PBI_CLIENT_SECRET", ""),
-        "PBI_SYNC_WINDOWS_USER": env.get("DG_PBI_SYNC_WINDOWS_USER", env.get("USERNAME", "")),
-        # Headless Power BI sync with a saved Microsoft account (no tenant setup
-        # needed). The default client id is Microsoft's first-party Azure CLI
-        # public application, which is pre-consented in nearly every tenant and
-        # supports the device code flow plus long-lived refresh tokens. Override
-        # only if your tenant blocks it (the Azure PowerShell client
-        # 1950a258-227b-4e31-a9cf-717495945fc2 is a common alternative).
-        "PBI_PUBLIC_CLIENT_ID": env.get("DG_PBI_PUBLIC_CLIENT_ID", "04b07795-8ddb-461a-bbee-02f9e1bf7b46"),
-        "PBI_AUTH_TENANT": env.get("DG_PBI_AUTH_TENANT", pbi_tenant or "organizations"),
-        # Outbound proxy override for login.microsoftonline.com / api.powerbi.com,
-        # e.g. DG_PBI_PROXY=http://proxyhost:8080. When unset, the app uses
+        # Outbound proxy override for the GitHub update check and remote Flow
+        # control, e.g. http://proxyhost:8080. When unset, the app uses
         # HTTPS_PROXY/HTTP_PROXY if present, then asks Windows to evaluate the
         # system proxy settings (including a configured PAC setup script), then
-        # goes direct. A PAC URL itself is NOT a valid value here.
-        "PBI_PROXY": env.get("DG_PBI_PROXY", ""),
-        # Folder containing the exported PBI usage CSV files. The lowercase name
-        # is kept because this app is often configured from Windows environment
-        # variables created by hand.
-        "USAGE_FILES_PATH": (
-            env.get("usage_files_path") or env.get("USAGE_FILES_PATH") or env.get("DG_USAGE_FILES_PATH") or ""
-        ),
+        # goes direct. A PAC URL itself is NOT a valid value here. The settings
+        # file keeps the name this value was first given.
+        "OUTBOUND_PROXY": env.get("DG_PBI_PROXY", ""),
         "PGHOST": pghost,
         "PGPORT": pgport,
         "PGUSER": env.get("PGUSER", ""),
@@ -129,9 +93,7 @@ def _live_values(env) -> dict:
 _live = _live_values(os.environ)
 LIVE_NAMES = tuple(_live)
 
-REPORTS_PATH = _live["REPORTS_PATH"]
-TMDL_ROOT = _live["TMDL_ROOT"]
-
+OUTBOUND_PROXY = _live["OUTBOUND_PROXY"]
 
 # How often to run scheduled scans and checks (in hours)
 SCAN_INTERVAL_HOURS = int(os.environ.get("DG_SCAN_INTERVAL_HOURS", "24"))
@@ -189,46 +151,6 @@ AI_AGENT_MAX_OUTPUT_TOKENS = _bounded_int_env(
 )
 AI_AGENT_TEMPERATURE = _bounded_float_env("DG_AI_AGENT_TEMPERATURE", 1.0, 0.0, 1.5)
 AI_AGENT_TOP_P = _bounded_float_env("DG_AI_AGENT_TOP_P", 0.95, 0.1, 1.0)
-
-PBI_WORKSPACE = _live["PBI_WORKSPACE"]
-PBI_SYNC_HOUR = int(os.environ.get("DG_PBI_SYNC_HOUR", "8"))
-PBI_SYNC_MINUTE = int(os.environ.get("DG_PBI_SYNC_MINUTE", "15"))
-PBI_TENANT_ID = _live["PBI_TENANT_ID"]
-PBI_CLIENT_ID = _live["PBI_CLIENT_ID"]
-PBI_CLIENT_SECRET = _live["PBI_CLIENT_SECRET"]
-PBI_SYNC_WINDOWS_USER = _live["PBI_SYNC_WINDOWS_USER"]
-PBI_PUBLIC_CLIENT_ID = _live["PBI_PUBLIC_CLIENT_ID"]
-PBI_AUTH_TENANT = _live["PBI_AUTH_TENANT"]
-PBI_TOKEN_CACHE_PATH = os.environ.get("DG_PBI_TOKEN_CACHE", str(BASE_DIR / "pbi_token.json"))
-PBI_USAGE_DAYS_BACK = int(os.environ.get("DG_PBI_USAGE_DAYS_BACK", "30"))
-PBI_PROXY = _live["PBI_PROXY"]
-PBI_VISUAL_EXPORT_TIMEOUT_SECONDS = int(os.environ.get("DG_PBI_VISUAL_EXPORT_TIMEOUT_SECONDS", "120"))
-PBI_VISUAL_EXPORT_MAX_ROWS = min(30000, max(1, int(os.environ.get("DG_PBI_VISUAL_EXPORT_MAX_ROWS", "30000"))))
-
-
-def _bool_env(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in ("1", "true", "yes", "y", "on")
-
-
-def _float_env(name: str, default: float) -> float:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default
-
-
-EMAIL_REQUIRE_FRESH_PBI = _bool_env("DG_EMAIL_REQUIRE_FRESH_PBI", True)
-EMAIL_MAX_PBI_SYNC_AGE_HOURS = _float_env("DG_EMAIL_MAX_PBI_SYNC_AGE_HOURS", 24.0)
-EMAIL_PBI_SYNC_GRACE_MINUTES = _float_env("DG_EMAIL_PBI_SYNC_GRACE_MINUTES", 30.0)
-EMAIL_PBI_STALE_RETRY_MINUTES = _float_env("DG_EMAIL_PBI_STALE_RETRY_MINUTES", 30.0)
-
-USAGE_FILES_PATH = _live["USAGE_FILES_PATH"]
 
 # PostgreSQL credentials for READ-ONLY freshness probing
 # WARNING: These credentials must ONLY be used for SELECT queries.

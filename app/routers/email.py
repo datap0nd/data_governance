@@ -6,6 +6,7 @@ the current product surface and scheduled owner emails are alert-only.
 
 import html
 import json
+import logging
 import os
 import platform
 import subprocess
@@ -51,16 +52,10 @@ ACTION_TYPE_LABELS = {
     "stale_source": "Degraded source",
     "outdated_source": "Degraded source",
     "error_source": "Source error",
-    "broken_ref": "Broken reference",
     "changed_query": "Query changed",
-    "refresh_failed": "Refresh failed",
-    "refresh_overdue": "Refresh overdue",
     "task_failed": "Scheduled task failed",
     "script_failed": "Script failed",
-    "schedule_mismatch": "Upstream data is newer",
     "flow_failed": "Flow failed",
-    "pipeline_failed": "Full Pipeline failed",
-    "pbi_reconnect": "Power BI reconnect required",
 }
 
 PRIORITY_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -239,8 +234,7 @@ def _report_link(report: dict | None) -> dict | None:
     return {
         "report_id": report["id"],
         "report_name": report["name"],
-        "powerbi_url": report.get("powerbi_url"),
-        "tmdl_path": report.get("tmdl_path"),
+        "site_url": report.get("site_url"),
     }
 
 
@@ -371,7 +365,7 @@ def _source_max_age_days(source: dict | None) -> str:
 def _report_href(report: dict | None) -> str | None:
     if not report:
         return None
-    return report.get("powerbi_url") or _file_href(report.get("tmdl_path"))
+    return report.get("site_url") or None
 
 
 def _report_cell_html(report: dict | None, fallback_name: str | None = None) -> str:
@@ -527,7 +521,7 @@ def _alert_degraded_since(value: str | None) -> str:
 
 def _alert_artifact(alert: dict) -> tuple[str, str]:
     if alert.get("report_detail") or alert.get("asset_type") == "report":
-        return "Power BI", "powerbi"
+        return "Report", "web"
     source_type = str((alert.get("source_detail") or {}).get("type") or "").casefold()
     if source_type in SQL_SOURCE_TYPES:
         return "SQL", "sql"
@@ -628,15 +622,7 @@ def _current_alert_ai_assessments(action_ids: list[int]) -> dict[int, dict]:
 
 
 def _artifact_mark_html(kind: str) -> str:
-    if kind == "powerbi":
-        mark = (
-            '<span style="display:inline-block;width:3px;height:8px;background:#e2aa13;margin-right:1px;vertical-align:bottom"></span>'
-            '<span style="display:inline-block;width:3px;height:13px;background:#e2aa13;margin-right:1px;vertical-align:bottom"></span>'
-            '<span style="display:inline-block;width:3px;height:18px;background:#e2aa13;vertical-align:bottom"></span>'
-        )
-        background = "#fff8d6"
-        foreground = "#6b5200"
-    elif kind == "excel":
+    if kind == "excel":
         mark, background, foreground = "X", "#217346", "#ffffff"
     elif kind == "sql":
         mark, background, foreground = "SQL", "#e7f3f6", "#176b78"
@@ -681,7 +667,6 @@ def _build_alert_summary(
         alerts,
         key=lambda alert: (
             -(alert.get("triage_score") or 0),
-            -(alert.get("impact_views_30d") or 0),
             -len(alert.get("report_links") or []),
             alert.get("degraded_since") or alert.get("created_at") or "9999",
             alert.get("asset_name") or "",
@@ -744,25 +729,19 @@ def _build_alert_summary(
             return _source_text(alert.get("source_detail"), alert.get("asset_name"))
         return alert.get("asset_name") or "Unknown asset"
 
-    def refresh_error(alert: dict) -> str | None:
-        return alert.get("pbi_refresh_error") or (alert.get("report_detail") or {}).get("pbi_refresh_error")
-
     lines = [
         f"Hi {owner_name},",
         "",
         f"{len(ranked)} active alert{'s' if len(ranked) != 1 else ''} need attention as of {today}.",
-        "They are ordered by views, failure risk, affected reports, and time degraded.",
+        "They are ordered by failure risk, affected reports, and time degraded.",
         "",
-        "Artifact | Issue and name | Degraded since | Views",
+        "Artifact | Issue and name | Degraded since",
     ]
     for alert in ranked:
         artifact_label, _ = _alert_artifact(alert)
         issue_label = ACTION_TYPE_LABELS.get(alert["type"], alert["type"])
         degraded_since = _alert_degraded_since(alert.get("degraded_since") or alert.get("created_at"))
-        views = int(alert.get("impact_views_30d") or 0)
-        lines.append(f"{artifact_label} | {issue_label}: {asset_text(alert)} | {degraded_since} | {views:,}")
-        if refresh_error(alert):
-            lines.append(f"PBI Refresh Error: {refresh_error(alert)}")
+        lines.append(f"{artifact_label} | {issue_label}: {asset_text(alert)} | {degraded_since}")
         assessment_text = ai_assessment_text(alert)
         if assessment_text:
             lines.append(f"{ai_assessment_label(alert)}: {assessment_text}")
@@ -775,22 +754,14 @@ def _build_alert_summary(
     html_parts = [
         '<div style="font-family:Segoe UI,Arial,sans-serif;font-size:13px;line-height:1.45;color:#1f2937;max-width:920px">',
         f"<p>Hi {html.escape(owner_name)},</p>",
-        f"<p><strong>{len(ranked)} active alert{'s' if len(ranked) != 1 else ''} need attention.</strong> They are ordered by views, failure risk, affected reports, and time degraded.</p>",
+        f"<p><strong>{len(ranked)} active alert{'s' if len(ranked) != 1 else ''} need attention.</strong> They are ordered by failure risk, affected reports, and time degraded.</p>",
         '<table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:14px">',
         '<tr style="background:#eef3f2;text-align:left">'
-        + _th("Artifact") + _th("Issue and name") + _th("Degraded since") + _th("Views") + "</tr>",
+        + _th("Artifact") + _th("Issue and name") + _th("Degraded since") + "</tr>",
     ]
     for alert in ranked:
         issue_label = ACTION_TYPE_LABELS.get(alert["type"], alert["type"])
         degraded_since = _alert_degraded_since(alert.get("degraded_since") or alert.get("created_at"))
-        views = int(alert.get("impact_views_30d") or 0)
-        error_html = ""
-        if refresh_error(alert):
-            error_html = (
-                '<div style="margin-top:7px;padding:7px 8px;background:#fff2f1;color:#9f2f2f;'
-                'border:1px solid #efd0ce;word-break:break-word">'
-                f'<strong>PBI Refresh Error:</strong> {html.escape(refresh_error(alert))}</div>'
-            )
         assessment_html = ""
         assessment_text = ai_assessment_text(alert)
         if assessment_text:
@@ -806,7 +777,6 @@ def _build_alert_summary(
         )
         issue_html = (
             f'<strong>{html.escape(issue_label)}</strong><br>{asset_html(alert)}'
-            + error_html
             + assessment_html
             + fallback_action_html
         )
@@ -815,7 +785,6 @@ def _build_alert_summary(
             + _td(_artifact_cell_html(alert), "min-width:105px")
             + _td(issue_html, "min-width:300px")
             + _td(html.escape(degraded_since), "white-space:nowrap")
-            + _td(f"{views:,}", "white-space:nowrap;text-align:right")
             + "</tr>"
         )
     html_parts.extend(["</table>", "<p>Thanks,<br>Metronome</p></div>"])
@@ -898,9 +867,7 @@ def _load_alert_summaries(
         reports = {
             r["id"]: dict(r)
             for r in db.execute(
-                """SELECT id, name, powerbi_url, tmdl_path, pbi_last_refresh_at,
-                          pbi_refresh_status, pbi_refresh_error
-                   FROM reports"""
+                "SELECT id, name, site_url FROM reports WHERE report_kind = 'html'"
             ).fetchall()
         }
         sources = {
@@ -922,10 +889,12 @@ def _load_alert_summaries(
             """).fetchall()
         }
         report_rows = db.execute(
-            """SELECT rt.source_id, r.id, r.name, r.powerbi_url, r.tmdl_path
+            """SELECT rt.source_id, r.id, r.name, r.site_url
                FROM report_tables rt
                JOIN reports r ON r.id = rt.report_id
                WHERE rt.source_id IS NOT NULL
+                 AND r.report_kind = 'html'
+                 AND COALESCE(r.archived, 0) = 0
                ORDER BY r.name"""
         ).fetchall()
         reports_by_source: dict[int, list[dict]] = {}
@@ -977,15 +946,6 @@ def _load_alert_summaries(
 
         if report_id and reports.get(report_id):
             alert["report_detail"] = reports[report_id]
-
-        for detail in alert.get("detail_items") or []:
-            detail_source = sources.get(detail.get("id"))
-            if detail_source:
-                detail["source_detail"] = detail_source
-            link = _source_link(detail_source)
-            if link:
-                link["delta_hours"] = detail.get("delta_hours")
-                source_links.append(link)
 
         dedup_reports = {r["report_id"]: r for r in report_links}
         dedup_sources = {s["source_id"]: s for s in source_links}

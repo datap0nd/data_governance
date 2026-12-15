@@ -2190,6 +2190,9 @@ def init_db():
     # Typed-name sign-ins are cleared once; everyone then picks from Users.
     from app.user_identity import initialize as initialize_user_identity
     initialize_user_identity(conn)
+    # Power BI is retired: its stored reports and alerts leave the live pages once.
+    from app.power_bi_retirement import initialize as retire_power_bi
+    retire_power_bi(conn)
     # Old query-change actions were attached only to a deduplicated source and
     # cannot be mapped reliably to the report table whose M expression changed.
     # Any v2 action has at least one query_versions row, so this cleanup is safe

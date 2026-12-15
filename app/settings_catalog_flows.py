@@ -28,7 +28,6 @@ DOWNLOADS = "Downloads"
 SQL_STEP = "SQL step"
 SCRIPTS = "Scripts and catalogs"
 FLOW_EMAIL = "Attachments and recipients"
-VISUAL_EXPORTS = "Power BI visual exports"
 HTML_REPORTS = "HTML reports"
 VALIDATION = "Data validation"
 KEEPS = " Runs already queued or in progress keep the old value."
@@ -206,14 +205,3 @@ _server("email.flow_attachment_mb", FLOW_EMAIL, "Largest total attachment size",
 _server("email.flow_max_recipients", FLOW_EMAIL, "Most recipients for one Flow email",
         flow_email_delivery.MAX_RECIPIENTS, section="email", minimum=1, maximum=100, unit="addresses",
         help="A Flow cannot be saved with more addresses than this; a Flow saved earlier keeps the ones it has.")
-
-_server("email.visual_export_timeout_seconds", VISUAL_EXPORTS, "Wait for Power BI to return a table", 120,
-        section="email", minimum=10, maximum=1800, unit="seconds", env=("DG_PBI_VISUAL_EXPORT_TIMEOUT_SECONDS",),
-        help="An alert email fails, and its owner is told, when Power BI has not returned the table after this long.")
-_server("email.visual_export_max_rows", VISUAL_EXPORTS, "Most rows read from a table", 30000,
-        section="email", minimum=1, maximum=30000, unit="rows", env=("DG_PBI_VISUAL_EXPORT_MAX_ROWS",),
-        help="Power BI returns at most 30,000 rows, and a table that reaches the limit is treated as cut off.")
-_server("email.visual_export_cut_off", VISUAL_EXPORTS, "When a table is cut off at the row limit", "send",
-        section="email", kind="choice", choices=("send", "hold"),
-        choice_labels=("Send the email with a notice at the top", "Do not send, and report the alert as failed"),
-        help="A cut-off table is missing every row beyond the limit.")
