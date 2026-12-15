@@ -113,9 +113,10 @@ def users_browser():
         elif path == "/api/validation/count":
             payload = {"open": 0}
         elif path == "/api/validation/issues":
-            payload = {"issues": [], "counts": {"open": 0, "wrong": 0, "closed": 0}, "owners": [], "runs_checked": 0}
+            payload = {"issues": [], "counts": {"open": 0, "wrong": 0, "fixed": 0, "invalid": 0, "fixed_recently": 0},
+                       "owners": [], "runs_checked": 0}
         elif path == "/api/overview":
-            payload = {"people": [], "failed_flows": {"count": 0, "flows": []},
+            payload = {"people": [], "failed_flows": {"count": 0, "flows": []}, "reports": [],
                        "objects": {"items": [], "checked_at": None, "up_to_configured": False, "up_to_error": None, "up_to_read_at": None}}
         else:
             state["unexpected"].append((method, path))

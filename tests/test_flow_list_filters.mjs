@@ -127,4 +127,35 @@ assert.equal(dayState.scheduledDaysFrom, '2026-10-30');
 assert.deepEqual(shown, ['list']);
 context._flowRefreshScheduledDays(dayState, '2026-10-30');
 assert.deepEqual(requested, ['/api/flows']);
+
+// The dashboard's failed-Flows number hands over: Last run is Failed for the user shown there,
+// every other filter is cleared, and the list says it is filtered and offers the way back.
+context.location = {hash: ''};
+const ownedFlows = flows.map(flow => ({...flow, owner_person_id: flow.id === 2 ? 9 : null}));
+context.window._flowsState = {flows: ownedFlows, people: [{id: 9, name: 'Ana Costa'}], classification: 'production'};
+context.window._flowFilterMemory = {source: 'GSCM', active: 'active'};
+context._flowShowFailed('all');
+assert.equal(context.location.hash, '#flows');
+assert.equal(stored.get('metronome.flowFilters'), '{"result":"failed"}');
+assert.equal(stored.get('metronome.flowOwner'), 'all');
+assert.equal(context.window._flowOpenMatches, true, 'the list opens every source that holds a failed Flow');
+assert.deepEqual(listed(), [2, 6]);
+html = context._flowListHtml(ownedFlows, [], {});
+assert.match(html, /<option value="failed" selected>Failed/);
+assert.match(html, /Showing <strong>2<\/strong> of 6 production flows/);
+assert.match(html, /id="flow-filters-clear" >/);
+context._flowShowFailed(9);
+assert.equal(stored.get('metronome.flowOwner'), '9');
+assert.deepEqual(listed(), [2], 'one person\'s failed Flows');
+context._flowShowFailed('unassigned');
+assert.deepEqual(listed(), [6], 'the failed Flows nobody owns');
+assert.equal(context.window._flowsReturnView, undefined);
+// A failed report refresh is not in this list: the page is asked for its HTML Reports tab, and the filters stay as they were.
+context.location.hash = '';
+context._flowShowFailed('all', true);
+assert.equal(context.window._flowsReturnView, 'html');
+assert.equal(context.location.hash, '#flows');
+assert.equal(stored.get('metronome.flowOwner'), 'unassigned', 'the list\'s filters are left alone');
+context._flowShowFailed('all');
+assert.equal(context.window._flowsReturnView, undefined, 'a later hand-over to the list does not land on the reports');
 console.log('flow list filter tests passed');

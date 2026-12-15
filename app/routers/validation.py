@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app import flow_folder_access, flow_validation
 from app.local_access import is_local_request
@@ -13,7 +13,9 @@ router = APIRouter(prefix="/api/validation", tags=["data-validation"])
 
 class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    decision: Literal["accept", "wrong", "fixed", "reopen"]
+    decision: Literal["valid", "invalid", "fixed", "reopen"]
+    # Needed for "invalid" (why it is not an issue) and "fixed" (how it was fixed).
+    comment: str | None = Field(default=None, max_length=flow_validation.COMMENT_MAX)
 
 
 def _owner(owner: str | None) -> str | None:
@@ -23,7 +25,7 @@ def _owner(owner: str | None) -> str | None:
 
 
 @router.get("/issues")
-def issues(view: Literal["open", "wrong", "closed"] = "open", owner: str | None = None):
+def issues(view: Literal["open", "wrong", "fixed", "invalid"] = "open", owner: str | None = None):
     flow_validation.ensure_started()
     return flow_validation.listing(view, _owner(owner))
 
@@ -37,9 +39,11 @@ def count(owner: str | None = None):
 def decide(issue_id: int, body: Decision, request: Request):
     actor = getattr(request.state, "actor", None) or "Someone not signed in"
     try:
-        return flow_validation.decide(issue_id, body.decision, actor)
+        return flow_validation.decide(issue_id, body.decision, actor, body.comment)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from None
+    except flow_validation.CommentNeeded as exc:
+        raise HTTPException(400, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
 

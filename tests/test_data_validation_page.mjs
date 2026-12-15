@@ -1,6 +1,8 @@
 // The data issue cards on the dashboard: each card pictures and states what looks
-// wrong, a decision is sent once and the card leaves, a refused decision keeps
-// the card, and the cards follow new issues without moving under a click.
+// wrong; "Valid issue" sends it to To fix, "Invalid issue" and "Fixed" are taken
+// with a few words; a decision is sent once and the card leaves, a refused one
+// keeps the card and what was written, and the cards follow new issues without
+// moving under a click or under a comment being written.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -27,10 +29,11 @@ function node(extra = {}) {
 const elements = {};
 for (const id of ['dv-list', 'dv-tabs', 'dv-notice', 'nav-validation-count']) elements[id] = node();
 const pageNode = node();
+const cards = {};
 const documentStub = {
     hidden: false, activeElement: null,
     getElementById: id => elements[id] || null,
-    querySelector: selector => selector === '.dv-page' ? pageNode : null,
+    querySelector: selector => selector === '.dv-page' ? pageNode : cards[(selector.match(/^\.dv-issue\[data-id="(\d+)"\]$/) || [])[1]] || null,
     addEventListener() {},
 };
 const context = {
@@ -45,7 +48,7 @@ const context = {
 vm.createContext(context);
 vm.runInContext(read('data_validation.js'), context);
 const page = context.window.DataValidation;
-const {issueHtml, reasonHtml, visualHtml, time, state} = page._test;
+const {issueHtml, reasonHtml, visualHtml, invalidText, time, state} = page._test;
 
 const issue = (id, extra = {}) => ({
     id, flow_id: id, flow_name: `Flow ${id}`, owner_name: 'Ana Costa', run_id: 40 + id, status: 'open', seen_count: 1,
@@ -54,21 +57,37 @@ const issue = (id, extra = {}) => ({
     folders: [{label: 'Downloads', path: '\\\\share\\Flows\\Sales\\runs\\current'}],
     query: {database: 'analytics', table: 'staging.sales_raw', text: 'SELECT COUNT(*) AS rows FROM "staging"."sales_raw";'}, ...extra,
 });
-const listing = (issues, counts = {}) => ({issues, counts: {open: issues.length, wrong: 0, closed: 0, ...counts},
+const listing = (issues, counts = {}) => ({issues, counts: {open: issues.length, wrong: 0, fixed: 0, invalid: 0, fixed_recently: 0, ...counts},
     owners: [{id: 1, name: 'Ana Costa', open: issues.length}, {id: null, name: null, open: 0}], runs_checked: 12});
 
 // A card stand-in that the click handler can act on.
 function card(id) {
-    const error = node(), buttons = [node(), node()];
-    const self = node({dataset: {id: String(id)}, error, buttons,
-        querySelector: selector => selector === '.dv-error' ? error : null,
-        querySelectorAll: () => buttons});
+    const error = node(), buttons = [node(), node()], textarea = node({value: '', focused: 0, focus() { this.focused += 1; }});
+    buttons[0].focus = () => {};
+    const self = node({dataset: {id: String(id)}, error, buttons, textarea, outerHTML: '',
+        querySelector: selector => selector === '.dv-error' ? error : selector === 'textarea' ? textarea
+            : selector === '[data-decision]' ? buttons[0] : null,
+        querySelectorAll: () => [...buttons, textarea]});
     self.classList.owner = self;
+    cards[id] = self;
     return self;
 }
+// The comment form of a card, as the submit and input handlers meet it.
+const form = (cardNode, decision) => ({dataset: {ask: decision}, querySelector: selector => selector === 'textarea' ? cardNode.textarea : null,
+    closest: selector => selector === '.dv-issue' ? cardNode : null});
+const write = (cardNode, decision, text) => {
+    cardNode.textarea.value = text;
+    pageNode.listeners.input({target: {value: text, closest: selector => selector === '.dv-ask' ? form(cardNode, decision) : null}});
+};
+const submit = (cardNode, decision) => {
+    let prevented = false;
+    pageNode.listeners.submit({preventDefault() { prevented = true; }, target: {closest: selector => selector === '.dv-ask' ? form(cardNode, decision) : null}});
+    assert.ok(prevented, 'the form never leaves the page');
+};
 const click = (cardNode, what) => pageNode.listeners.click({target: {
     id: what.id || '',
     closest: selector => selector === '.dv-issue' ? cardNode
+        : selector === '[data-cancel]' && what.cancel ? {}
         : selector === '[data-decision]' && what.decision ? {dataset: {decision: what.decision}}
         : selector === '[data-view]' && what.view ? {dataset: {view: what.view}}
         : selector === '[data-folder]' && what.folder !== undefined ? {dataset: {folder: String(what.folder)}}
@@ -84,7 +103,9 @@ assert.match(html, /<mark>sales_W17\.csv is 100 KB<\/mark>\. The other 49 downlo
 assert.match(html, /class="dv-chip" data-folder="0" title="\\\\share\\Flows\\Sales\\runs\\current">Downloads</, 'a folder is one button named for what it holds');
 assert.match(html, /class="dv-chip" href="\/flow-runs\/47"[^>]*>Run log</);
 assert.match(html, /data-copy-query title="SELECT COUNT\(\*\) AS rows FROM &quot;staging&quot;\.&quot;sales_raw&quot;;">Copy SQL · staging\.sales_raw</);
-assert.match(html, /class="dv-buttons"><button[^>]*data-decision="wrong">Wrong<.*data-decision="accept">Accept</s, 'no on the left, yes on the right');
+assert.match(html, /class="dv-buttons"><button[^>]*class="dv-no" data-decision="invalid">Invalid issue<.*class="dv-yes" data-decision="valid">Valid issue</s,
+    'the check was wrong on the left, a real issue on the right');
+assert.doesNotMatch(html, /dv-ask|dv-comment|dv-decided/, 'nothing to write and nothing decided on a card still to review');
 assert.doesNotMatch(issueHtml(issue(8, {query: null})), /data-copy-query/, 'no query button for a Flow that loads no table');
 assert.match(issueHtml(issue(9, {owner_name: null, seen_count: 3})), /No owner · 14 Dec, 09:12 · 3 runs/);
 
@@ -113,10 +134,23 @@ assert.equal(reasonHtml({reason: 'x <i>y</i> z', mark: '<i>y</i>'}), 'x <mark>&l
 assert.equal(time('2026-12-14T20:30:00'), '15 Dec, 00:30', 'stored UTC is shown in Dubai time');
 assert.equal(time(''), '');
 const wrong = issueHtml(issue(3, {status: 'wrong', decided_by: 'Omar Haddad', decided_at: '2026-12-14T06:00:00'}));
-assert.match(wrong, /Wrong · Omar Haddad · 14 Dec, 10:00/);
+assert.match(wrong, /Valid issue · Omar Haddad · 14 Dec, 10:00/);
 assert.match(wrong, /data-decision="reopen">Back to review<.*data-decision="fixed">Fixed</s);
-assert.doesNotMatch(wrong, /data-decision="accept"|data-decision="wrong"/);
-assert.match(issueHtml(issue(4, {status: 'accepted', decided_by: 'Ana Costa', decided_at: '2026-12-14T06:00:00'})), /Accepted · Ana Costa.*data-decision="reopen">Reopen</s);
+assert.doesNotMatch(wrong, /data-decision="invalid"|data-decision="valid"/);
+assert.match(wrong, /data-folder="0".*Run log.*data-copy-query/s, 'a card to fix keeps the folder, the run log and the query to work with');
+const invalid = issueHtml(issue(4, {status: 'accepted', decided_by: 'Ana Costa', decided_at: '2026-12-14T06:00:00', comment: 'Week 17 is a <short> week'}));
+assert.match(invalid, /Invalid issue · Ana Costa · 14 Dec, 10:00<\/div><p class="dv-comment">Week 17 is a &lt;short&gt; week<\/p>.*data-decision="reopen">Reopen</s,
+    'an invalid detection shows why a person said so');
+const fixed = issueHtml(issue(6, {status: 'fixed', decided_by: 'Ana Costa', decided_at: '2026-12-14T06:00:00', comment: 'Downloaded week 17 again', fixed_run_id: 52}));
+assert.match(fixed, /Fixed · Ana Costa · 14 Dec, 10:00 · clean in <a href="\/flow-runs\/52"[^>]*>run 52<\/a><\/div><p class="dv-comment">Downloaded week 17 again<\/p>/,
+    'a fixed issue shows how, and the run that no longer showed it');
+assert.equal(invalidText([issue(4, {check: 'small_file', comment: 'Week 17 is a short week', decided_by: 'Ana Costa', decided_at: '2026-12-14T06:00:00'}),
+                          issue(5, {check: 'row_drop', title: 'Far fewer rows', reason: '12,408 rows; usually 480,000 to 510,000.', comment: ''})]),
+    'Suspiciously small download | Flow 4 | check: small_file | run 44, 14 Dec, 09:12\n'
+    + 'Detected: sales_W17.csv is 100 KB. The other 49 downloads in this run are 200 MB.\n'
+    + 'Why invalid: Week 17 is a short week (Ana Costa, 14 Dec, 10:00)\n\n'
+    + 'Far fewer rows | Flow 5 | check: row_drop | run 45, 14 Dec, 09:12\nDetected: 12,408 rows; usually 480,000 to 510,000.\nWhy invalid: (no comment)',
+    'the invalid detections as text: what the check said and why a person disagreed');
 
 // --- Opening the page ---------------------------------------------------------------
 
@@ -150,24 +184,26 @@ assert.match(pageHtml, /<div class="dv-grid"><article class="dv-issue" data-id="
 assert.equal(page.owner(), '1', 'the cards open on the Flows of the person using this browser');
 assert.doesNotMatch(pageHtml, /<select/, 'the Owner box is the dashboard\'s, not a second one here');
 assert.match(pageHtml, /aria-selected="true" data-view="open">To review <span class="dv-count">2<\/span>/);
-assert.match(pageHtml, /data-view="wrong">Wrong <span class="dv-count">1<\/span>/);
+assert.match(pageHtml, /data-view="wrong">To fix <span class="dv-count">1<\/span>.*data-view="fixed">Fixed<\/button>.*data-view="invalid">Invalid<\/button>/s,
+    'what waits is counted; what is closed is not');
 let changes = 0;
 page.bind(() => { changes += 1; });
-assert.deepEqual(JSON.parse(JSON.stringify(page.counts())), {open: 2, wrong: 1, closed: 0});
+assert.deepEqual(JSON.parse(JSON.stringify(page.counts())), {open: 2, wrong: 1, fixed: 0, invalid: 0, fixed_recently: 0});
 assert.equal(elements['nav-validation-count'].textContent, '2');
 assert.equal(elements['nav-validation-count'].hidden, false);
 assert.deepEqual(timers.filter(Boolean).map(timer => timer.delay), [30000], 'the list is asked for again every 30 seconds');
 
-// --- Accept: one request, the card leaves, Undo is offered -------------------------------
+// --- Valid issue: one request, the card leaves for To fix, Undo is offered -----------------
 
 const first = card(1);
-click(first, {decision: 'accept'});
-click(first, {decision: 'accept'});
-click(first, {decision: 'wrong'});
+click(first, {decision: 'valid'});
+click(first, {decision: 'valid'});
+click(first, {decision: 'invalid'});
 assert.equal(requests.length, 1, 'three quick clicks on one card send one decision');
+assert.equal(state.asking, null, 'and no comment is asked for on a card whose decision is on its way');
 assert.ok(first.classes.has('dv-leaving') && first.buttons.every(button => button.disabled), 'the card dims and its buttons lock at once');
 const sent = take('POST', '/api/validation/issues/1/decision');
-assert.deepEqual(JSON.parse(JSON.stringify(sent.body)), {decision: 'accept'});
+assert.deepEqual(JSON.parse(JSON.stringify(sent.body)), {decision: 'valid'});
 
 // While that decision is on its way, the 30-second reload does not redraw the list.
 elements['dv-list'].innerHTML = 'as drawn';
@@ -177,10 +213,11 @@ assert.equal(requests.filter(item => item.method === 'GET').length, 0, 'no reloa
 
 sent.resolve({});
 await settle();
-take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(2)], {wrong: 1, closed: 1}));
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(2)], {wrong: 2}));
 await settle();
-assert.match(elements['dv-notice'].innerHTML, /^Accepted: Suspiciously small download · Flow 1 <button[^>]*id="dv-undo">Undo<\/button>$/);
-assert.doesNotMatch(elements['dv-list'].innerHTML, /data-id="1"/, 'the accepted card is gone');
+assert.match(elements['dv-notice'].innerHTML, /^Valid issue, now in To fix: Suspiciously small download · Flow 1 <button[^>]*id="dv-undo">Undo<\/button>$/);
+assert.doesNotMatch(elements['dv-list'].innerHTML, /data-id="1"/, 'the card has left To review');
+assert.match(elements['dv-tabs'].innerHTML, /To fix <span class="dv-count">2</);
 assert.ok(changes >= 1, 'the dashboard is told that the counts moved');
 assert.match(elements['dv-list'].innerHTML, /data-id="2"/);
 assert.equal(elements['nav-validation-count'].textContent, '1');
@@ -194,23 +231,97 @@ requests.length = 0;
 // --- A refused decision keeps the card and says why ------------------------------------
 
 const second = card(2);
-click(second, {decision: 'wrong'});
+click(second, {decision: 'valid'});
 take('POST', '/api/validation/issues/2/decision').reject(new Error('Ana Costa already decided this one. Reload the list.'));
 await settle();
 assert.equal(second.error.textContent, 'Not saved. Ana Costa already decided this one. Reload the list.');
 assert.ok(!second.classes.has('dv-leaving') && second.buttons.every(button => !button.disabled), 'the card is usable again');
 assert.equal(requests.length, 0, 'nothing is reloaded after a refusal');
 
+// --- Invalid issue: a few words are asked for, and are required ---------------------------
+
+click(second, {decision: 'invalid'});
+assert.equal(requests.length, 0, 'nothing is sent until the reason is written');
+assert.match(second.outerHTML, /<form class="dv-ask" data-ask="invalid" novalidate>\s*<label for="dv-ask-2">Why is this not an issue\?<\/label>\s*<textarea id="dv-ask-2"[^>]*maxlength="1000"[^>]*><\/textarea>/,
+    'the buttons give way to one question and a box to answer it');
+assert.match(second.outerHTML, /data-cancel>Cancel<\/button><button type="submit"[^>]*>Mark invalid</);
+assert.doesNotMatch(second.outerHTML, /class="dv-buttons"/);
+assert.equal(second.textarea.focused, 1, 'the box is ready to type in');
+
+write(second, 'invalid', 'no');
+submit(second, 'invalid');
+assert.equal(second.error.textContent, 'Say in a few words why this is not an issue.');
+assert.equal(requests.length, 0, 'two letters are not a reason: nothing is sent');
+
+// While the words are written the list is not redrawn, and a redraw that has to happen keeps them.
+write(second, 'invalid', '  Week 17 is a\n short   week ');
+elements['dv-list'].innerHTML = 'as written in';
+timers.findLast(timer => timer && timer.delay === 30000).fn();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(8), issue(2)], {wrong: 2}));
+await settle();
+assert.equal(elements['dv-list'].innerHTML, 'as written in', 'a new issue does not move the card being answered');
+assert.match(page._test.listHtml(state.data), /<textarea id="dv-ask-2"[^>]*>  Week 17 is a\n short   week <\/textarea>/, 'what was typed is drawn again with the card');
+
+submit(second, 'invalid');
+const reasoned = take('POST', '/api/validation/issues/2/decision');
+assert.deepEqual(JSON.parse(JSON.stringify(reasoned.body)), {decision: 'invalid', comment: 'Week 17 is a short week'}, 'sent once, as one tidy line');
+assert.ok(second.textarea.disabled, 'the box locks while it is saved');
+submit(second, 'invalid');
+assert.equal(requests.length, 0, 'a second Enter sends nothing more');
+reasoned.reject(new Error('The server is restarting.'));
+await settle();
+assert.equal(second.error.textContent, 'Not saved. The server is restarting.');
+assert.ok(!second.textarea.disabled && state.asking.text.includes('Week 17'), 'the words are still there to send again');
+submit(second, 'invalid');
+take('POST', '/api/validation/issues/2/decision').resolve({});
+await settle();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(8), issue(2)], {wrong: 2}));
+await settle();
+assert.equal(state.asking, null);
+assert.match(elements['dv-notice'].innerHTML, /^Marked invalid: Suspiciously small download · Flow 2 <button/);
+
+// Cancel puts the buttons back and sends nothing; a card decided elsewhere takes its unfinished comment with it.
+const eighth = card(8);
+click(eighth, {decision: 'invalid'});
+assert.equal(state.asking.id, 8);
+click(eighth, {cancel: true});
+assert.equal(state.asking, null);
+assert.match(eighth.outerHTML, /class="dv-buttons"/);
+assert.equal(requests.length, 0);
+// Something arrives while the words are written and is held back; after Cancel the very next read draws it,
+// even though that read brings nothing newer.
+click(eighth, {decision: 'invalid'});
+elements['dv-list'].innerHTML = 'held back';
+timers.findLast(timer => timer && timer.delay === 30000).fn();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(11, {flow_name: 'Arrived meanwhile'}), issue(8), issue(2)], {wrong: 2}));
+await settle();
+assert.equal(elements['dv-list'].innerHTML, 'held back');
+click(eighth, {cancel: true});
+timers.findLast(timer => timer && timer.delay === 30000).fn();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(11, {flow_name: 'Arrived meanwhile'}), issue(8), issue(2)], {wrong: 2}));
+await settle();
+assert.match(elements['dv-list'].innerHTML, /Arrived meanwhile/, 'what was held back is drawn once the comment is put away');
+timers.findLast(timer => timer && timer.delay === 30000).fn();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(8), issue(2)], {wrong: 2}));
+await settle();
+click(eighth, {decision: 'invalid'});
+timers.findLast(timer => timer && timer.delay === 30000).fn();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(2)], {wrong: 2}));
+await settle();
+assert.equal(state.asking, null, 'the card is gone, and so is the question');
+assert.match(elements['dv-list'].innerHTML, /data-id="2"/);
+assert.doesNotMatch(elements['dv-list'].innerHTML, /data-id="8"|dv-ask/);
+
 // --- The list follows new issues, and is only redrawn when it changed ---------------------
 
 const again = timers.findLast(timer => timer && timer.delay === 30000);
 elements['dv-list'].innerHTML = 'untouched';
 again.fn();
-take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(2)], {wrong: 1, closed: 1}));
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(2)], {wrong: 2}));
 await settle();
 assert.equal(elements['dv-list'].innerHTML, 'untouched', 'the same list is not drawn again');
 timers.findLast(timer => timer && timer.delay === 30000).fn();
-take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(5, {flow_name: 'New run'}), issue(2)], {wrong: 1, closed: 1}));
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(5, {flow_name: 'New run'}), issue(2)], {wrong: 2}));
 await settle();
 assert.match(elements['dv-list'].innerHTML, /New run/, 'an issue from a run that just ended appears');
 assert.equal(elements['nav-validation-count'].textContent, '2');
@@ -230,11 +341,52 @@ documentStub.hidden = false;
 
 // --- Tabs, owner filter, folder and query ------------------------------------------------
 
+// --- To fix: Fixed needs how, and a run of the Flow that no longer shows it ----------------
+
 click(null, {view: 'wrong'});
-take('GET', '/api/validation/issues?view=wrong&owner=1').resolve(listing([], {open: 2, wrong: 0}));
+take('GET', '/api/validation/issues?view=wrong&owner=1').resolve(listing([issue(1, {status: 'wrong', decided_by: 'Ana Costa', decided_at: '2026-12-14T06:00:00'})], {open: 2, wrong: 1}));
 await settle();
-assert.match(elements['dv-list'].innerHTML, /Nothing is marked wrong\./);
 assert.match(elements['dv-tabs'].innerHTML, /aria-selected="true" data-view="wrong"/);
+const fixing = card(1);
+click(fixing, {decision: 'fixed'});
+assert.match(fixing.outerHTML, /data-ask="fixed"[^>]*>\s*<label for="dv-ask-1">How did you fix it\?<\/label>.*>Mark fixed</s);
+write(fixing, 'fixed', 'Downloaded week 17 again and reran');
+submit(fixing, 'fixed');
+const fix = take('POST', '/api/validation/issues/1/decision');
+assert.deepEqual(JSON.parse(JSON.stringify(fix.body)), {decision: 'fixed', comment: 'Downloaded week 17 again and reran'});
+fix.reject(new Error('No run of this Flow has been checked since run 41, which shows this. Run the Flow again, then mark it fixed.'));
+await settle();
+assert.equal(fixing.error.textContent, 'Not saved. No run of this Flow has been checked since run 41, which shows this. Run the Flow again, then mark it fixed.',
+    'Fixed is not a way to empty the list: the card says what has to happen first');
+assert.equal(state.asking.text, 'Downloaded week 17 again and reran', 'and keeps what was written for after the rerun');
+submit(fixing, 'fixed');
+take('POST', '/api/validation/issues/1/decision').resolve({});
+await settle();
+take('GET', '/api/validation/issues?view=wrong&owner=1').resolve(listing([], {open: 2, wrong: 0, fixed: 1, fixed_recently: 1}));
+await settle();
+assert.match(elements['dv-notice'].innerHTML, /^Marked fixed: Suspiciously small download · Flow 1 <button/);
+assert.match(elements['dv-list'].innerHTML, /Nothing to fix\./);
+assert.equal(page.counts().fixed_recently, 1, 'the dashboard\'s "fixed in the last 24 hours" has it');
+
+// --- Invalid: every bad detection with its reason, to copy in one go -----------------------
+
+click(null, {view: 'invalid'});
+take('GET', '/api/validation/issues?view=invalid&owner=1').resolve(listing(
+    [issue(2, {status: 'accepted', check: 'small_file', comment: 'Week 17 is a short week', decided_by: 'Ana Costa', decided_at: '2026-12-14T06:00:00'})], {open: 2, invalid: 1}));
+await settle();
+assert.match(elements['dv-list'].innerHTML, /^<div class="dv-tools"><button[^>]*id="dv-copy-invalid">Copy all with comments<\/button><\/div><div class="dv-grid">/);
+click(null, {id: 'dv-copy-invalid'});
+await settle();
+assert.match(stored.clipboard, /^Suspiciously small download \| Flow 2 \| check: small_file \| run 42.*\nDetected: .*\nWhy invalid: Week 17 is a short week \(Ana Costa, 14 Dec, 10:00\)$/);
+assert.equal(toasts.at(-1), '1 invalid detection copied.');
+click(null, {view: 'fixed'});
+take('GET', '/api/validation/issues?view=fixed&owner=1').resolve(listing([], {open: 2}));
+await settle();
+assert.match(elements['dv-list'].innerHTML, /Nothing has been marked fixed yet\./);
+assert.doesNotMatch(elements['dv-list'].innerHTML, /dv-copy-invalid/, 'the copy button belongs to the Invalid tab');
+click(null, {view: 'wrong'});
+take('GET', '/api/validation/issues?view=wrong&owner=1').resolve(listing([], {open: 2}));
+await settle();
 
 page.setOwner('all');
 assert.equal(stored['dashboard-owner'], 'all', 'the owner choice holds while the tab stays open');

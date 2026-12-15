@@ -20,7 +20,7 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from app import flow_validation, freshness, settings_registry
+from app import flow_validation, freshness, html_reports, settings_registry
 from app.database import get_db
 
 logger = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ def _utc(value) -> str | None:
 def failed_flows(db) -> dict:
     """Production Flows whose most recent finished run failed. Remote tests do not count."""
     rows = db.execute(
-        """SELECT f.id, f.name, r.finished_at, f.owner_person_id AS owner_id, p.name AS owner_name
+        """SELECT f.id, f.name, r.finished_at, f.owner_person_id AS owner_id, p.name AS owner_name, f.html_report_json
              FROM flows f
              JOIN flow_runs r ON r.id=(
                   SELECT id FROM flow_runs
@@ -65,7 +65,9 @@ def failed_flows(db) -> dict:
     ).fetchall()
     return {"count": len(rows), "flows": [
         {"id": row["id"], "name": row["name"], "owner_id": row["owner_id"], "owner_name": row["owner_name"],
-         "failed_at": _utc(row["finished_at"])}
+         "failed_at": _utc(row["finished_at"]),
+         # A report refresh is listed under Flows > HTML Reports, not in the Flows list.
+         "html_report": html_reports.saved_config(row["html_report_json"]) is not None}
         for row in rows]}
 
 
@@ -283,20 +285,34 @@ def _key(name: str) -> str:
     return str(name).replace('"', "").strip().casefold()
 
 
-def _owners(db, flows) -> dict[int, set[int]]:
-    """Who each PostgreSQL relation belongs to, by source id.
+def _spread(reads: dict[int, set[int]], held: dict[int, set[int]]) -> None:
+    """Give every relation what the relations it reads hold, however many views lie between."""
+    changed = True
+    while changed:
+        changed = False
+        for source, below in reads.items():
+            gained = set().union(*(held[item] for item in below)) - held[source]
+            if gained:
+                held[source] |= gained
+                changed = True
 
-    A table belongs to the owner of every Flow that loads it. A view belongs to
-    the owners of what it is built on, through plain and materialized views
-    alike, and to the owner of a Flow that refreshes it. An owner named on the
-    Sources page counts as well. Every scanned relation takes part, so a plain
-    view between a table and a materialized view passes the owners on.
+
+def _lineage(db, flows) -> tuple[dict[int, set[int]], dict[int, set[int]]]:
+    """Per scanned PostgreSQL relation, by source id: who it belongs to, and the Flows behind it.
+
+    The Flows behind a table are the production Flows that load it; behind a
+    view, those behind everything it is built on, through plain and
+    materialized views alike. A relation belongs to the owners of those Flows,
+    to the owner of a Flow that refreshes it, and to an owner named on the
+    Sources page. Every scanned relation takes part, so a plain view between a
+    table and a materialized view passes both on.
     """
     people = {str(row["name"]).strip().casefold(): row["id"] for row in db.execute("SELECT id, name FROM people")}
     relations = db.execute(
         """SELECT s.id AS source_id, s.owner AS named_owner, i.database_name, i.schema_name, i.relation_name
              FROM sources s JOIN source_postgres_identities i ON i.source_id=s.id""").fetchall()
     owners: dict[int, set[int]] = {row["source_id"]: set() for row in relations}
+    behind: dict[int, set[int]] = {row["source_id"]: set() for row in relations}
     by_relation: dict[tuple, list[int]] = {}
     for row in relations:
         by_relation.setdefault(
@@ -305,14 +321,14 @@ def _owners(db, flows) -> dict[int, set[int]]:
         if named:
             owners[row["source_id"]].add(named)
     for flow in flows:
-        if not flow["owner_person_id"]:
-            continue
         loads = set(by_relation.get(
             (_key(flow["sql_database"] or ""), _key(flow["sql_schema"] or ""), _key(flow["sql_table"] or "")), ()))
         if flow["sql_target_source_id"] in owners:
             loads.add(flow["sql_target_source_id"])
         for source in loads:
-            owners[source].add(flow["owner_person_id"])
+            behind[source].add(flow["id"])
+            if flow["owner_person_id"]:
+                owners[source].add(flow["owner_person_id"])
     for row in db.execute(
             """SELECT DISTINCT v.database_name, v.schema_name, v.view_name, f.owner_person_id
                  FROM flow_run_view_refreshes v
@@ -324,19 +340,57 @@ def _owners(db, flows) -> dict[int, set[int]]:
     for row in db.execute("SELECT source_id, depends_on_id FROM source_dependencies"):
         if row["source_id"] in owners and row["depends_on_id"] in owners:
             reads.setdefault(row["source_id"], set()).add(row["depends_on_id"])
-    # A view takes the owners of everything it reads, however many views lie between.
-    changed = True
-    while changed:
-        changed = False
-        for source, below in reads.items():
-            gained = set().union(*(owners[item] for item in below)) - owners[source]
-            if gained:
-                owners[source] |= gained
-                changed = True
-    return owners
+    _spread(reads, owners)
+    _spread(reads, behind)
+    return owners, behind
 
 
-def objects(db) -> list[dict]:
+def _flow_states(db) -> dict[int, dict]:
+    """Per production Flow that needs someone: its name, whether its last run failed, its issues."""
+    states: dict[int, dict] = {}
+
+    def state(flow_id, name, owner_id):
+        return states.setdefault(flow_id, {"name": name, "owner_id": owner_id, "failed": False, "html_report": False,
+                                           "review": 0, "fix": 0})
+
+    for item in failed_flows(db)["flows"]:
+        state(item["id"], item["name"], item["owner_id"]).update(failed=True, html_report=item["html_report"])
+    for row in db.execute(
+            """SELECT i.flow_id, f.name, f.owner_person_id, SUM(i.status=?) AS review, SUM(i.status=?) AS fix
+                 FROM flow_validation_issues i JOIN flows f ON f.id=i.flow_id
+                WHERE i.status IN (?, ?) GROUP BY i.flow_id""",
+            (flow_validation.OPEN, flow_validation.WRONG, flow_validation.OPEN, flow_validation.WRONG)):
+        entry = state(row["flow_id"], row["name"], row["owner_person_id"])
+        entry["review"], entry["fix"] = int(row["review"] or 0), int(row["fix"] or 0)
+    return states
+
+
+def _attention(flow_ids, states: dict[int, dict]) -> list[dict]:
+    """Why something needs a person: each Flow behind it that failed or has data issues."""
+    reasons = []
+    for flow_id in sorted(flow_ids, key=lambda item: (states.get(item, {}).get("name", "").casefold(), item)):
+        entry = states.get(flow_id)
+        if entry is None:
+            continue
+        named = {"flow_id": flow_id, "flow_name": entry["name"], "owner_id": entry["owner_id"]}
+        if entry["failed"]:
+            reasons.append({"kind": "failed", "html_report": entry["html_report"], **named})
+        if entry["review"]:
+            reasons.append({"kind": "review", "count": entry["review"], **named})
+        if entry["fix"]:
+            reasons.append({"kind": "fix", "count": entry["fix"], **named})
+    return reasons
+
+
+def flows_loading(db) -> list:
+    """The production Flows that load a table through their SQL step."""
+    return db.execute(
+        """SELECT id, name, owner_person_id, sql_target_source_id, sql_database, sql_schema, sql_table
+             FROM flows WHERE sql_handoff_enabled=1 AND classification='production' ORDER BY id"""
+    ).fetchall()
+
+
+def objects(db, lineage=None, states=None) -> list[dict]:
     """Every table and materialized view the scans know, with its Flow, its owners and what Metronome saw last."""
     rows = db.execute(
         """SELECT s.id AS source_id,
@@ -350,10 +404,7 @@ def objects(db) -> list[dict]:
             WHERE COALESCE(s.archived, 0)=0 AND i.relation_kind IN ('table', 'materialized_view')
             ORDER BY i.database_name, i.schema_name, i.relation_name"""
     ).fetchall()
-    flows = db.execute(
-        """SELECT id, name, owner_person_id, sql_target_source_id, sql_database, sql_schema, sql_table
-             FROM flows WHERE sql_handoff_enabled=1 AND classification='production' ORDER BY id"""
-    ).fetchall()
+    flows = flows_loading(db)
     by_source = {row["sql_target_source_id"]: row for row in reversed(flows) if row["sql_target_source_id"]}
     by_name = {(_key(row["sql_database"] or ""), _key(row["sql_schema"] or ""), _key(row["sql_table"] or "")): row
                for row in reversed(flows)}
@@ -368,7 +419,8 @@ def objects(db) -> list[dict]:
         return by_source.get(row["source_id"]) or by_name.get(
             (_key(row["database_name"]), _key(row["schema_name"]), _key(row["relation_name"])))
 
-    owners = _owners(db, flows)
+    owners, behind = lineage or _lineage(db, flows)
+    states = _flow_states(db) if states is None else states
     matched, items = set(), []
     for row in rows:
         database, schema, relation = row["database_name"], row["schema_name"], row["relation_name"]
@@ -390,20 +442,64 @@ def objects(db) -> list[dict]:
             "flow_failed": bool(flow and flow["id"] in failed),
             "issues": int(issues.get(flow["id"], 0)) if flow else 0,
             "owner_ids": sorted(owners.get(row["source_id"], ())),
+            "source_id": row["source_id"],
+            "attention": _attention(behind.get(row["source_id"], ()), states),
         })
     # What the script names and no scan has listed is still shown, so nothing it returns is hidden.
     for key, row in sorted(up_to.items()):
         if key not in matched:
             items.append({"name": row["name"], "database": None, "kind": "other", "last_refreshed": None,
                           "refreshed_from": None, "data_up_to": row["up_to"], "flow_id": None, "flow_name": None,
-                          "flow_failed": False, "issues": 0, "owner_ids": []})
+                          "flow_failed": False, "issues": 0, "owner_ids": [], "source_id": None, "attention": []})
     return items
+
+
+def reports(db, items: list[dict], behind: dict[int, set[int]], states: dict[int, dict]) -> list[dict]:
+    """Every HTML report with what it reads: its last published refresh, how far its data goes, and
+    each Flow behind it that needs someone."""
+    listed = {item["source_id"]: item for item in items if item["source_id"] is not None}
+    reads: dict[int, list[int]] = {}
+    for row in db.execute("SELECT report_id, source_id FROM report_tables WHERE source_id IS NOT NULL"):
+        reads.setdefault(row["report_id"], []).append(row["source_id"])
+    refreshes = html_reports.report_refreshes(db)
+    found = []
+    for row in db.execute(
+            """SELECT r.id, r.name, f.id AS flow_id, f.name AS flow_name, f.owner_person_id
+                 FROM reports r JOIN flows f ON f.id=r.refresh_flow_id
+                WHERE r.report_kind=? AND COALESCE(r.archived, 0)=0 ORDER BY r.name COLLATE NOCASE""",
+            (html_reports.KIND_HTML,)):
+        refresh = refreshes.get(row["id"]) or {}
+        sources = reads.get(row["id"], [])
+        flows_behind = set().union(*(behind.get(source, set()) for source in sources)) if sources else set()
+        attention = _attention(flows_behind | {row["flow_id"]}, states)
+        # Its own refresh failing comes first, whichever of the two records says so.
+        others = [reason for reason in attention
+                  if not (reason["kind"] == "failed" and reason["flow_id"] == row["flow_id"])]
+        if refresh.get("last_status") == "failed" or len(others) != len(attention):
+            attention = [{"kind": "failed", "html_report": True, "flow_id": row["flow_id"],
+                          "flow_name": row["flow_name"], "owner_id": row["owner_person_id"]}, *others]
+        # A report is as current as the oldest thing it reads.
+        dated = sorted(listed[source]["data_up_to"] for source in sources
+                       if source in listed and listed[source]["data_up_to"])
+        found.append({
+            "id": row["id"], "name": row["name"], "kind": "report", "flow_id": row["flow_id"],
+            "flow_name": row["flow_name"], "owner_ids": [row["owner_person_id"]] if row["owner_person_id"] else [],
+            "last_refreshed": _utc(refresh.get("last_published_at")),
+            "refreshed_from": "Last refresh that published the report" if refresh.get("last_published_at") else None,
+            "data_up_to": dated[0] if dated else None,
+            "reads": sorted(listed[source]["name"] for source in sources if source in listed),
+            "attention": attention,
+        })
+    return found
 
 
 def overview() -> dict:
     current = state()
     with get_db() as db:
-        items = objects(db)
+        lineage = _lineage(db, flows_loading(db))
+        states = _flow_states(db)
+        items = objects(db, lineage, states)
+        html = reports(db, items, lineage[1], states)
         failed = failed_flows(db)
         scanned = db.execute("SELECT MAX(probed_at) FROM source_probes").fetchone()[0]
         people = [dict(row) for row in db.execute("SELECT id, name FROM people ORDER BY name COLLATE NOCASE, id")]
@@ -411,6 +507,7 @@ def overview() -> dict:
         # Everyone the dashboard can be narrowed to; the page filters by owner.
         "people": people,
         "failed_flows": failed,
+        "reports": html,
         "objects": {
             "items": items, "checked_at": _utc(scanned),
             "up_to_configured": current["configured"], "up_to_error": current["error"],

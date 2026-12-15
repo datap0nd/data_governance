@@ -1,9 +1,11 @@
-// Dashboard, top part: how many production Flows failed, every SQL table and
-// materialized view with when it was last refreshed and how far its data goes,
-// and the data issue cards (data_validation.js). It opens on what belongs to the
-// person using this browser; the Owner box shows someone else's, or everything.
+// Dashboard, top part: how many production Flows failed, then the HTML reports,
+// materialized views and tables, each list closed until opened and saying how
+// many of its rows need someone, with when each was last refreshed and how far
+// its data goes, and the data issue cards (data_validation.js). It opens on what
+// belongs to the person using this browser; the Owner box shows someone else's,
+// or everything.
 window.DataOverview = (() => {
-    const state = { data: null, sort: "flag", down: false, text: "", kind: "all", timer: null, busy: false, open: null };
+    const state = { data: null, sort: "flag", down: false, text: "", timer: null, busy: false, seen: "", opened: null };
     const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", day: "numeric", month: "short", year: "numeric" });
     const clock = new Intl.DateTimeFormat("en-GB", {
         timeZone: "Asia/Dubai", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
@@ -64,31 +66,55 @@ window.DataOverview = (() => {
         const flows = data.failed_flows.flows.filter(flow => shownFor(flow.owner_id ? [flow.owner_id] : []));
         const failed = { flows, count: flows.length };
         const names = failed.flows.slice(0, 3).map(flow => flow.name).join(", ") + (failed.count > 3 ? ` +${failed.count - 3}` : "");
-        const tile = (target, count, label, bad, detail = "") =>
-            `<button type="button" class="ov-tile${bad ? " ov-bad" : ""}" data-tile="${target}">`
+        const tile = (target, count, label, cls, detail = "") =>
+            `<button type="button" class="ov-tile${cls ? ` ${cls}` : ""}" data-tile="${target}">`
             + `<strong>${Number(count)}</strong><span>${label}</span>${detail ? `<small>${esc(detail)}</small>` : ""}</button>`;
-        return tile("flows", failed.count, "Failed Flows in production", failed.count > 0, names)
-            + tile("issues", counts.open, "Data issues to review", counts.open > 0)
-            + tile("wrong", counts.wrong, "Marked wrong, not fixed", counts.wrong > 0);
+        const fixed = Number(counts.fixed_recently || 0);
+        return tile("flows", failed.count, "Failed Flows in production", failed.count > 0 ? "ov-bad" : "", names)
+            + tile("open", counts.open, "Data issues to review", counts.open > 0 ? "ov-bad" : "")
+            + tile("fixed", fixed, "Fixed in the last 24 hours", fixed ? "" : "ov-unknown");
+    }
+
+    // The three lists, in the order a person reads them: what people open, then what it is built from.
+    const GROUPS = [
+        ["report", "HTML reports", "Last published"],
+        ["view", "Materialized views", "Last refreshed"],
+        ["table", "Tables", "Last refreshed"],
+    ];
+    const OPEN_KEY = "dashboard-open-sections";
+
+    // Which lists are open, kept for this browser; all start closed.
+    function openGroups() {
+        if (state.opened) return state.opened;
+        let value = [];
+        try { value = JSON.parse(localStorage.getItem(OPEN_KEY) || "[]"); } catch (_) { /* storage is off */ }
+        return state.opened = new Set(Array.isArray(value) ? value : []);
     }
 
     const SORTS = {
         name: item => item.name.toLowerCase(),
-        kind: item => item.kind,
         refreshed: item => instant(item.last_refreshed)?.getTime() ?? null,
         up_to: item => instant(item.data_up_to)?.getTime() ?? null,
         flow: item => (item.flow_name || "").toLowerCase() || null,
         owner: item => ownerNames(item).toLowerCase() || null,
     };
 
-    function flagged(item) { return Boolean(item.issues || item.flow_failed); }
+    function flagged(item) { return item.attention.length > 0; }
 
-    function rows(objects) {
-        const needle = state.text.trim().toLowerCase();
-        const list = objects.items.filter(item =>
-            shownFor(item.owner_ids)
-            && (state.kind === "all" || item.kind === state.kind)
-            && (!needle || item.name.toLowerCase().includes(needle) || (item.flow_name || "").toLowerCase().includes(needle)));
+    // A name the script returned and no scan has listed counts as a table.
+    const groupOf = item => (item.kind === "other" ? "table" : item.kind);
+    const everything = data => [...data.reports, ...data.objects.items];
+    const needle = () => state.text.trim().toLowerCase();
+
+    function matches(item, text) {
+        return !text || [item.name, item.flow_name || "", ...(item.reads || []), ...item.attention.map(reason => reason.flow_name)]
+            .some(value => value.toLowerCase().includes(text));
+    }
+
+    // One list's rows for the owner shown and the search, what needs someone first.
+    function rows(data, group) {
+        const text = needle();
+        const list = everything(data).filter(item => groupOf(item) === group && shownFor(item.owner_ids) && matches(item, text));
         const read = SORTS[state.sort];
         return list.sort((a, b) => {
             if (state.sort === "flag") return (flagged(b) - flagged(a)) || a.name.localeCompare(b.name);
@@ -99,46 +125,72 @@ window.DataOverview = (() => {
         });
     }
 
+    // Why a row needs someone, each reason leading to where it is dealt with.
+    function reasonHtml(reason) {
+        const issues = `${Number(reason.count)} data issue${reason.count === 1 ? "" : "s"}`;
+        const text = reason.kind === "failed" ? "Flow failed" : reason.kind === "review" ? `${issues} to review` : `${issues} to fix`;
+        return `<button type="button" class="ov-reason" data-reason="${reason.kind}" data-flow-owner="${reason.owner_id || ""}"${reason.html_report ? ' data-report="1"' : ""}>${text} · ${esc(reason.flow_name)}</button>`;
+    }
+
     function rowHtml(item) {
         const cell = (value, source) => value
             ? `${esc(shown(value))}<span class="ov-age"${source ? ` title="${esc(source)}"` : ""}>${esc(ago(value))}</span>`
             : '<span class="ov-dim">Not known</span>';
-        const notes = [];
-        if (item.flow_failed) notes.push("Flow failed");
-        if (item.issues) notes.push(`${item.issues} data issue${item.issues === 1 ? "" : "s"}`);
+        const reads = item.reads && item.reads.length ? `<span class="ov-reads">Reads ${esc(item.reads.join(", "))}</span>` : "";
+        const unscanned = item.kind === "other" ? ' <span class="ov-kind" title="Named by the super view script; no scan has listed it.">Not scanned</span>' : "";
         return `<tr class="${flagged(item) ? "ov-flagged" : ""}">
-            <td class="ov-name">${esc(item.name)}</td>
-            <td>${item.kind === "other" ? "" : `<span class="ov-kind${item.kind === "view" ? " ov-mv" : ""}">${item.kind === "view" ? "Materialized view" : "Table"}</span>`}</td>
+            <td class="ov-name${item.kind === "report" ? " ov-report" : ""}">${esc(item.name)}${unscanned}${reads}</td>
             <td>${cell(item.last_refreshed, item.refreshed_from)}</td>
             <td>${item.data_up_to ? esc(shown(item.data_up_to)) : '<span class="ov-dim">Not known</span>'}</td>
             <td>${item.flow_name ? esc(item.flow_name) : ""}</td>
             <td>${esc(ownerNames(item))}</td>
-            <td>${notes.length ? `<span class="ov-flag">${esc(notes.join(" · "))}</span>` : ""}</td>
+            <td class="ov-reasons">${item.attention.map(reasonHtml).join("")}</td>
         </tr>`;
     }
 
-    const OWNED = "A table belongs to the owner of the Flow that loads it, a materialized view to the owners of the tables it reads.";
+    const OWNED = "A table belongs to the owner of the Flow that loads it, a materialized view to the owners of the tables it reads, "
+        + "an HTML report to the owner of the Flow that refreshes it.";
+    const NONE_YET = {
+        report: "No HTML report is refreshed by a Flow yet. They are set up in Flows &gt; HTML Reports.",
+        view: "No materialized view is known yet. They are listed after a scan, once the PostgreSQL connections are set in System &gt; Settings &gt; Connections.",
+        table: "No table is known yet. They are listed after a scan, once the PostgreSQL connections are set in System &gt; Settings &gt; Connections.",
+    };
 
-    function tableHtml(objects) {
-        if (!objects.items.length) {
-            return '<div class="empty-state">No table or materialized view is known yet. They are listed after a scan, '
-                + 'once the PostgreSQL connections are set in System &gt; Settings &gt; Connections.</div>';
-        }
-        if (!objects.items.some(item => shownFor(item.owner_ids))) {
+    function tableHtml(data, group, refreshed) {
+        const all = everything(data).filter(item => groupOf(item) === group);
+        if (!all.length) return `<div class="empty-state">${NONE_YET[group]}</div>`;
+        if (!all.some(item => shownFor(item.owner_ids))) {
             const chosen = owner();
-            const whose = chosen === "none" ? "Every table and materialized view has an owner."
-                : `No table or materialized view belongs to ${esc(nameOf(Number(chosen)) || "this user")}.`;
-            return `<div class="empty-state">${whose} ${OWNED} <button type="button" class="btn-sm btn-outline" data-owner="all">Show all</button></div>`;
+            const whose = chosen === "none" ? "Every one of these has an owner." : `None of these belong to ${esc(nameOf(Number(chosen)) || "this user")}.`;
+            return `<div class="empty-state">${whose} <button type="button" class="btn-sm btn-outline" data-owner="all">Show all</button></div>`;
         }
-        const list = rows(objects);
+        const list = rows(data, group);
         const head = (key, label, title = "") =>
             `<th><button type="button" data-sort="${key}"${title ? ` title="${title}"` : ""}>${label}${state.sort === key ? (state.down ? " ↓" : " ↑") : ""}</button></th>`;
         return `<div class="ov-table-wrap"><table class="ov-table"><thead><tr>
-            ${head("name", "Name")}${head("kind", "Type")}${head("refreshed", "Last refreshed")}${head("up_to", "Data up to")}${head("flow", "Flow")}${head("owner", "Owner", OWNED)}<th></th>
-            </tr></thead><tbody>${list.map(rowHtml).join("") || '<tr><td colspan="7" class="ov-dim">Nothing matches.</td></tr>'}</tbody></table></div>`;
+            ${head("name", "Name")}${head("refreshed", refreshed)}${head("up_to", "Data up to")}${head("flow", "Flow")}${head("owner", "Owner", OWNED)}<th>Needs attention</th>
+            </tr></thead><tbody>${list.map(rowHtml).join("") || '<tr><td colspan="6" class="ov-dim">Nothing matches.</td></tr>'}</tbody></table></div>`;
     }
 
-    // One line under the heading, only when something needs saying.
+    // A list under its heading: how many it holds for the owner shown and, in red, how many need someone.
+    function groupHtml(data, [group, label, refreshed]) {
+        const list = rows(data, group);
+        const need = list.filter(flagged).length;
+        // While something is searched for, the lists that hold a match are open.
+        const open = needle() ? list.length > 0 : openGroups().has(group);
+        return `<div class="ov-group">
+            <button type="button" class="ov-group-head" data-toggle="${group}" aria-expanded="${open}" aria-controls="ov-group-${group}">
+                <span class="ov-caret" aria-hidden="true">${open ? "▾" : "▸"}</span><span class="ov-group-name">${label}</span>
+                <span class="ov-group-count">${list.length}</span>
+                ${need ? `<span class="ov-need"><b>${need}</b> need${need === 1 ? "s" : ""} attention</span>` : ""}
+            </button>
+            <div id="ov-group-${group}"${open ? "" : " hidden"}>${open ? tableHtml(data, group, refreshed) : ""}</div>
+        </div>`;
+    }
+
+    const groupsHtml = data => GROUPS.map(group => groupHtml(data, group)).join("");
+
+    // One line under the search, only when something needs saying.
     function noteHtml(objects) {
         if (objects.up_to_error) return `<span class="ov-note ov-error">Data up to was not read. ${esc(objects.up_to_error)}</span>`;
         if (!objects.up_to_configured) {
@@ -154,27 +206,65 @@ window.DataOverview = (() => {
             objects.up_to_read_at ? `data up to read ${ago(objects.up_to_read_at)}` : ""].filter(Boolean).join(" · ");
     }
 
-    function sectionHtml(objects) {
-        const option = (value, label) => `<option value="${value}"${state.kind === value ? " selected" : ""}>${label}</option>`;
+    function sectionHtml(data) {
+        const objects = data.objects;
         return `<section class="ov-section" id="ov-objects">
-            <div class="ov-head"><h2>Tables and materialized views</h2>
-                <input type="search" id="ov-search" placeholder="Find a table or Flow" aria-label="Find a table or Flow" value="${esc(state.text)}">
-                <select id="ov-kind" aria-label="Type">${option("all", "Tables and views")}${option("table", "Tables")}${option("view", "Materialized views")}</select>
+            <div class="ov-head">
+                <input type="search" id="ov-search" placeholder="Find a report, view, table or Flow" aria-label="Find a report, view, table or Flow" value="${esc(state.text)}">
                 <span class="ov-spacer"></span>
                 <span class="ov-note" id="ov-checked">${checkedText(objects)}</span>
                 <button type="button" class="btn-sm btn-outline" id="ov-refresh"${objects.up_to_configured ? "" : " hidden"}>Read now</button></div>
             <div id="ov-notes">${noteHtml(objects)}</div>
-            <div id="ov-table">${tableHtml(objects)}</div>
+            <div id="ov-table">${groupsHtml(data)}</div>
         </section>`;
     }
 
     function redraw() {
         if (!el("ov-table")) return;
         const objects = state.data.objects;
-        el("ov-table").innerHTML = tableHtml(objects);
+        // A heading that had the keyboard keeps it.
+        const active = document.activeElement;
+        const held = active && el("ov-table").contains(active) ? active.dataset.toggle : "";
+        el("ov-table").innerHTML = groupsHtml(state.data);
+        if (held) document.querySelector(`[data-toggle="${held}"]`)?.focus();
         el("ov-notes").innerHTML = noteHtml(objects);
         el("ov-checked").textContent = checkedText(objects);
         el("ov-refresh").hidden = !objects.up_to_configured;
+    }
+
+    function toggle(group) {
+        const opened = openGroups();
+        if (opened.has(group)) opened.delete(group); else opened.add(group);
+        try { localStorage.setItem(OPEN_KEY, JSON.stringify([...opened])); } catch (_) { /* storage is off */ }
+        redraw();
+        document.querySelector(`[data-toggle="${group}"]`)?.focus();
+    }
+
+    // The Flows list, on the failed Flows of the owner shown here; a failed report refresh is on
+    // the HTML Reports tab instead, so that is opened when the failure is one.
+    function openFailedFlows(everyone = false, reports = false) {
+        const chosen = everyone ? "all" : owner();
+        window._flowShowFailed(chosen === "none" ? "unassigned" : chosen, reports);
+    }
+
+    // The failed Flows of the owner shown: the list when any of them is in it, else the reports.
+    function openFailedTile() {
+        const flows = state.data.failed_flows.flows.filter(flow => shownFor(flow.owner_id ? [flow.owner_id] : []));
+        openFailedFlows(false, flows.length > 0 && flows.every(flow => flow.html_report));
+    }
+
+    // A reason on a row: the failed Flow in the Flows list, or its cards below. A view can need
+    // someone because of another person's Flow, so the owner shown widens when it has to.
+    function openReason(button) {
+        const mine = shownFor(button.dataset.flowOwner ? [Number(button.dataset.flowOwner)] : []);
+        if (button.dataset.reason === "failed") { openFailedFlows(!mine, button.dataset.report === "1"); return; }
+        if (!mine) showOwner("all");
+        openCards(button.dataset.reason === "fix" ? "wrong" : "open");
+    }
+
+    function openCards(view) {
+        window.DataValidation.show(view);
+        el("data-issues").scrollIntoView({ behavior: "smooth", block: "start" });
     }
 
     function redrawTiles() {
@@ -182,12 +272,14 @@ window.DataOverview = (() => {
         if (el("ov-tiles") && counts) el("ov-tiles").innerHTML = tilesHtml(state.data, counts);
     }
 
-    // The cards changed: the numbers follow at once, and the table's issue counts are read again.
+    const seen = counts => (counts ? `${counts.open}/${counts.wrong}` : "");
+
+    // The cards changed: the numbers follow at once, and what needs attention in the lists is read again.
     function issuesChanged() {
         const counts = window.DataValidation.counts();
         redrawTiles();
-        if (!counts || counts.open === state.open) return;
-        state.open = counts.open;
+        if (!counts || seen(counts) === state.seen) return;
+        state.seen = seen(counts);
         reload().catch(() => { /* the next round reads it */ });
     }
 
@@ -249,11 +341,11 @@ window.DataOverview = (() => {
             await window.DataValidation.setOwner("all");
             issues = await window.DataValidation.render();
         }
-        state.open = window.DataValidation.counts()?.open ?? null;
+        state.seen = seen(window.DataValidation.counts());
         return `<div class="ov-page">
             <div class="ov-top">${ownerHtml(data.people)}</div>
             <div class="ov-tiles" id="ov-tiles">${tilesHtml(data, window.DataValidation.counts())}</div>
-            ${sectionHtml(data.objects)}
+            ${sectionHtml(data)}
             ${issues}
         </div>`;
     }
@@ -275,9 +367,8 @@ window.DataOverview = (() => {
         el("ov-tiles").addEventListener("click", event => {
             const tile = event.target.closest("[data-tile]");
             if (!tile) return;
-            if (tile.dataset.tile === "flows") { location.hash = "#flows"; return; }
-            window.DataValidation.show(tile.dataset.tile === "wrong" ? "wrong" : "open");
-            el("data-issues").scrollIntoView({ behavior: "smooth", block: "start" });
+            if (tile.dataset.tile === "flows") openFailedTile();
+            else openCards(tile.dataset.tile);
         });
         const section = el("ov-objects");
         section.addEventListener("click", event => {
@@ -285,13 +376,16 @@ window.DataOverview = (() => {
             if (event.target.id === "ov-refresh") { readNow(); return; }
             const other = event.target.closest("[data-owner]");
             if (other) { showOwner(other.dataset.owner); return; }
+            const group = event.target.closest("[data-toggle]");
+            if (group) { toggle(group.dataset.toggle); return; }
+            const reason = event.target.closest("[data-reason]");
+            if (reason) { openReason(reason); return; }
             if (!sort) return;
             state.down = state.sort === sort.dataset.sort ? !state.down : false;
             state.sort = sort.dataset.sort;
             redraw();
         });
         el("ov-search").addEventListener("input", event => { state.text = event.target.value; redraw(); });
-        el("ov-kind").addEventListener("change", event => { state.kind = event.target.value; redraw(); });
         el("ov-owner").addEventListener("change", event => { showOwner(event.target.value); });
         poll();
     }
@@ -302,5 +396,5 @@ window.DataOverview = (() => {
         window.DataValidation.dispose();
     }
 
-    return { render, bind, dispose, _test: { state, tilesHtml, tableHtml, rowHtml, rows, noteHtml, ownerHtml, ago, shown } };
+    return { render, bind, dispose, _test: { state, tilesHtml, groupsHtml, groupHtml, tableHtml, rowHtml, rows, noteHtml, ownerHtml, ago, shown } };
 })();
