@@ -186,8 +186,8 @@ register(Setting(
 register(Setting(
     key="email.send_enabled", section="email", group="Sending", label="Send emails", kind="bool",
     default=True,
-    help="When off, Metronome emails nobody: alert summaries, Flow files and notices, scanner failure "
-         "notices and Pipeline summaries are each recorded as not sent. Outlook drafts can still be created. "
+    help="When off, Metronome emails nobody: alert summaries, Flow files and notices and scanner "
+         "failure notices are each recorded as not sent. Outlook drafts can still be created. "
          "An email already handed to Outlook is not recalled.",
 ))
 # --- Updates, backups and logs ---------------------------------------------------

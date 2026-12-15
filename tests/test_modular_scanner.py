@@ -165,5 +165,5 @@ def test_stalled_notification_is_queued_once_and_reconciled(monkeypatch):
         temp_dir.cleanup()
 
 
-def test_all_seven_modules_have_standalone_workers():
+def test_every_module_has_a_standalone_worker():
     assert set(scanner._MODULE_WORKERS) == set(modules.MODULES_BY_KEY)

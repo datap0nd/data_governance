@@ -11,7 +11,9 @@ the upgrade:
   relation, which stays so the dashboard keeps listing the team's tables and
   materialized views;
 * a full-pipeline refresh left unfinished is closed and its locks are dropped,
-  so no Flow stays held by a run nothing will finish.
+  so no Flow stays held by a run nothing will finish;
+* the Microsoft sign-in the Power BI connection saved on this PC is deleted,
+  because nothing reads it any more and the page that could remove it is gone.
 
 Each archived row is written to ``power_bi_retirement_log``, so the change can
 be traced and undone by hand. The ``app_settings`` marker keeps later starts
@@ -21,11 +23,17 @@ from repeating it.
 from __future__ import annotations
 
 import json
+import logging
+import os
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 
 from app.archive_ops import archive_source
 from app.asset_visibility import get_active_source_ids
+from app.config import BASE_DIR
+
+logger = logging.getLogger(__name__)
 
 MARKER = "power_bi_retired_v1"
 NOTE = " [auto-resolved: Power BI retired]"
@@ -47,6 +55,24 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
                created_at  DATETIME NOT NULL
            )"""
     )
+
+
+def saved_sign_in_path() -> Path:
+    """Where the Power BI connection kept its Microsoft sign-in."""
+    return Path(os.environ.get("DG_PBI_TOKEN_CACHE") or BASE_DIR / "pbi_token.json")
+
+
+def _remove_saved_sign_in() -> bool:
+    path = saved_sign_in_path()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        logger.warning("The saved Power BI sign-in could not be deleted; delete it by hand: %s (%s)", path, exc)
+        return False
+    logger.info("Deleted the saved Power BI sign-in: %s", path)
+    return True
 
 
 def initialize(conn: sqlite3.Connection) -> dict | None:
@@ -110,6 +136,7 @@ def initialize(conn: sqlite3.Connection) -> dict | None:
     summary = {
         "at": now, "reports_archived": len(reports), "alerts_resolved": actions,
         "sources_archived": archived_sources, "pipeline_runs_closed": runs,
+        "saved_sign_in_removed": _remove_saved_sign_in(),
     }
     conn.execute(
         "INSERT INTO app_settings(key, value) VALUES (?, ?)", (MARKER, json.dumps(summary)),

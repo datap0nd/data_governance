@@ -10,12 +10,10 @@ Metronome opens on the dashboard. From the top:
    of its rows need someone.
 3. **Data issues**: one card for each thing the checks on Flow runs found; see
    [data validation](data_validation.md).
-4. **Power BI reports and sources**: reports, sources, health trend and alerts,
-   as before.
 
 ## Whose
 
-The first three parts open on what belongs to the person using the browser: their
+The page opens on what belongs to the person using the browser: their
 failed Flows, their HTML reports, tables and materialized views, the data issues
 of their Flows. The **Owner** box at the top shows someone else's instead, **All**, or
 **No owner**. The choice holds while the tab stays open; a new tab opens on the
@@ -33,10 +31,9 @@ What belongs to a person:
 - a table or view whose owner on the Sources page is their name;
 - an HTML report refreshed by a Flow they own.
 
-The **Owner** column names them. The Power BI part is not narrowed.
+The **Owner** column names them.
 
-When the first three cannot be loaded, the page says so with **Try again** and the
-Power BI part stays usable.
+When the page cannot be loaded, it says so with **Try again**.
 
 ## The numbers
 

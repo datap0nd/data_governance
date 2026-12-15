@@ -64,7 +64,7 @@ run as.
 
 ## Sections that keep their own form
 
-AI, Paths, Flow workers and Premium Viewers were System menu entries. They are
+AI, Paths and Flow workers were System menu entries. They are
 now the **More settings** group at the end of the Settings rail. They are not
 in the registry: each keeps its own renderer, binder, API and Save button in
 `app/static/app.js`, and is listed in `settingsSubpages` there with its id,
@@ -74,9 +74,9 @@ draws the page in its panel area with the page's own functions and turns the
 page's `h1` into a section title, so the journey on each page is unchanged.
 
 - Addresses: `#settings/<section>` opens any section, registry or not, and
-  the address follows the open section. The old addresses `#ai`, `#paths`,
-  `#flow-settings` and `#premiumviewers`, and `navigate('<old id>')` from
-  code, open the matching section.
+  the address follows the open section. The old addresses `#ai`, `#paths`
+  and `#flow-settings`, and `navigate('<old id>')` from code, open the
+  matching section.
 - The shared **Save changes** bar, **Reset to default**, the source labels and
   the Event Log sentence in the page header describe registry settings only.
   The search box lists a matching section of this group as a link.
@@ -104,8 +104,8 @@ Everyone can read the page. Only the host PC can change a registry setting; see
 The sections that keep their own form keep their own rules, which the move
 did not change: saving AI needs the host PC opened by a loopback address
 (`localhost` or `127.0.0.1`), saving Paths, Flow workers and portal limits
-needs the host PC, and anyone may start workers, check the impact of a path
-change or save Premium Viewers. Their
+needs the host PC, and anyone may start workers or check the impact of a path
+change. Their
 controls are not disabled for another computer; the server refuses the save
 and the page shows its sentence. `hostOnly` only decides whether Settings
 shows another computer a notice above the section.

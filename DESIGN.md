@@ -47,7 +47,7 @@ indicates failure or destructive action. Every colored status also needs text.
 - Tables: compact rows, sticky or clear headers where useful, and horizontal
   overflow rather than squeezed columns.
 - Empty states: explain the value and provide a specific next action.
-- Loading states: name the operation and set expectations for Power BI loads.
+- Loading states: name the operation and set expectations for long loads.
 - Run history: show status, trigger, started time, row counts, email count, and
   actionable errors.
 
@@ -56,10 +56,9 @@ indicates failure or destructive action. Every colored status also needs text.
 - Disable dependent fields until their parent selection is complete.
 - Preserve entered configuration when a network or export operation fails.
 - Prevent duplicate submissions while an operation is running.
-- Preview the exact live visual before subgroup and rule configuration.
 - Require explicit confirmation before sending a manual test email or deleting
-  a recurrence.
-- Scheduled execution must never guess a replacement visual when an identifier
+  a saved item.
+- Scheduled execution must never guess a replacement when a saved identifier
   disappears.
 
 ## Responsive behavior

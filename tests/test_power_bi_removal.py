@@ -104,6 +104,26 @@ def test_the_upgrade_takes_power_bi_out_of_the_live_pages_once(flow_db):
         assert db.execute("SELECT archived FROM reports WHERE id=1").fetchone()[0] == 0
 
 
+def test_the_upgrade_deletes_the_sign_in_the_power_bi_connection_saved(flow_db, tmp_path, monkeypatch):
+    saved = tmp_path / "pbi_token.json"
+    saved.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("DG_PBI_TOKEN_CACHE", str(saved))
+    assert retirement.saved_sign_in_path() == saved
+    with database.get_db() as db:
+        assert _retire_again(db)["saved_sign_in_removed"] is True
+    assert not saved.exists()
+    # Nothing to delete the next time, and that is not an error.
+    with database.get_db() as db:
+        assert _retire_again(db)["saved_sign_in_removed"] is False
+    # A file that cannot be deleted never stops the start-up.
+    folder = tmp_path / "held"
+    folder.mkdir()
+    monkeypatch.setenv("DG_PBI_TOKEN_CACHE", str(folder))
+    with database.get_db() as db:
+        assert _retire_again(db)["saved_sign_in_removed"] is False
+    assert folder.is_dir()
+
+
 def test_reports_lists_html_reports_only_and_a_retired_one_still_opens_by_id(flow_db):
     with database.get_db() as db:
         _seed_power_bi_install(db)

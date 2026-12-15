@@ -31,7 +31,7 @@ and writes a separate normalized CSV for transformation and SQL. These are
 worker-private artifacts, not files published to a user-selected output
 folder. The newest three producing snapshots are retained.
 
-Scheduled and full-pipeline runs skip transformation and SQL when the source
+Scheduled runs skip transformation and SQL when the source
 identity is unchanged. A manual **Run** always forces another snapshot and
 reprocesses it. An unchanged check creates no run folder and advances the last
 execution-success timestamp without changing the last producing-success

@@ -34,7 +34,7 @@ folders and compensates failures only when its new directories are still empty.
 
 Legacy flows keep their current destination input. Adopt managed folder changes
 future output and leaves historic downloads/recovery paths intact. It waits for
-active runs and pipeline reservations. The source file of a Local flow never
+active runs. The source file of a Local flow never
 moves: its visible folder does not publish the private source snapshots.
 
 ## Layout and private storage

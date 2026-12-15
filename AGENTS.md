@@ -1,7 +1,8 @@
 # Working in this repository
 
-Metronome is an internal FastAPI app that monitors Power BI reports and data
-sources and runs governed browser/SQL automations ("Flows"). The owner delegates
+Metronome is an internal FastAPI app that monitors HTML reports, PostgreSQL
+tables and materialized views, and data sources, and runs governed browser/SQL
+automations ("Flows"). The owner delegates
 implementation to coding agents and tests from GitHub `main`, so this file is
 the canonical contract for Codex and Claude Code alike. `CLAUDE.md` imports it;
 nothing policy-relevant lives only there.
@@ -114,7 +115,7 @@ entirely rather than listed as placeholders.
 | `app/flow_*.py` | Flow engine: recording, replay, browser/worker runtime, SQL, paths, delivery |
 | `app/ai/` | LLM provider abstraction and the read-only operations agent |
 | `app/settings_*.py` | The settings registry and catalogs behind **System > Settings** |
-| `app/scanner/`, `app/checks/` | Power BI scanning, freshness probing, data-quality rules |
+| `app/scanner/`, `app/checks/` | PostgreSQL dependency and schedule scanning, freshness probing, data-quality rules |
 | `tests/` | `pytest` suites plus `tests/test_*.mjs` Node UI contract tests |
 | `tools/` | Verifiers, `ci/merge_gate.py`, installer and worker scripts |
 | `docs/` | Feature docs, `docs/testing/` release packages, `docs/archive/` history |

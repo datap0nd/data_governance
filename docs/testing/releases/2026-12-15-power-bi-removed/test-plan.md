@@ -30,10 +30,12 @@
   running work (`POST /api/scanner/stop`). Create, Email, Export, FAQ and the
   Settings rail lose their Power BI parts.
 - **Upgrade.** At the first start after the update, once: stored Power BI
-  reports are archived, their open alerts are closed, file sources that only
-  they used are archived, unfinished full-pipeline runs are closed, and what
-  was archived is written to the table `power_bi_retirement_log`. Nothing is
-  deleted. A new HTML report may take the name of a retired report.
+  reports are archived, their open alerts are closed, sources that nothing
+  reads any more are archived (PostgreSQL tables and views stay), unfinished
+  full-pipeline runs are closed, and what was archived is written to the table
+  `power_bi_retirement_log`. No report, source, alert or run is deleted. The
+  Microsoft sign-in the Power BI connection saved on the PC (`pbi_token.json`)
+  is deleted. A new HTML report may take the name of a retired report.
 - **Kept and renamed.** The outbound proxy setting is `conn.proxy` in the group
   Network; it still reads `DG_PBI_PROXY`, so an install that set it keeps
   working.
@@ -45,6 +47,7 @@
 | ID | Prerequisites and exact actions | Expected result | Evidence |
 | --- | --- | --- | --- |
 | X-01 | A database as an install with Power BI left it: a Power BI report and an HTML report, a file source only the Power BI report reads, a PostgreSQL table, a source a Flow writes, open alerts of both kinds, an unfinished full-pipeline run and a held resource lock; run the upgrade step, then again | The Power BI report and its file source are archived and logged; its alerts are closed with a note; the HTML report, the table, the Flow's source and their alerts are untouched; the run is closed and the lock released; the second run changes nothing | `tests/test_power_bi_removal.py::test_the_upgrade_takes_power_bi_out_of_the_live_pages_once` |
+| X-05 | A saved sign-in file; run the upgrade step; again with no file; again with a path that cannot be deleted | The file is deleted the first time; the other two runs finish and report nothing deleted | `::test_the_upgrade_deletes_the_sign_in_the_power_bi_connection_saved` |
 | X-02 | A stored Power BI report next to an HTML report; `GET /api/reports`, with and without archived; open the retired one by id | Only the HTML report is listed either way; the retired report still opens by id | `::test_reports_lists_html_reports_only_and_a_retired_one_still_opens_by_id` |
 | X-03 | A retired Power BI report holds a name; save an HTML report Flow with that name | The Flow is saved and its report takes the name; the retired row is renamed and stays archived | `::test_an_html_report_can_take_the_name_of_a_retired_report` |
 | X-04 | The served addresses of the app | None under Power BI sync, sign-in, usage, recurrences, full-pipeline refresh, report refresh or visuals; `POST /api/scanner/stop` is served | `::test_no_power_bi_address_is_served_any_more` |
@@ -61,11 +64,12 @@
 
 ```bash
 python tools/check.py verify --test tests/test_power_bi_removal.py \
-  --test <each changed test file that needs no browser, listed in the report> \
+  --test tests/<each changed Python test file; the report lists them> \
   --syntax app/main.py --syntax app/power_bi_retirement.py --syntax app/outbound_proxy.py \
-  --syntax app/scanner/runner.py --syntax app/routers/scanner.py --syntax app/routers/reports.py \
-  --syntax app/static/app.js
-python -m pytest tests/test_settings_sections_browser.py tests/test_users_browser.py tests/test_managed_flow_editor.py
+  --syntax app/settings_catalog.py --syntax app/scanner/runner.py --syntax app/routers/scanner.py \
+  --syntax app/routers/reports.py --syntax app/html_reports.py --syntax app/static/app.js
+python -m pytest tests/test_managed_flow_editor.py tests/test_flow_excel_ui.py \
+  tests/test_auditor_browser.py tests/test_flow_list_browser.py
 for f in tests/*.mjs; do node "$f"; done
 ```
 

@@ -15,8 +15,8 @@ automation, and scheduled communication in one local service.
 
 ## Core problem
 
-Operational BI work is split across Power BI, source systems, task tracking,
-and Outlook. Metronome turns those separate signals into explicit checks,
+Operational BI work is split across published reports, source systems, task
+tracking, and Outlook. Metronome turns those separate signals into explicit checks,
 owners, schedules, and actions.
 
 ## Product goals
@@ -50,5 +50,5 @@ they contain multiple dependent steps.
 - Do not communicate status through color alone.
 - Long names and errors must wrap without breaking the layout.
 - Destructive actions must name the item and consequence.
-- Scheduled communication must fail closed when its saved Power BI page,
-  visual, subgroup column, or rule column no longer exists.
+- Scheduled execution must fail closed when a saved page, column, or rule it
+  depends on no longer exists.
