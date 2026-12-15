@@ -108,7 +108,7 @@ saves anywhere else are not seen. HTML report Flows are not read this way.
 
 ## Settings
 
-**System > Settings > Flows > Data validation**:
+**System > Settings > Dashboard > Data issues**:
 
 | Setting | Default |
 | --- | --- |

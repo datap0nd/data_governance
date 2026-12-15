@@ -43,7 +43,7 @@ STATUSES = (OPEN, ACCEPTED, WRONG, FIXED)
 # app_settings key: a write there makes Metronome rewrite every Flow's files.)
 FIRST_PASS = 0
 
-# Defaults of the settings under System > Settings > Flows > Data validation.
+# Defaults of the settings under System > Settings > Dashboard > Data issues.
 ENABLED = True
 SMALL_PERCENT = 5
 MIN_FILES = 4
@@ -907,7 +907,7 @@ def decide(issue_id: int, decision: str, actor: str, comment: str | None = None)
             if fixed_run is None:
                 if not limits()["enabled"]:
                     raise ValueError("The checks are switched off, so no run can show that this is gone. Switch them "
-                                     "on in System > Settings > Flows > Data validation, run the Flow, then mark it fixed.")
+                                     "on in System > Settings > Dashboard > Data issues, run the Flow, then mark it fixed.")
                 raise ValueError(f"No run of this Flow has been checked since run {row['run_id']}, which shows this. "
                                  "Run the Flow again, then mark it fixed.")
         db.execute(

@@ -35,7 +35,7 @@ pytestmark = pytest.mark.usefixtures("skip_flow_files")
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "app" / "settings_catalog_flows.py"
 GROUPS = {"Run limits", "Downloads", "SQL step", "Scripts and catalogs",
-          "Attachments and recipients", "Data validation"}
+          "Attachments and recipients", "Data issues"}
 # key -> (default, minimum, maximum, when a change applies)
 EXPECTED = {
     "flows.run_silent_minutes": (10, 5, 120, "now"),
@@ -114,7 +114,9 @@ def test_the_catalog_declares_exactly_these_settings_with_ranges_units_and_plain
     for key, (default, minimum, maximum, applies) in EXPECTED.items():
         item = registry.definition(key)
         assert (item.default, item.minimum, item.maximum, item.applies) == (default, minimum, maximum, applies), key
-        assert item.section == ("email" if key.startswith("email.") else "flows"), key
+        # The checks behind the dashboard's data issues are set on the Dashboard tab.
+        section = "email" if key.startswith("email.") else "dashboard" if key.startswith("flows.validation_") else "flows"
+        assert item.section == section, key
         assert item.group in GROUPS, key
         assert item.label and not item.label.endswith("."), key
         # One plain sentence, or two when the second says who keeps the old value.

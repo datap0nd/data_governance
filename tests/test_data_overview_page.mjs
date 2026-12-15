@@ -1,7 +1,8 @@
 // The dashboard's top part: the numbers, then HTML reports, materialized views and
 // tables as three lists that open and close, each saying in red how many of its
 // rows need someone and why, with their two dates; whose it shows; where the
-// numbers and the reasons lead; and how the lists are read again.
+// numbers and the reasons lead; and how data up to is read: every query at once,
+// or the one of a single table or view.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -40,11 +41,14 @@ const context = {
 vm.createContext(context);
 vm.runInContext(read('data_overview.js'), context);
 const page = context.window.DataOverview;
-const {tilesHtml, groupsHtml, groupHtml, tableHtml, rowHtml, rows, noteHtml, ownerHtml, ago, shown, state} = page._test;
+const {tilesHtml, groupsHtml, groupHtml, tableHtml, rowHtml, rows, noteHtml, ownerHtml, ago, shown, upToHtml, state} = page._test;
 
-const item = (name, extra = {}) => ({name, database: 'analytics', kind: 'table', last_refreshed: '2026-12-14T03:10:00Z',
+let sourceIds = 0;
+const item = (name, extra = {}) => ({name, source_id: ++sourceIds, database: 'analytics', kind: 'table', last_refreshed: '2026-12-14T03:10:00Z',
     refreshed_from: 'Last write PostgreSQL reported at the latest freshness check', data_up_to: '2026-12-13',
+    up_to_state: 'value', up_to_error: null, up_to_read_at: '2026-12-14T06:30:00Z',
     flow_id: null, flow_name: null, owner_ids: [], attention: [], ...extra});
+const noQuery = {data_up_to: null, up_to_state: 'none', up_to_read_at: null};
 const report = (name, extra = {}) => ({id: 1, name, kind: 'report', flow_id: 9, flow_name: `${name} refresh`, owner_ids: [],
     last_refreshed: '2026-12-14T02:00:00Z', refreshed_from: 'Last refresh that published the report', data_up_to: '2026-12-12', reads: [], attention: [], ...extra});
 const failed = (flow, owner = null, report = false) => ({kind: 'failed', html_report: report, flow_id: 1, flow_name: flow, owner_id: owner});
@@ -55,7 +59,7 @@ const data = (items, extra = {}) => ({
     people,
     failed_flows: {count: 0, flows: []},
     reports: [],
-    objects: {items, checked_at: '2026-12-14T06:00:00Z', up_to_configured: true, up_to_error: null, up_to_read_at: '2026-12-14T06:30:00Z'},
+    objects: {items, checked_at: '2026-12-14T06:00:00Z', hidden_databases: []},
     ...extra,
 });
 const TABLE = ['table', 'Tables', 'Last refreshed'];
@@ -88,11 +92,29 @@ assert.match(calm, /class="ov-tile ov-unknown" data-tile="fixed"><strong>0</, 'n
 
 const plain = rowHtml(item('staging.sales_<raw>'));
 assert.match(plain, /<tr class="">\s*<td class="ov-name">staging\.sales_&lt;raw&gt;<\/td>\s*<td>14 Dec, 07:10<span class="ov-age" title="Last write PostgreSQL reported at the latest freshness check">/);
-assert.match(plain, /<td>13 Dec 2026<\/td>/);
+assert.match(plain, /<td class="ov-upto">13 Dec 2026<span class="ov-age" title="When its query last ran">[^<]+<\/span><button type="button" class="ov-read" data-read="1" title="Run its query now" aria-label="Read data up to for staging\.sales_&lt;raw&gt; now">Read<\/button><\/td>/,
+    'its value, when its query last ran, and a button to run it again');
 assert.match(plain, /<td class="ov-reasons"><\/td>/, 'nothing to say when nothing is wrong');
-const unknown = rowHtml(item('staging.new', {last_refreshed: null, data_up_to: null, kind: 'other'}));
-assert.equal((unknown.match(/Not known/g) || []).length, 2, 'a missing date says so instead of leaving a gap');
-assert.match(unknown, /staging\.new <span class="ov-kind" title="Named by the super view script; no scan has listed it\.">Not scanned</);
+const unknown = rowHtml(item('staging.new', {last_refreshed: null, ...noQuery, source_id: 41}));
+assert.equal((unknown.match(/Not known/g) || []).length, 1, 'a missing date says so instead of leaving a gap');
+assert.match(unknown, /<td class="ov-upto"><a class="ov-set" href="#settings\/dashboard" data-set="41">Set a query<\/a><\/td>/,
+    'a table without a query says where to give it one, and has nothing to read yet');
+
+// Data up to: one value from the table's own query, or why there is none.
+assert.equal(page.upTo('2026-12-13'), '13 Dec 2026');
+assert.equal(page.upTo('2026-W50'), '2026-W50', 'a week number is shown as the query returned it');
+assert.equal(upToHtml(item('t', {data_up_to: null, up_to_state: 'off', up_to_read_at: null})), '<span class="ov-dim">Not monitored</span>',
+    'left out on purpose: no value, no link and no button');
+assert.match(upToHtml(item('t', {data_up_to: null, up_to_state: 'pending', up_to_read_at: null, source_id: 42})),
+    /^<span class="ov-dim">Not read yet<\/span><button type="button" class="ov-read" data-read="42"/, 'a saved query that has not run yet can be run');
+assert.match(upToHtml(item('t', {data_up_to: '2026-W50'})), /^2026-W50<span class="ov-age"/);
+const stale = upToHtml(item('t', {up_to_state: 'error', up_to_error: 'column "week_<endd>" does not exist'}));
+assert.match(stale, /^13 Dec 2026<span class="ov-age"[^>]*>[^<]+<\/span><span class="ov-read-failed" title="column &quot;week_&lt;endd&gt;&quot; does not exist">Query failed<\/span><button/,
+    'a failed read keeps the last value and says in words that it failed, with the reason');
+assert.match(upToHtml(item('t', {data_up_to: null, up_to_state: 'error', up_to_error: 'x'})), /^<span class="ov-read-failed" title="x">Query failed<\/span><button/,
+    'with no earlier value there is only the failure');
+assert.equal(upToHtml(report('r', {data_up_to: null})), '<span class="ov-dim">Not known</span>');
+assert.equal(upToHtml(report('r')), '12 Dec 2026', 'a report has no query of its own, so no button');
 const marked = rowHtml(item('staging.orders', {flow_name: 'Orders', attention: [failed('Orders', 2), review('Sales <weekly>', 2), fix('Orders', 1, 2)]}));
 assert.match(marked, /<tr class="ov-flagged">/);
 assert.match(marked, /<td>Orders<\/td>\s*<td><\/td>\s*<td class="ov-reasons"><button type="button" class="ov-reason" data-reason="failed" data-flow-owner="2">Flow failed · Orders<\/button>/,
@@ -101,7 +123,7 @@ assert.match(marked, /data-reason="review" data-flow-owner="">2 data issues to r
 const reportRow = rowHtml(report('Inflow <outflow>', {reads: ['reporting.mv_a', 'staging.b'], attention: [review('Sales weekly')]}));
 assert.match(reportRow, /<td class="ov-name ov-report">Inflow &lt;outflow&gt;<span class="ov-reads">Reads reporting\.mv_a, staging\.b<\/span><\/td>/, 'a report says what it reads');
 assert.match(reportRow, /14 Dec, 06:00<span class="ov-age" title="Last refresh that published the report">/);
-assert.match(reportRow, /<td>12 Dec 2026<\/td>\s*<td>Inflow &lt;outflow&gt; refresh<\/td>/);
+assert.match(reportRow, /<td class="ov-upto">12 Dec 2026<\/td>\s*<td>Inflow &lt;outflow&gt; refresh<\/td>/);
 assert.match(reportRow, /1 data issue to review · Sales weekly</, 'the Flow run succeeded, and there is still a data issue behind the report');
 assert.match(rowHtml(report('Price watch', {attention: [failed('Price watch', 2, true)]})), /data-reason="failed" data-flow-owner="2" data-report="1">Flow failed · Price watch</,
     'a failed refresh is marked as a report\'s, for where its link leads');
@@ -111,29 +133,28 @@ assert.doesNotMatch(marked, /data-report/);
 
 const list = [
     item('staging.b', {last_refreshed: '2026-12-10T00:00:00Z', data_up_to: '2026-12-09'}),
-    item('staging.a', {last_refreshed: null, data_up_to: null}),
+    item('staging.a', {last_refreshed: null, ...noQuery}),
     item('reporting.mv_c', {kind: 'view', last_refreshed: '2026-12-14T00:00:00Z', flow_name: 'Orders', attention: [review('Orders')]}),
     item('reporting.mv_quiet', {kind: 'view'}),
     item('staging.d', {last_refreshed: '2026-12-12T00:00:00Z', flow_name: 'Stock', attention: [failed('Stock')]}),
-    item('staging.from_script', {kind: 'other', last_refreshed: null}),
 ];
 const world = data(list, {reports: [report('Price watch'), report('Inflow outflow', {reads: ['reporting.mv_c'], attention: [review('Orders'), fix('Returns')]})]});
 state.data = world;
 const names = group => Array.from(rows(world, group), entry => entry.name);
-assert.deepEqual(names('table'), ['staging.d', 'staging.a', 'staging.b', 'staging.from_script'], 'what needs someone comes first, then by name; a name only the script knows counts as a table');
+assert.deepEqual(names('table'), ['staging.d', 'staging.a', 'staging.b'], 'what needs someone comes first, then by name');
 assert.deepEqual(names('view'), ['reporting.mv_c', 'reporting.mv_quiet']);
 assert.deepEqual(names('report'), ['Inflow outflow', 'Price watch']);
 Object.assign(state, {sort: 'refreshed', down: false});
-assert.deepEqual(names('table'), ['staging.b', 'staging.d', 'staging.a', 'staging.from_script'], 'oldest first, unknown last');
+assert.deepEqual(names('table'), ['staging.b', 'staging.d', 'staging.a'], 'oldest first, unknown last');
 state.down = true;
-assert.deepEqual(names('table'), ['staging.d', 'staging.b', 'staging.a', 'staging.from_script'], 'unknown stays last when the order is reversed');
+assert.deepEqual(names('table'), ['staging.d', 'staging.b', 'staging.a'], 'unknown stays last when the order is reversed');
 Object.assign(state, {sort: 'flag', down: false});
 
 // All three start closed: a heading each, how many it holds and, in red, how many need someone.
 const closed = groupsHtml(world);
 assert.match(closed, /data-toggle="report" aria-expanded="false" aria-controls="ov-group-report">\s*<span class="ov-caret" aria-hidden="true">▸<\/span><span class="ov-group-name">HTML reports<\/span>\s*<span class="ov-group-count">2<\/span>\s*<span class="ov-need"><b>1<\/b> needs attention<\/span>/);
 assert.match(closed, /<span class="ov-group-name">Materialized views<\/span>\s*<span class="ov-group-count">2<\/span>\s*<span class="ov-need"><b>1<\/b> needs attention<\/span>/);
-assert.match(closed, /<span class="ov-group-name">Tables<\/span>\s*<span class="ov-group-count">4<\/span>\s*<span class="ov-need"><b>1<\/b> needs attention<\/span>/);
+assert.match(closed, /<span class="ov-group-name">Tables<\/span>\s*<span class="ov-group-count">3<\/span>\s*<span class="ov-need"><b>1<\/b> needs attention<\/span>/);
 assert.ok(closed.indexOf('HTML reports') < closed.indexOf('Materialized views') && closed.indexOf('Materialized views') < closed.indexOf('>Tables<'), 'reports, then views, then tables');
 assert.equal((closed.match(/<div id="ov-group-(report|view|table)" hidden><\/div>/g) || []).length, 3, 'a closed list draws no rows');
 assert.doesNotMatch(closed, /<table/);
@@ -213,9 +234,11 @@ state.data = null;
 
 // --- The line under the search ----------------------------------------------------------------
 
-assert.equal(noteHtml({up_to_configured: true, up_to_error: null}), '', 'nothing to say when all is well');
-assert.match(noteHtml({up_to_configured: false, up_to_error: null}), /Data up to needs the super view script: <a href="#settings\/freshness">/);
-assert.match(noteHtml({up_to_configured: true, up_to_error: 'relation "x" does not exist'}), /ov-error">Data up to was not read\. relation &quot;x&quot; does not exist/);
+assert.equal(noteHtml({hidden_databases: []}), '', 'nothing to say when every database is listed');
+assert.equal(noteHtml({}), '');
+assert.equal(noteHtml({hidden_databases: ['archive', 'old <db>']}),
+    '<span class="ov-note">Not listed: archive, old &lt;db&gt;. <a href="#settings/dashboard">Settings &gt; Dashboard</a></span>',
+    'databases left out in Settings are named, with where to bring them back');
 
 // --- A failed load says so and can be tried again; it never throws into the page around it --------
 
@@ -242,7 +265,7 @@ page.dispose();
 timers.length = 0;
 Object.assign(cards, {bound: null, disposed: 0});
 
-// --- Opening, opening a list, Read now, and following the cards --------------------------------------
+// --- Opening, opening a list, Read all, Read, and following the cards --------------------------------
 
 const rendering = page.render();
 take('GET', '/api/overview').resolve(data([item('staging.a')], failing));
@@ -251,7 +274,8 @@ assert.match(html, /<div class="ov-top"><label class="ov-owner">Owner <select id
     'whose, the numbers, then reports, views and tables, then the data issue cards');
 assert.doesNotMatch(html, /<h1|<h2|<p /, 'no title block and no explanatory paragraph');
 assert.doesNotMatch(html, /<table/, 'every list is closed on a first visit');
-assert.match(html, /Last refreshed checked .* · data up to read /);
+assert.match(html, /<span class="ov-note" id="ov-checked">Last refreshed checked [^<·]+<\/span>/);
+assert.match(html, /id="ov-refresh" title="Run every data up to query now">Read all<\/button>/);
 page.bind();
 assert.equal(typeof cards.bound, 'function');
 assert.deepEqual(timers.filter(Boolean).map(timer => timer.delay), [60000]);
@@ -279,7 +303,7 @@ assert.ok(refresh.disabled && refresh.textContent === 'Reading…');
 take('POST', '/api/overview/refresh').resolve(data([item('staging.a', {data_up_to: '2026-12-14'})]));
 await settle();
 assert.match(elements['ov-table'].innerHTML, /14 Dec 2026/);
-assert.ok(!refresh.disabled && refresh.textContent === 'Read now');
+assert.ok(!refresh.disabled && refresh.textContent === 'Read all');
 assert.match(elements['ov-tiles'].innerHTML, /data-tile="flows"><strong>0</, 'the numbers follow the same answer');
 
 press();
@@ -288,6 +312,43 @@ await settle();
 assert.match(elements['ov-notes'].innerHTML, /Not read\. The server is busy\./);
 assert.ok(!refresh.disabled, 'the button works again after a refusal');
 assert.match(elements['ov-table'].innerHTML, /14 Dec 2026/, 'the list stays as it was');
+
+// Read on one row runs that table's query only, and the row shows what it gave.
+press();
+take('POST', '/api/overview/refresh').resolve(data([item('staging.a', {source_id: 7}), item('staging.b', {source_id: 8})]));
+await settle();
+const readRow = id => section({name: 'read', dataset: {read: String(id)}});
+readRow(7);
+readRow(7);
+assert.equal(requests.filter(entry => entry.method === 'POST').length, 1, 'a second click while its query runs sends nothing');
+assert.match(elements['ov-table'].innerHTML, /data-read="7" disabled[^>]*>Reading…<\/button>.*data-read="8" title[^>]*>Read<\/button>/s, 'only that row is busy');
+assert.equal(elements['ov-notes'].innerHTML, '', 'the earlier refusal is no longer shown');
+take('POST', '/api/overview/up-to/7/read').resolve({query: 'SELECT 1', monitored: true, state: 'value', data_up_to: '2026-12-15', error: null, read_at: '2026-12-15T09:00:00Z'});
+await settle();
+assert.match(elements['ov-table'].innerHTML, /staging\.a.*15 Dec 2026.*data-read="7" title[^>]*>Read<\/button>.*staging\.b.*13 Dec 2026/s);
+// Its query fails: the row keeps the last value and says so.
+readRow(7);
+take('POST', '/api/overview/up-to/7/read').resolve({query: 'SELECT 1', monitored: true, state: 'error', data_up_to: '2026-12-15', error: 'relation "x" does not exist', read_at: '2026-12-15T09:05:00Z'});
+await settle();
+assert.match(elements['ov-table'].innerHTML, /15 Dec 2026.*<span class="ov-read-failed" title="relation &quot;x&quot; does not exist">Query failed<\/span>/s);
+// The request itself is refused: said under the search, and the button works again.
+readRow(8);
+take('POST', '/api/overview/up-to/8/read').reject(new Error('This table or view is no longer listed.'));
+await settle();
+assert.match(elements['ov-notes'].innerHTML, /ov-error">Not read\. This table or view is no longer listed\./);
+assert.match(elements['ov-table'].innerHTML, /data-read="8" title[^>]*>Read<\/button>/);
+// "Set a query" tells Settings which table it was clicked on; the link itself does the navigating.
+section({name: 'set', dataset: {set: '41'}});
+assert.equal(context.window.settingsUpToAsked, 41);
+// With no query anywhere there is nothing for Read all to run.
+press();
+take('POST', '/api/overview/refresh').resolve(data([item('staging.a', noQuery), item('staging.c', {data_up_to: null, up_to_state: 'off', up_to_read_at: null})]));
+await settle();
+assert.equal(refresh.hidden, true);
+press();
+take('POST', '/api/overview/refresh').resolve(data([item('staging.a', {data_up_to: '2026-12-14'})]));
+await settle();
+assert.equal(refresh.hidden, false);
 
 // A card was decided: the numbers follow at once and the lists are read again once.
 cards.counts = {open: 4, wrong: 1, fixed: 0, invalid: 1, fixed_recently: 2};

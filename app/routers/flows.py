@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_va
 from app.config import DB_PATH, UPLOAD_PGHOST, UPLOAD_PGPORT
 from app.database import get_db
 from app import flow_paths, flow_layout, flow_capacity, flow_tasks, flow_parallel, flow_browser, flow_recording, flow_view_refresh
-from app import flow_email_delivery, flow_excel, flow_job_limits, flow_python, flow_validation, html_report_sources, html_reports, settings_registry, user_identity
+from app import data_overview, flow_email_delivery, flow_excel, flow_job_limits, flow_python, flow_validation, html_report_sources, html_reports, settings_registry, user_identity
 from app.flow_credentials import asap_credential_status, save_asap_credentials, settings_file_credentials
 from app.flow_asap_exports import (
     public_asap_download_types,
@@ -7184,6 +7184,8 @@ def update_run(worker_id: str, run_id: int, body: WorkerProgress):
     if body.status == "succeeded":
         # Common-sense checks for the Data validation page; never part of the run.
         flow_validation.after_run(run_id)
+        # How far the data of what this run wrote or refreshed now goes.
+        data_overview.after_run(run_id)
     owner_alert = notify_flow_owner_of_failure(run_id) if body.status == "failed" else None
     email = flow_email_delivery.deliver_run_file(run_id) if email_pending else None
     return {"run_id": run_id, "status": body.status, "owner_alert": owner_alert, "email": email}

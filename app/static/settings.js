@@ -13,6 +13,8 @@ let settingsState = {
     secretEditing: null, secretConfirming: null, secretError: '', tests: {},
     portal: null, portalMode: '', portalError: '',
     pageView: null, pageLoad: 0,
+    // Settings > Dashboard: the tables and views with their "data up to" queries.
+    upTo: null, upToError: '', upToLoading: false, upToFind: '', upToOpen: null, upToEdits: {}, upToBusy: {}, upToMessages: {},
 };
 
 // app.js lists the moved pages in settingsSubpages. It loads after this file,
@@ -186,6 +188,189 @@ function settingsLogsHtml() {
             <span class="st-help" id="st-logs-message" role="status">${esc(settingsState.logsMessage)}</span></p></div>`;
 }
 
+// Settings > Dashboard: one query per table or materialized view that returns how
+// far its data goes. Anyone can write one; it is checked and run read-only by
+// the server. A relation that needs no such value is switched to not monitored.
+function settingsUpToValue(value) {
+    const format = window.DataOverview && window.DataOverview.upTo;
+    return format ? format(value) : String(value);
+}
+
+function settingsUpToState(item) {
+    if (!item.monitored) return '<span class="st-help">Not monitored</span>';
+    if (item.state === 'none') return '<span class="st-help">No query</span>';
+    if (item.state === 'pending') return '<span class="st-help">Not read yet</span>';
+    const value = item.data_up_to ? `Up to ${esc(settingsUpToValue(item.data_up_to))}` : '';
+    const failed = item.state === 'error' ? `<span class="st-bad">Query failed: ${esc(item.error || '')}</span>` : '';
+    return [value, failed].filter(Boolean).join(' · ');
+}
+
+function settingsUpToRowHtml(item, several) {
+    const id = item.source_id;
+    const open = settingsState.upToOpen === id;
+    const busy = settingsState.upToBusy[id];
+    const message = settingsState.upToMessages[id];
+    const text = id in settingsState.upToEdits ? settingsState.upToEdits[id] : (item.query || '');
+    const editor = open ? `<div class="st-upto-editor">
+            <label class="sr-only" for="st-upto-query-${id}">Query for ${esc(item.name)}</label>
+            <textarea id="st-upto-query-${id}" class="st-mono" data-st-upto-query="${id}" rows="4" spellcheck="false" placeholder="SELECT max(order_date) FROM ${esc(item.name)}">${esc(text)}</textarea>
+            <p class="st-help">One SELECT that returns one value: the date, or week, this ${item.kind === 'view' ? 'view' : 'table'}'s data goes up to. It runs read-only.</p>
+            <p class="st-upto-actions"><button type="button" class="btn-sm" data-st-upto="save" data-id="${id}"${busy ? ' disabled' : ''}>${busy === 'save' ? 'Saving…' : 'Save and read'}</button>
+                <button type="button" class="btn-sm btn-outline" data-st-upto="try" data-id="${id}"${busy ? ' disabled' : ''}>${busy === 'try' ? 'Testing…' : 'Test'}</button>
+                <button type="button" class="btn-sm btn-outline" data-st-upto="close" data-id="${id}"${busy ? ' disabled' : ''}>Cancel</button></p>
+        </div>` : '';
+    return `<li class="st-upto-row" data-upto-row="${id}">
+        <div class="st-upto-line">
+            <span class="st-mono st-upto-name">${several ? esc(item.database) + '.' : ''}${esc(item.name)}</span>
+            <span class="st-upto-kind">${item.kind === 'view' ? 'Materialized view' : 'Table'}</span>
+            <span class="st-upto-state">${settingsUpToState(item)}</span>
+            <label class="st-upto-monitored"><input type="checkbox" data-st-upto-monitored="${id}"${(busy === 'monitor' ? !item.monitored : item.monitored) ? ' checked' : ''}${busy ? ' disabled' : ''}> Monitored</label>
+            <button type="button" class="btn-sm btn-outline" data-st-upto="open" data-id="${id}" aria-expanded="${open}"${item.monitored ? '' : ' disabled'}>${item.query ? 'Edit query' : 'Add query'}</button>
+        </div>
+        ${message ? `<p class="st-test ${message.ok ? 'st-ok' : 'st-bad'}" role="status">${esc(message.text)}</p>` : ''}
+        ${editor}</li>`;
+}
+
+function settingsUpToListHtml() {
+    const data = settingsState.upTo;
+    const find = settingsState.upToFind.trim().toLowerCase();
+    const several = data.databases.length > 1;
+    const rows = data.items.filter(item => !find || `${item.database}.${item.name}`.toLowerCase().includes(find));
+    if (!data.items.length) return '<p class="st-empty">No table or materialized view is listed yet. They appear after a full scan: <a href="#scanner" data-st-page="scanner">Scanner</a>.</p>';
+    if (!rows.length) return '<p class="st-empty">Nothing matches.</p>';
+    return `<ul class="st-upto-list">${rows.map(item => settingsUpToRowHtml(item, several)).join('')}</ul>`;
+}
+
+// Under "Databases on the dashboard": the names the scans know, and any typed name that is none of them.
+function settingsUpToDatabasesHtml() {
+    const data = settingsState.upTo;
+    if (!data || !data.databases.length) return '';
+    const known = data.databases.map(item => `${esc(item.name)} (${item.relations})`).join(', ');
+    const names = new Set(data.databases.map(item => item.name.toLowerCase()));
+    const row = settingsRow('dashboard.databases');
+    const typed = row ? settingsListItems(row) : [];
+    const unknown = typed.filter(name => !names.has(name.toLowerCase()));
+    return `<p class="st-help st-upto-known">Scanned databases, with their tables and views: ${known}</p>
+        ${unknown.length ? `<p class="st-test st-bad" role="status">No scanned database is named ${esc(unknown.join(', '))}.</p>` : ''}`;
+}
+
+function settingsListItems(row) {
+    const value = settingsState.edits[row.key] === null ? row.default : settingsCurrent(row);
+    return (Array.isArray(value) ? value : String(value || '').split(/[,\n]/)).map(item => String(item).trim()).filter(Boolean);
+}
+
+// The Dashboard section in reading order: what is listed, data up to with its queries, then the data issue checks.
+function settingsDashboardHtml(section) {
+    const first = ['What is listed', 'Data up to'];
+    const rank = group => (first.includes(group.title) ? first.indexOf(group.title) : first.length);
+    return [...section.groups].sort((a, b) => rank(a) - rank(b)).map(group => settingsGroupHtml(section, group, '')
+        + (group.title === 'What is listed' ? settingsUpToDatabasesHtml() : '')
+        + (group.title === 'Data up to' ? settingsUpToHtml() : '')).join('');
+}
+
+function settingsUpToCounts() {
+    const items = settingsState.upTo.items;
+    return `${items.length} tables and views · ${items.filter(item => item.monitored && item.query).length} with a query · `
+        + `${items.filter(item => !item.monitored).length} not monitored`;
+}
+
+function settingsUpToHtml() {
+    const head = '<div class="st-group-head"><h3>Data up to queries</h3></div>';
+    if (settingsState.upToError) {
+        return `<div class="st-group">${head}<p class="st-test st-bad" role="alert">The tables and views could not be loaded: ${esc(settingsState.upToError)}</p>
+            <p><button type="button" class="btn-sm btn-outline" data-st-upto="reload">Try again</button></p></div>`;
+    }
+    const data = settingsState.upTo;
+    if (!data) {
+        settingsUpToLoad();
+        return `<div class="st-group">${head}<p class="st-empty" role="status">Loading the tables and views…</p></div>`;
+    }
+    return `<div class="st-group" id="st-upto">${head}
+        <p class="st-help" id="st-upto-counts">${settingsUpToCounts()}</p>
+        <p><label class="sr-only" for="st-upto-find">Find a table or view</label><input type="search" id="st-upto-find" placeholder="Find a table or view" value="${esc(settingsState.upToFind)}"></p>
+        <div id="st-upto-list">${settingsUpToListHtml()}</div></div>`;
+}
+
+// The list is read again each time the section opens: a query may have run since.
+function settingsUpToForget() {
+    Object.assign(settingsState, { upTo: null, upToError: '', upToFind: '', upToOpen: null, upToEdits: {}, upToBusy: {}, upToMessages: {} });
+}
+
+async function settingsUpToLoad() {
+    if (settingsState.upToLoading) return;
+    settingsState.upToLoading = true;
+    try {
+        settingsState.upTo = await api('/api/overview/up-to');
+        settingsState.upToError = '';
+    } catch (error) {
+        settingsState.upToError = error.message;
+    }
+    settingsState.upToLoading = false;
+    if (settingsState.section !== 'dashboard') return;
+    // "Set a query" on the dashboard names the table it was clicked on.
+    const asked = Number(window.settingsUpToAsked);
+    window.settingsUpToAsked = null;
+    const wanted = asked && settingsState.upTo && settingsState.upTo.items.find(item => item.source_id === asked && item.monitored);
+    if (wanted) settingsState.upToOpen = asked;
+    settingsRefresh(wanted ? `st-upto-query-${asked}` : undefined);
+    if (wanted) document.querySelector(`[data-upto-row="${asked}"]`)?.scrollIntoView({ block: 'center' });
+}
+
+// Only the list is redrawn, so the search box keeps its caret.
+function settingsUpToRedraw(focusId) {
+    const list = $('#st-upto-list');
+    if (!list) { settingsRefresh(focusId); return; }
+    list.innerHTML = settingsUpToListHtml();
+    $('#st-upto-counts').textContent = settingsUpToCounts();
+    if (focusId) document.getElementById(focusId)?.focus();
+}
+
+async function settingsUpToAction(action, id) {
+    const state = settingsState;
+    if (action === 'reload') { state.upToError = ''; state.upTo = null; settingsRefresh(); return; }
+    const item = state.upTo.items.find(row => row.source_id === id);
+    if (!item) return;
+    const text = () => (id in state.upToEdits ? state.upToEdits[id] : (item.query || ''));
+    if (action === 'open') {
+        state.upToOpen = state.upToOpen === id ? null : id;
+        settingsUpToRedraw(state.upToOpen === id ? `st-upto-query-${id}` : null);
+        return;
+    }
+    if (action === 'close') {
+        delete state.upToEdits[id]; delete state.upToMessages[id]; state.upToOpen = null;
+        settingsUpToRedraw(); return;
+    }
+    state.upToBusy[id] = action;
+    delete state.upToMessages[id];
+    settingsUpToRedraw();
+    try {
+        if (action === 'try') {
+            const answer = await apiPostJson(`/api/overview/up-to/${id}/try`, { query: text() });
+            state.upToMessages[id] = answer.error ? { ok: false, text: `The query failed: ${answer.error}` }
+                : { ok: true, text: `Returns ${settingsUpToValue(answer.data_up_to)}. Not saved yet.` };
+        } else {
+            const monitored = action === 'monitor' ? !item.monitored : item.monitored;
+            const query = action === 'monitor' ? item.query : text();
+            Object.assign(item, await apiPut(`/api/overview/up-to/${id}`, { query: query || null, monitored }));
+            if (action === 'save') {
+                delete state.upToEdits[id];
+                if (item.query) Object.assign(item, await apiPost(`/api/overview/up-to/${id}/read`));
+                state.upToMessages[id] = !item.query ? { ok: true, text: 'Saved without a query.' }
+                    : item.state === 'error' ? { ok: false, text: `Saved. The query failed: ${item.error}` }
+                    : { ok: true, text: `Saved. Up to ${settingsUpToValue(item.data_up_to)}.` };
+                if (item.state !== 'error') state.upToOpen = null;
+            } else if (!item.monitored && state.upToOpen === id) {
+                state.upToOpen = null;
+            }
+        }
+    } catch (error) {
+        state.upToMessages[id] = { ok: false, text: `Not saved. ${error.message}` };
+        if (action === 'try') state.upToMessages[id].text = `Not tested. ${error.message}`;
+    }
+    delete state.upToBusy[id];
+    settingsUpToRedraw();
+}
+
 // A sign-in the portal refused, or that failed twice, is not submitted again
 // by any worker. Said at the top of Connections, where it is corrected.
 function settingsPortalPausedHtml() {
@@ -297,7 +482,7 @@ function settingsPanelHtml() {
     }).join('');
     return `<header><h2>${esc(section.name)}</h2><p>${esc(section.blurb)}</p></header>
         ${section.id === 'connections' ? settingsPortalPausedHtml() : ''}
-        ${section.groups.map(group => settingsGroupHtml(section, group, '')).join('')}
+        ${section.id === 'dashboard' ? settingsDashboardHtml(section) : section.groups.map(group => settingsGroupHtml(section, group, '')).join('')}
         ${section.id === 'connections' ? settingsPortalHtml() : ''}
         ${links ? `<div class="st-group"><h3>Set somewhere else</h3><ul class="st-links">${links}</ul></div>` : ''}`;
 }
@@ -406,6 +591,7 @@ async function settingsRenderPage(page) {
 // was left.
 async function renderSettings(section) {
     if (section) { settingsState.section = section; settingsState.query = ''; settingsState.onlyChanged = false; }
+    settingsUpToForget();
     const load = ++settingsState.pageLoad;
     const page = settingsPage(settingsState.section);
     settingsState.pageView = null;
@@ -484,6 +670,7 @@ async function settingsOpenSection(id) {
     // to the entry of the section that opened instead of being dropped.
     const refocus = $('#st-rail').contains(document.activeElement) || $('#st-panel').contains(document.activeElement);
     settingsState.section = id; settingsState.query = ''; settingsState.onlyChanged = false;
+    settingsUpToForget();
     $('#st-search').value = ''; $('#st-only-changed').checked = false;
     const page = settingsPage(id);
     const load = ++settingsState.pageLoad;
@@ -686,6 +873,8 @@ function bindSettingsPage() {
     page.addEventListener('input', event => {
         const target = event.target;
         if (target.id === 'st-search') { settingsState.query = target.value.trim(); settingsRefresh(); return; }
+        if (target.id === 'st-upto-find') { settingsState.upToFind = target.value; settingsUpToRedraw(); return; }
+        if (target.dataset.stUptoQuery) { settingsState.upToEdits[Number(target.dataset.stUptoQuery)] = target.value; return; }
         const key = target.dataset.stKey;
         const row = key && settingsRow(key);
         if (!row) return;
@@ -705,6 +894,7 @@ function bindSettingsPage() {
     });
     page.addEventListener('change', event => {
         if (event.target.id === 'st-only-changed') { settingsState.onlyChanged = event.target.checked; settingsRefresh(); }
+        if (event.target.dataset.stUptoMonitored) settingsUpToAction('monitor', Number(event.target.dataset.stUptoMonitored));
     });
     page.addEventListener('click', async event => {
         const section = event.target.closest('[data-st-section]');
@@ -721,6 +911,8 @@ function bindSettingsPage() {
         if (secretButton) { await settingsSecretAction(secretButton); return; }
         const portalButton = event.target.closest('[data-st-portal]');
         if (portalButton) { await settingsPortalAction(portalButton); return; }
+        const upToButton = event.target.closest('[data-st-upto]');
+        if (upToButton) { await settingsUpToAction(upToButton.dataset.stUpto, Number(upToButton.dataset.id)); return; }
         const testButton = event.target.closest('[data-st-test]');
         if (testButton) { await settingsTest(testButton.dataset.stTest); return; }
         const link = event.target.closest('[data-st-page]');

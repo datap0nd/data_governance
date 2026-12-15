@@ -5,7 +5,7 @@
 // belongs to the person using this browser; the Owner box shows someone else's,
 // or everything.
 window.DataOverview = (() => {
-    const state = { data: null, sort: "flag", down: false, text: "", timer: null, busy: false, seen: "", opened: null };
+    const state = { data: null, sort: "flag", down: false, text: "", timer: null, busy: false, seen: "", opened: null, reading: new Set(), note: "" };
     const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", day: "numeric", month: "short", year: "numeric" });
     const clock = new Intl.DateTimeFormat("en-GB", {
         timeZone: "Asia/Dubai", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
@@ -39,6 +39,10 @@ window.DataOverview = (() => {
         const at = instant(text);
         return at ? clock.format(at) : text;
     }
+
+    // A query may return a date or something else, a week number for instance, which is shown as it came.
+    const isDate = value => /^\d{4}-\d\d-\d\d/.test(String(value || ""));
+    const upTo = value => (isDate(value) ? shown(value) : String(value));
 
     const owner = () => window.DataValidation.owner();
 
@@ -94,7 +98,7 @@ window.DataOverview = (() => {
     const SORTS = {
         name: item => item.name.toLowerCase(),
         refreshed: item => instant(item.last_refreshed)?.getTime() ?? null,
-        up_to: item => instant(item.data_up_to)?.getTime() ?? null,
+        up_to: item => (isDate(item.data_up_to) ? instant(item.data_up_to)?.getTime() : null) ?? null,
         flow: item => (item.flow_name || "").toLowerCase() || null,
         owner: item => ownerNames(item).toLowerCase() || null,
     };
@@ -102,7 +106,7 @@ window.DataOverview = (() => {
     function flagged(item) { return item.attention.length > 0; }
 
     // A name the script returned and no scan has listed counts as a table.
-    const groupOf = item => (item.kind === "other" ? "table" : item.kind);
+    const groupOf = item => item.kind;
     const everything = data => [...data.reports, ...data.objects.items];
     const needle = () => state.text.trim().toLowerCase();
 
@@ -132,16 +136,28 @@ window.DataOverview = (() => {
         return `<button type="button" class="ov-reason" data-reason="${reason.kind}" data-flow-owner="${reason.owner_id || ""}"${reason.html_report ? ' data-report="1"' : ""}>${text} · ${esc(reason.flow_name)}</button>`;
     }
 
+    // A report's date comes from what it reads. A table or view has its own query: its answer, when it was
+    // asked, and a button to ask again; or that it has none yet; or that it is left out on purpose.
+    function upToHtml(item) {
+        if (item.kind === "report") return item.data_up_to ? esc(upTo(item.data_up_to)) : '<span class="ov-dim">Not known</span>';
+        if (item.up_to_state === "off") return '<span class="ov-dim">Not monitored</span>';
+        if (item.up_to_state === "none") return `<a class="ov-set" href="#settings/dashboard" data-set="${item.source_id}">Set a query</a>`;
+        const busy = state.reading.has(item.source_id);
+        const value = item.data_up_to ? esc(upTo(item.data_up_to)) : item.up_to_state === "error" ? "" : '<span class="ov-dim">Not read yet</span>';
+        const age = item.data_up_to && item.up_to_read_at ? `<span class="ov-age" title="When its query last ran">${esc(ago(item.up_to_read_at))}</span>` : "";
+        const failed = item.up_to_state === "error" ? `<span class="ov-read-failed" title="${esc(item.up_to_error || "")}">Query failed</span>` : "";
+        return `${value}${age}${failed}<button type="button" class="ov-read" data-read="${item.source_id}"${busy ? " disabled" : ""} title="Run its query now" aria-label="Read data up to for ${esc(item.name)} now">${busy ? "Reading…" : "Read"}</button>`;
+    }
+
     function rowHtml(item) {
         const cell = (value, source) => value
             ? `${esc(shown(value))}<span class="ov-age"${source ? ` title="${esc(source)}"` : ""}>${esc(ago(value))}</span>`
             : '<span class="ov-dim">Not known</span>';
         const reads = item.reads && item.reads.length ? `<span class="ov-reads">Reads ${esc(item.reads.join(", "))}</span>` : "";
-        const unscanned = item.kind === "other" ? ' <span class="ov-kind" title="Named by the super view script; no scan has listed it.">Not scanned</span>' : "";
         return `<tr class="${flagged(item) ? "ov-flagged" : ""}">
-            <td class="ov-name${item.kind === "report" ? " ov-report" : ""}">${esc(item.name)}${unscanned}${reads}</td>
+            <td class="ov-name${item.kind === "report" ? " ov-report" : ""}">${esc(item.name)}${reads}</td>
             <td>${cell(item.last_refreshed, item.refreshed_from)}</td>
-            <td>${item.data_up_to ? esc(shown(item.data_up_to)) : '<span class="ov-dim">Not known</span>'}</td>
+            <td class="ov-upto">${upToHtml(item)}</td>
             <td>${item.flow_name ? esc(item.flow_name) : ""}</td>
             <td>${esc(ownerNames(item))}</td>
             <td class="ov-reasons">${item.attention.map(reasonHtml).join("")}</td>
@@ -192,19 +208,18 @@ window.DataOverview = (() => {
 
     // One line under the search, only when something needs saying.
     function noteHtml(objects) {
-        if (objects.up_to_error) return `<span class="ov-note ov-error">Data up to was not read. ${esc(objects.up_to_error)}</span>`;
-        if (!objects.up_to_configured) {
-            return '<span class="ov-note">Data up to needs the super view script: '
-                + '<a href="#settings/freshness">System &gt; Settings &gt; Freshness and alerts</a>.</span>';
-        }
-        return "";
+        if (state.note) return `<span class="ov-note ov-error">${esc(state.note)}</span>`;
+        const hidden = objects.hidden_databases || [];
+        if (!hidden.length) return "";
+        return `<span class="ov-note">Not listed: ${esc(hidden.join(", "))}. <a href="#settings/dashboard">Settings &gt; Dashboard</a></span>`;
     }
 
-    // When each of the two dates was last read.
     function checkedText(objects) {
-        return [objects.checked_at ? `Last refreshed checked ${ago(objects.checked_at)}` : "",
-            objects.up_to_read_at ? `data up to read ${ago(objects.up_to_read_at)}` : ""].filter(Boolean).join(" · ");
+        return objects.checked_at ? `Last refreshed checked ${ago(objects.checked_at)}` : "";
     }
+
+    // Read all is offered once at least one table or view has a query to run.
+    const anyQuery = objects => objects.items.some(item => ["value", "error", "pending"].includes(item.up_to_state));
 
     function sectionHtml(data) {
         const objects = data.objects;
@@ -213,7 +228,7 @@ window.DataOverview = (() => {
                 <input type="search" id="ov-search" placeholder="Find a report, view, table or Flow" aria-label="Find a report, view, table or Flow" value="${esc(state.text)}">
                 <span class="ov-spacer"></span>
                 <span class="ov-note" id="ov-checked">${checkedText(objects)}</span>
-                <button type="button" class="btn-sm btn-outline" id="ov-refresh"${objects.up_to_configured ? "" : " hidden"}>Read now</button></div>
+                <button type="button" class="btn-sm btn-outline" id="ov-refresh" title="Run every data up to query now"${anyQuery(objects) ? "" : " hidden"}>Read all</button></div>
             <div id="ov-notes">${noteHtml(objects)}</div>
             <div id="ov-table">${groupsHtml(data)}</div>
         </section>`;
@@ -229,7 +244,7 @@ window.DataOverview = (() => {
         if (held) document.querySelector(`[data-toggle="${held}"]`)?.focus();
         el("ov-notes").innerHTML = noteHtml(objects);
         el("ov-checked").textContent = checkedText(objects);
-        el("ov-refresh").hidden = !objects.up_to_configured;
+        el("ov-refresh").hidden = !anyQuery(objects);
     }
 
     function toggle(group) {
@@ -304,15 +319,36 @@ window.DataOverview = (() => {
         const button = el("ov-refresh");
         button.disabled = true;
         button.textContent = "Reading…";
+        state.note = "";
         try {
             state.data = await apiPost("/api/overview/refresh");
             redrawTiles();
-            redraw();
         } catch (error) {
-            el("ov-notes").innerHTML = `<span class="ov-note ov-error">Not read. ${esc(error.message)}</span>`;
+            state.note = `Not read. ${error.message}`;
         } finally {
             state.busy = false;
-            if (el("ov-refresh")) { button.disabled = false; button.textContent = "Read now"; }
+            if (el("ov-refresh")) { button.disabled = false; button.textContent = "Read all"; redraw(); }
+        }
+    }
+
+    // One table or view: run its query, then show what it gave on its row.
+    async function readOne(sourceId) {
+        if (state.reading.has(sourceId)) return;
+        state.reading.add(sourceId);
+        state.note = "";
+        redraw();
+        try {
+            const answer = await apiPost(`/api/overview/up-to/${sourceId}/read`);
+            const item = state.data.objects.items.find(row => row.source_id === sourceId);
+            if (item) {
+                Object.assign(item, { data_up_to: answer.data_up_to, up_to_state: answer.state, up_to_error: answer.error,
+                    up_to_read_at: answer.read_at });
+            }
+        } catch (error) {
+            state.note = `Not read. ${error.message}`;
+        } finally {
+            state.reading.delete(sourceId);
+            if (el("ov-table")) redraw();
         }
     }
 
@@ -374,6 +410,11 @@ window.DataOverview = (() => {
         section.addEventListener("click", event => {
             const sort = event.target.closest("[data-sort]");
             if (event.target.id === "ov-refresh") { readNow(); return; }
+            // Settings opens on the query of the table the link was clicked on.
+            const set = event.target.closest("[data-set]");
+            if (set) window.settingsUpToAsked = Number(set.dataset.set);
+            const read = event.target.closest("[data-read]");
+            if (read) { readOne(Number(read.dataset.read)); return; }
             const other = event.target.closest("[data-owner]");
             if (other) { showOwner(other.dataset.owner); return; }
             const group = event.target.closest("[data-toggle]");
@@ -396,5 +437,5 @@ window.DataOverview = (() => {
         window.DataValidation.dispose();
     }
 
-    return { render, bind, dispose, _test: { state, tilesHtml, groupsHtml, groupHtml, tableHtml, rowHtml, rows, noteHtml, ownerHtml, ago, shown } };
+    return { render, bind, dispose, upTo, _test: { upToHtml, readOne, state, tilesHtml, groupsHtml, groupHtml, tableHtml, rowHtml, rows, noteHtml, ownerHtml, ago, shown } };
 })();

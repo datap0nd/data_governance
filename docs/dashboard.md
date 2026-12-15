@@ -74,69 +74,78 @@ Flow refreshes (**Flows > HTML Reports**).
 | --- | --- |
 | Last refreshed | The last write PostgreSQL reports for the relation, read at each freshness check. For a materialized view that is its last refresh. A refresh a Flow ran after the latest check is used when it is newer. Needs `track_commit_timestamp = on` on the server; without it the column reads **Not known** |
 | Last published (reports) | The last refresh run that published the report |
-| Data up to | The super view script, below. A report is as current as the oldest thing it reads, so it shows the earliest date among its tables and views |
+| Data up to | The one value its own query returns, below. A report is as current as the oldest thing it reads, so it shows the earliest date among its tables and views |
 | Flow | The production Flow that loads the table through its SQL step, or refreshes the report |
 | Needs attention | The reasons above |
 
 A report also lists what it reads under its name. Rows that need attention come
 first. A column heading sorts by that column. **Not known** means Metronome has
-no value, never that the table is empty. A name the super view script returns
-and no scan has listed is shown under Tables, tagged **Not scanned**.
+no value, never that the table is empty.
 
-## Data up to: the super view script
+## Data up to: one query per table or view
 
 How far the data of a table goes cannot be read from PostgreSQL's own
-bookkeeping: the column that says it differs for every table. That logic stays
-in one SQL script the team maintains. Metronome runs it and shows what it
-returns.
+bookkeeping: the column that says it differs for every table. So each table or
+materialized view has its own query, one `SELECT` that returns one value:
 
-Set it in **System > Settings > Freshness and alerts > Data up to (dashboard)**:
+```sql
+SELECT max(week_end) FROM staging.sales_raw
+```
 
-| Setting | Meaning |
+The value is usually a date. A timestamp is shown in Dubai time, and anything
+else (a week such as `2026-W50`) is shown as the query returned it. Queries are
+written in **System > Settings > Dashboard > Data up to queries**, where every
+table and materialized view the scans know is listed. **Test** runs what is
+typed without saving it; **Save and read** stores it and runs it once. Anyone
+can write a query; the server accepts a single `SELECT` only.
+
+A query runs:
+
+- when someone presses **Read** on its row of the dashboard, or **Read all**
+  above the lists (every query of the databases the dashboard lists);
+- by itself after a Flow run succeeds, for the table that run wrote through its
+  SQL step and for each materialized view it refreshed. **Read data up to after
+  a Flow run** in the same settings tab switches this off.
+
+Nothing runs on a timer, and opening the dashboard runs nothing.
+
+On the dashboard the column shows the value with how long ago it was read, or:
+
+| Shown | Meaning |
 | --- | --- |
-| Super view script | The full path of the `.sql` file on the Metronome computer |
-| Database the script runs in | Empty uses the database of the Flow upload connection |
-| Run the script again every | Minutes, while a dashboard is open. **Read now** on the dashboard runs it at once |
+| Set a query | No query yet. The link opens that table's editor in Settings |
+| Not read yet | A query is saved and has not run |
+| Query failed | The last run of the query failed; the reason shows on hover and in Settings. The last good value stays beside it |
+| Not monitored | Left out on purpose |
 
-What the script must return: one row per table or materialized view, with
+A table that needs no such value, a static mapping table for instance, is left
+out by unticking **Monitored** on its row in Settings. Its query, if it has
+one, is kept and no longer run.
 
-- a text column holding its name: `schema.table`, `table` alone, or
-  `database.schema.table`; a separate schema column is also understood;
-- a date or timestamp column holding the date its data goes up to.
+Metronome never creates, refreshes or changes anything with these queries. Each
+runs in a read-only session (the Flow upload server, else the probe server),
+under **System > Settings > Scanner > Longest a single query may run** (180
+seconds unless changed). A query must return exactly one column and one row
+that is not empty; otherwise the row says which of these failed.
 
-Column names and extra columns do not matter. A name the scans have not listed
-is still shown, with **Last refreshed** not known.
+## Which databases are listed
 
-```sql
-CREATE MATERIALIZED VIEW reporting.super_view AS
-SELECT 'staging.sales_raw' AS object_name, max(week_end) AS up_to FROM staging.sales_raw
-UNION ALL
-SELECT 'reporting.mv_sales_weekly', max(week_end) FROM reporting.mv_sales_weekly;
-```
+**System > Settings > Dashboard > Databases on the dashboard** takes the names
+of the databases whose tables and materialized views the dashboard lists.
+Empty lists every database the scans know; their names are shown under the
+setting. With one database listed, rows read `schema.table`; with several,
+`database.schema.table`. The dashboard names what is left out. Settings keeps
+listing the tables of every database, so a query can be prepared before a
+database is shown.
 
-Metronome never creates, refreshes or drops anything. From the file it takes one
-query and runs only that, in a read-only session (the Flow upload server, else
-the probe server): the body of the `CREATE [MATERIALIZED] VIEW ... AS`, or, when
-the file has none, its last `SELECT`. So the script that builds the view can be
-used as it is, and so can a file that only reads the view the team already
-refreshes:
-
-```sql
-SELECT object_name, up_to FROM reporting.super_view;
-```
-
-The first form computes the dates at each read; the second shows what the view
-held at its last refresh. When building the view takes long (minutes or more),
-use the second form: Metronome runs the query at every read, under the statement
-time limit of its read-only PostgreSQL sessions, so a view that is rebuilt
-overnight is better read than rebuilt.
-
-When the file cannot be read, holds no query, or PostgreSQL refuses the query,
-the dashboard says so above the list and keeps the dates of the last good read.
+The same tab holds the checks behind the data issue cards
+([data validation](data_validation.md)).
 
 ## Code
 
-`app/data_overview.py` (failed Flows, the list, the script),
+`app/data_overview.py` (failed Flows, the lists, the queries),
 `app/routers/overview.py` (`/api/overview`), `app/static/data_overview.js` (the
-page). The script's answer is kept in the tables `data_up_to` and
-`data_up_to_state`.
+page), `app/static/settings.js` (the Settings tab). Queries and their last
+answers are kept in the table `data_up_to_queries`. The tables `data_up_to` and
+`data_up_to_state` are left from the script the dashboard read before; nothing
+reads them.
