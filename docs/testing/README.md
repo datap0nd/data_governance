@@ -8,6 +8,7 @@ templates and the result vocabulary.
 
 | Release | What to test | Results |
 | --- | --- | --- |
+| 2026-12-15: Dashboard lists that open with red counts; data issues decided as valid, invalid or fixed | [Test plan](releases/2026-12-15-dashboard-lists-and-valid-invalid-issues/test-plan.md) | [Test report](releases/2026-12-15-dashboard-lists-and-valid-invalid-issues/test-report.md) |
 | 2026-12-15: Dashboard opens on the user's own Flows, tables and views; an Owner box shows others or All | [Test plan](releases/2026-12-15-dashboard-opens-on-the-user/test-plan.md) | [Test report](releases/2026-12-15-dashboard-opens-on-the-user/test-report.md) |
 | 2026-12-15: Dashboard shows failed Flows, every table and view with last refreshed and data up to, and the data issues | [Test plan](releases/2026-12-15-dashboard-tables-and-data-issues/test-plan.md) | [Test report](releases/2026-12-15-dashboard-tables-and-data-issues/test-report.md) |
 | 2026-12-14: The Flows page stays current without a reload; HTML Reports schedule controls answer at once | [Test plan](releases/2026-12-14-flows-page-stays-current/test-plan.md) | [Test report](releases/2026-12-14-flows-page-stays-current/test-report.md) |
