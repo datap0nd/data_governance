@@ -4,7 +4,7 @@
 // visit to another page loses nothing.
 //
 // The left rail also holds the configuration pages that used to be System menu
-// entries (AI, Paths, Flow workers, Premium Viewers). Those keep their own
+// entries (AI, Paths, Flow workers). Those keep their own
 // forms, Save buttons and access rules; this file only shows them in its panel
 // area. settingsState.section is a registry section id or one of their ids.
 let settingsState = {
