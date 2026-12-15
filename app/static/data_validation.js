@@ -2,7 +2,7 @@
 // card each, for a person to accept or mark wrong. The cards follow new runs
 // while the page is open.
 window.DataValidation = (() => {
-    const OWNER_KEY = "dv-owner";
+    const OWNER_KEY = "dashboard-owner";
     const VIEWS = [["open", "To review"], ["wrong", "Wrong"], ["closed", "Closed"]];
     const DONE = { accept: "Accepted", wrong: "Marked wrong", fixed: "Marked fixed", reopen: "Back in To review" };
     const state = { view: "open", owner: "all", data: null, busy: new Set(), timer: null, undo: null, drawn: "", changed: null };
@@ -106,15 +106,6 @@ window.DataValidation = (() => {
             : `<div class="empty-state dv-empty">${esc(emptyText(data))}</div>`;
     }
 
-    function ownerOptions(data) {
-        const owners = data.owners || [];
-        const known = owners.some(owner => String(owner.id ?? "none") === state.owner);
-        const option = (value, label) => `<option value="${esc(value)}"${value === state.owner ? " selected" : ""}>${esc(label)}</option>`;
-        return option("all", "Everyone")
-            + owners.map(owner => option(String(owner.id ?? "none"), `${owner.name || "No owner"} (${owner.open})`)).join("")
-            + (state.owner !== "all" && !known ? option(state.owner, "Selected owner (0)") : "");
-    }
-
     function tabsHtml(data) {
         return VIEWS.map(([view, label]) => {
             const count = view === "closed" ? "" : ` <span class="dv-count">${Number(data.counts[view] || 0)}</span>`;
@@ -125,8 +116,7 @@ window.DataValidation = (() => {
     function sectionHtml(data) {
         return `<section class="dv-page" id="data-issues">
             <div class="dv-header"><h2>Data issues</h2>
-                <div class="dv-tabs" role="tablist" id="dv-tabs">${tabsHtml(data)}</div>
-                <label class="dv-owner">Owner <select id="dv-owner">${ownerOptions(data)}</select></label></div>
+                <div class="dv-tabs" role="tablist" id="dv-tabs">${tabsHtml(data)}</div></div>
             <div class="dv-notice" id="dv-notice" role="status"></div>
             <div id="dv-list">${listHtml(data)}</div>
         </section>`;
@@ -134,9 +124,21 @@ window.DataValidation = (() => {
 
     const el = id => document.getElementById(id);
 
+    // Whose Flows the dashboard shows: a person's id, "none" for Flows without an owner, or "all".
+    // It opens on the person using this browser; another choice holds while the tab stays open.
+    async function chosenOwner() {
+        await window._currentUserReady;
+        let stored = null;
+        try { stored = sessionStorage.getItem(OWNER_KEY); } catch (_) { /* storage is off */ }
+        const me = window._currentUser?.person_id;
+        return stored || (me ? String(me) : "all");
+    }
+
+    const ownerQuery = owner => (owner === "all" ? "" : `owner=${encodeURIComponent(owner)}`);
+
     async function load() {
-        const query = `view=${state.view}${state.owner === "all" ? "" : `&owner=${encodeURIComponent(state.owner)}`}`;
-        return api(`/api/validation/issues?${query}`);
+        const owner = ownerQuery(state.owner);
+        return api(`/api/validation/issues?view=${state.view}${owner ? `&${owner}` : ""}`);
     }
 
     function badge(count) {
@@ -146,8 +148,12 @@ window.DataValidation = (() => {
         node.hidden = !count;
     }
 
+    // The same number as "Data issues to review" on the dashboard, so it follows the owner shown there.
     async function refreshBadge() {
-        try { badge((await api("/api/validation/count")).open); } catch (_) { /* the badge is a convenience */ }
+        try {
+            const owner = ownerQuery(await chosenOwner());
+            badge((await api(`/api/validation/count${owner ? `?${owner}` : ""}`)).open);
+        } catch (_) { /* the badge is a convenience */ }
     }
 
     // Redraw from fresh data. The list is replaced only when it changed, and
@@ -158,7 +164,6 @@ window.DataValidation = (() => {
         if (state.changed) state.changed();
         if (!el("dv-list")) return;
         el("dv-tabs").innerHTML = tabsHtml(data);
-        if (document.activeElement !== el("dv-owner")) el("dv-owner").innerHTML = ownerOptions(data);
         const html = listHtml(data);
         if (!force && (html === state.drawn || state.busy.size)) return;
         state.drawn = html;
@@ -236,10 +241,18 @@ window.DataValidation = (() => {
     }
 
     async function render() {
-        state.owner = localStorage.getItem(OWNER_KEY) || "all";
+        state.owner = await chosenOwner();
         state.data = await load();
         state.drawn = listHtml(state.data);
         return sectionHtml(state.data);
+    }
+
+    // The dashboard's Owner box: the cards and their counts follow it.
+    function setOwner(owner) {
+        state.owner = owner;
+        try { sessionStorage.setItem(OWNER_KEY, owner); } catch (_) { /* storage is off */ }
+        notice("");
+        return reload(true).catch(error => notice(`Could not load. ${error.message}`));
     }
 
     function show(view) {
@@ -269,21 +282,17 @@ window.DataValidation = (() => {
                 if (issue?.query) copy(issue.query.text, "Query copied.");
             }
         });
-        el("dv-owner").addEventListener("change", event => {
-            state.owner = event.target.value;
-            localStorage.setItem(OWNER_KEY, state.owner);
-            reload(true).catch(error => notice(`Could not load. ${error.message}`));
-        });
         poll();
     }
 
     function dispose() { clearTimeout(state.timer); state.timer = null; state.changed = null; }
 
-    return { render, bind, dispose, show, refreshBadge, counts: () => state.data?.counts || null, _test: { state, issueHtml, sectionHtml, listHtml, reasonHtml, visualHtml, time } };
+    return { render, bind, dispose, show, setOwner, owner: () => state.owner, refreshBadge, counts: () => state.data?.counts || null, _test: { state, issueHtml, sectionHtml, listHtml, reasonHtml, visualHtml, time } };
 })();
 
 // The count beside the menu entry, on every page.
 document.addEventListener("DOMContentLoaded", () => {
-    window.DataValidation.refreshBadge();
+    // After the page's own start-up, which asks who is using this browser.
+    setTimeout(() => window.DataValidation.refreshBadge(), 0);
     setInterval(() => { if (!document.hidden) window.DataValidation.refreshBadge(); }, 60000);
 });

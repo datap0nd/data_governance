@@ -25,7 +25,7 @@ function node(extra = {}) {
             listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, ...extra};
 }
 const elements = {};
-for (const id of ['dv-list', 'dv-tabs', 'dv-owner', 'dv-notice', 'nav-validation-count']) elements[id] = node();
+for (const id of ['dv-list', 'dv-tabs', 'dv-notice', 'nav-validation-count']) elements[id] = node();
 const pageNode = node();
 const documentStub = {
     hidden: false, activeElement: null,
@@ -34,8 +34,8 @@ const documentStub = {
     addEventListener() {},
 };
 const context = {
-    window: {}, document: documentStub, esc, Intl, Date, Number, String, Set, encodeURIComponent, navigator: {clipboard: {writeText: async text => { stored.clipboard = text; }}},
-    localStorage: {getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; }},
+    window: {_currentUser: {person_id: 1}, _currentUserReady: Promise.resolve()}, document: documentStub, esc, Intl, Date, Number, String, Set, encodeURIComponent, navigator: {clipboard: {writeText: async text => { stored.clipboard = text; }}},
+    sessionStorage: {getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; }},
     setTimeout: (fn, delay) => timers.push({fn, delay}), clearTimeout: id => { if (id) timers[id - 1] = null; }, setInterval: () => 0,
     api: url => request('GET', url),
     apiPost: url => request('POST', url),
@@ -120,15 +120,35 @@ assert.match(issueHtml(issue(4, {status: 'accepted', decided_by: 'Ana Costa', de
 
 // --- Opening the page ---------------------------------------------------------------
 
-stored['dv-owner'] = '1';
+// Whose issues: the person using this browser, until another owner is chosen in this tab.
+const identity = context.window._currentUser;
+context.window._currentUser = {person_id: null};
+page.refreshBadge();
+await settle();
+take('GET', '/api/validation/count').resolve({open: 7});
+await settle();
+assert.equal(elements['nav-validation-count'].textContent, '7', 'nobody chosen on this browser: everyone\'s issues');
+stored['dashboard-owner'] = 'none';
+context.window._currentUser = identity;
+page.refreshBadge();
+await settle();
+take('GET', '/api/validation/count?owner=none').resolve({open: 0});
+delete stored['dashboard-owner'];
+page.refreshBadge();
+await settle();
+take('GET', '/api/validation/count?owner=1').resolve({open: 2});
+await settle();
+assert.equal(elements['nav-validation-count'].textContent, '2', 'the menu count is the count of the owner shown');
+
 const rendering = page.render();
+await settle();
 take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(1), issue(2)], {wrong: 1}));
 const pageHtml = await rendering;
 assert.match(pageHtml, /<section class="dv-page" id="data-issues">\s*<div class="dv-header"><h2>Data issues<\/h2>/);
 assert.doesNotMatch(pageHtml, /<h1|subtitle|<p class="(?!dv-reason)/, 'a heading and the cards, no explanatory text');
 assert.match(pageHtml, /<div class="dv-grid"><article class="dv-issue" data-id="1">/, 'the cards sit side by side in a grid');
-assert.match(pageHtml, /<option value="1" selected>Ana Costa \(2\)<\/option>/, 'the remembered owner is selected');
-assert.match(pageHtml, /<option value="none">No owner \(0\)<\/option>/);
+assert.equal(page.owner(), '1', 'the cards open on the Flows of the person using this browser');
+assert.doesNotMatch(pageHtml, /<select/, 'the Owner box is the dashboard\'s, not a second one here');
 assert.match(pageHtml, /aria-selected="true" data-view="open">To review <span class="dv-count">2<\/span>/);
 assert.match(pageHtml, /data-view="wrong">Wrong <span class="dv-count">1<\/span>/);
 let changes = 0;
@@ -216,8 +236,9 @@ await settle();
 assert.match(elements['dv-list'].innerHTML, /Nothing is marked wrong\./);
 assert.match(elements['dv-tabs'].innerHTML, /aria-selected="true" data-view="wrong"/);
 
-elements['dv-owner'].listeners.change({target: {value: 'all'}});
-assert.equal(stored['dv-owner'], 'all', 'the owner choice is remembered');
+page.setOwner('all');
+assert.equal(stored['dashboard-owner'], 'all', 'the owner choice holds while the tab stays open');
+assert.equal(page.owner(), 'all');
 // An answer for a view the person has already left is dropped.
 const stale = take('GET', '/api/validation/issues?view=wrong');
 click(null, {view: 'open'});

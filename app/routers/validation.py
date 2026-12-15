@@ -16,17 +16,21 @@ class Decision(BaseModel):
     decision: Literal["accept", "wrong", "fixed", "reopen"]
 
 
+def _owner(owner: str | None) -> str | None:
+    if owner not in (None, "", "all", "none") and not str(owner).isdigit():
+        raise HTTPException(400, "Unknown owner.")
+    return owner
+
+
 @router.get("/issues")
 def issues(view: Literal["open", "wrong", "closed"] = "open", owner: str | None = None):
     flow_validation.ensure_started()
-    if owner not in (None, "", "all", "none") and not str(owner).isdigit():
-        raise HTTPException(400, "Unknown owner.")
-    return flow_validation.listing(view, owner)
+    return flow_validation.listing(view, _owner(owner))
 
 
 @router.get("/count")
-def count():
-    return {"open": flow_validation.open_count()}
+def count(owner: str | None = None):
+    return {"open": flow_validation.open_count(_owner(owner))}
 
 
 @router.post("/issues/{issue_id}/decision")

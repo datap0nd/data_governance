@@ -1,6 +1,7 @@
 // Dashboard, top part: how many production Flows failed, every SQL table and
 // materialized view with when it was last refreshed and how far its data goes,
-// and the data issue cards (data_validation.js).
+// and the data issue cards (data_validation.js). It opens on what belongs to the
+// person using this browser; the Owner box shows someone else's, or everything.
 window.DataOverview = (() => {
     const state = { data: null, sort: "flag", down: false, text: "", kind: "all", timer: null, busy: false, open: null };
     const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", day: "numeric", month: "short", year: "numeric" });
@@ -37,8 +38,31 @@ window.DataOverview = (() => {
         return at ? clock.format(at) : text;
     }
 
+    const owner = () => window.DataValidation.owner();
+
+    // Does something with these owners belong to the owner being shown?
+    function shownFor(ids) {
+        const chosen = owner();
+        if (chosen === "all") return true;
+        return chosen === "none" ? !ids.length : ids.includes(Number(chosen));
+    }
+
+    const nameOf = id => ((state.data?.people || []).find(person => person.id === id) || {}).name || "";
+    const ownerNames = item => item.owner_ids.map(nameOf).filter(Boolean).join(", ");
+
+    // The person using this browser first, then everything, then the others.
+    function ownerHtml(people) {
+        const chosen = owner(), me = window._currentUser?.person_id;
+        const option = (value, label) => `<option value="${esc(value)}"${String(value) === chosen ? " selected" : ""}>${esc(label)}</option>`;
+        const mine = people.find(person => person.id === me);
+        return `<label class="ov-owner">Owner <select id="ov-owner">${mine ? option(mine.id, `${mine.name} (you)`) : ""}${option("all", "All")}`
+            + people.filter(person => person !== mine).map(person => option(person.id, person.name)).join("")
+            + `${option("none", "No owner")}</select></label>`;
+    }
+
     function tilesHtml(data, counts) {
-        const failed = data.failed_flows;
+        const flows = data.failed_flows.flows.filter(flow => shownFor(flow.owner_id ? [flow.owner_id] : []));
+        const failed = { flows, count: flows.length };
         const names = failed.flows.slice(0, 3).map(flow => flow.name).join(", ") + (failed.count > 3 ? ` +${failed.count - 3}` : "");
         const tile = (target, count, label, bad, detail = "") =>
             `<button type="button" class="ov-tile${bad ? " ov-bad" : ""}" data-tile="${target}">`
@@ -54,6 +78,7 @@ window.DataOverview = (() => {
         refreshed: item => instant(item.last_refreshed)?.getTime() ?? null,
         up_to: item => instant(item.data_up_to)?.getTime() ?? null,
         flow: item => (item.flow_name || "").toLowerCase() || null,
+        owner: item => ownerNames(item).toLowerCase() || null,
     };
 
     function flagged(item) { return Boolean(item.issues || item.flow_failed); }
@@ -61,7 +86,8 @@ window.DataOverview = (() => {
     function rows(objects) {
         const needle = state.text.trim().toLowerCase();
         const list = objects.items.filter(item =>
-            (state.kind === "all" || item.kind === state.kind)
+            shownFor(item.owner_ids)
+            && (state.kind === "all" || item.kind === state.kind)
             && (!needle || item.name.toLowerCase().includes(needle) || (item.flow_name || "").toLowerCase().includes(needle)));
         const read = SORTS[state.sort];
         return list.sort((a, b) => {
@@ -86,21 +112,30 @@ window.DataOverview = (() => {
             <td>${cell(item.last_refreshed, item.refreshed_from)}</td>
             <td>${item.data_up_to ? esc(shown(item.data_up_to)) : '<span class="ov-dim">Not known</span>'}</td>
             <td>${item.flow_name ? esc(item.flow_name) : ""}</td>
+            <td>${esc(ownerNames(item))}</td>
             <td>${notes.length ? `<span class="ov-flag">${esc(notes.join(" · "))}</span>` : ""}</td>
         </tr>`;
     }
+
+    const OWNED = "A table belongs to the owner of the Flow that loads it, a materialized view to the owners of the tables it reads.";
 
     function tableHtml(objects) {
         if (!objects.items.length) {
             return '<div class="empty-state">No table or materialized view is known yet. They are listed after a scan, '
                 + 'once the PostgreSQL connections are set in System &gt; Settings &gt; Connections.</div>';
         }
+        if (!objects.items.some(item => shownFor(item.owner_ids))) {
+            const chosen = owner();
+            const whose = chosen === "none" ? "Every table and materialized view has an owner."
+                : `No table or materialized view belongs to ${esc(nameOf(Number(chosen)) || "this user")}.`;
+            return `<div class="empty-state">${whose} ${OWNED} <button type="button" class="btn-sm btn-outline" data-owner="all">Show all</button></div>`;
+        }
         const list = rows(objects);
-        const head = (key, label) =>
-            `<th><button type="button" data-sort="${key}">${label}${state.sort === key ? (state.down ? " ↓" : " ↑") : ""}</button></th>`;
+        const head = (key, label, title = "") =>
+            `<th><button type="button" data-sort="${key}"${title ? ` title="${title}"` : ""}>${label}${state.sort === key ? (state.down ? " ↓" : " ↑") : ""}</button></th>`;
         return `<div class="ov-table-wrap"><table class="ov-table"><thead><tr>
-            ${head("name", "Name")}${head("kind", "Type")}${head("refreshed", "Last refreshed")}${head("up_to", "Data up to")}${head("flow", "Flow")}<th></th>
-            </tr></thead><tbody>${list.map(rowHtml).join("") || '<tr><td colspan="6" class="ov-dim">Nothing matches.</td></tr>'}</tbody></table></div>`;
+            ${head("name", "Name")}${head("kind", "Type")}${head("refreshed", "Last refreshed")}${head("up_to", "Data up to")}${head("flow", "Flow")}${head("owner", "Owner", OWNED)}<th></th>
+            </tr></thead><tbody>${list.map(rowHtml).join("") || '<tr><td colspan="7" class="ov-dim">Nothing matches.</td></tr>'}</tbody></table></div>`;
     }
 
     // One line under the heading, only when something needs saying.
@@ -156,6 +191,15 @@ window.DataOverview = (() => {
         reload().catch(() => { /* the next round reads it */ });
     }
 
+    // Another owner: the numbers and the table follow at once, the cards as soon as they are read.
+    function showOwner(value) {
+        if (el("ov-owner")) el("ov-owner").value = value;
+        const cards = window.DataValidation.setOwner(value);
+        redrawTiles();
+        redraw();
+        return cards;
+    }
+
     async function reload() {
         state.data = await api("/api/overview");
         redrawTiles();
@@ -200,8 +244,14 @@ window.DataOverview = (() => {
                 <button type="button" class="btn-sm btn-outline" id="ov-retry">Try again</button></div>`;
         }
         state.data = data;
+        // A user who has since been removed cannot be shown: everything is.
+        if (!["all", "none"].includes(owner()) && !data.people.some(person => String(person.id) === owner())) {
+            await window.DataValidation.setOwner("all");
+            issues = await window.DataValidation.render();
+        }
         state.open = window.DataValidation.counts()?.open ?? null;
         return `<div class="ov-page">
+            <div class="ov-top">${ownerHtml(data.people)}</div>
             <div class="ov-tiles" id="ov-tiles">${tilesHtml(data, window.DataValidation.counts())}</div>
             ${sectionHtml(data.objects)}
             ${issues}
@@ -233,6 +283,8 @@ window.DataOverview = (() => {
         section.addEventListener("click", event => {
             const sort = event.target.closest("[data-sort]");
             if (event.target.id === "ov-refresh") { readNow(); return; }
+            const other = event.target.closest("[data-owner]");
+            if (other) { showOwner(other.dataset.owner); return; }
             if (!sort) return;
             state.down = state.sort === sort.dataset.sort ? !state.down : false;
             state.sort = sort.dataset.sort;
@@ -240,6 +292,7 @@ window.DataOverview = (() => {
         });
         el("ov-search").addEventListener("input", event => { state.text = event.target.value; redraw(); });
         el("ov-kind").addEventListener("change", event => { state.kind = event.target.value; redraw(); });
+        el("ov-owner").addEventListener("change", event => { showOwner(event.target.value); });
         poll();
     }
 
@@ -249,5 +302,5 @@ window.DataOverview = (() => {
         window.DataValidation.dispose();
     }
 
-    return { render, bind, dispose, _test: { state, tilesHtml, tableHtml, rowHtml, rows, noteHtml, ago, shown } };
+    return { render, bind, dispose, _test: { state, tilesHtml, tableHtml, rowHtml, rows, noteHtml, ownerHtml, ago, shown } };
 })();

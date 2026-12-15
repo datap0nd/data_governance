@@ -802,22 +802,27 @@ _SELECT = """SELECT i.*, f.name AS flow_name, f.owner_person_id, p.name AS owner
 VIEWS = {"open": (OPEN,), "wrong": (WRONG,), "closed": (ACCEPTED, FIXED)}
 
 
-def listing(view: str = "open", owner: str | None = None, limit: int = 200) -> dict:
-    """The issues of one view, with the counts and owners the page's filters show."""
-    statuses = VIEWS.get(view, VIEWS["open"])
-    where, values = [f"i.status IN ({','.join('?' * len(statuses))})"], list(statuses)
+def _owned_by(owner: str | None) -> tuple[str, list]:
+    """SQL for "the Flow belongs to this owner": a person id, ``none`` for Flows without one, else everyone."""
     if owner == "none":
-        where.append("f.owner_person_id IS NULL")
-    elif owner not in (None, "", "all"):
-        where.append("f.owner_person_id=?")
-        values.append(int(owner))
+        return "f.owner_person_id IS NULL", []
+    if owner in (None, "", "all"):
+        return "1=1", []
+    return "f.owner_person_id=?", [int(owner)]
+
+
+def listing(view: str = "open", owner: str | None = None, limit: int = 200) -> dict:
+    """The issues of one view and the counts of each, for everyone or one owner's Flows."""
+    statuses = VIEWS.get(view, VIEWS["open"])
+    mine, mine_values = _owned_by(owner)
+    where, values = [f"i.status IN ({','.join('?' * len(statuses))})", mine], [*statuses, *mine_values]
     order = "i.updated_at DESC, i.id DESC" if view == "closed" else "i.run_id DESC, i.id DESC"
     with get_db() as db:
         rows = db.execute(f"{_SELECT} WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?",
                           (*values, int(limit))).fetchall()
         counts = {row["status"]: row["n"] for row in db.execute(
-            """SELECT i.status, COUNT(*) AS n FROM flow_validation_issues i
-                 JOIN flows f ON f.id = i.flow_id GROUP BY i.status""")}
+            f"""SELECT i.status, COUNT(*) AS n FROM flow_validation_issues i
+                 JOIN flows f ON f.id = i.flow_id WHERE {mine} GROUP BY i.status""", mine_values)}
         owners = [dict(row) for row in db.execute(
             """SELECT f.owner_person_id AS id, p.name AS name, SUM(i.status = 'open') AS open
                  FROM flow_validation_issues i
@@ -837,11 +842,12 @@ def listing(view: str = "open", owner: str | None = None, limit: int = 200) -> d
     }
 
 
-def open_count() -> int:
+def open_count(owner: str | None = None) -> int:
+    mine, values = _owned_by(owner)
     with get_db() as db:
         return int(db.execute(
-            """SELECT COUNT(*) FROM flow_validation_issues i JOIN flows f ON f.id = i.flow_id
-                WHERE i.status=?""", (OPEN,)).fetchone()[0])
+            f"""SELECT COUNT(*) FROM flow_validation_issues i JOIN flows f ON f.id = i.flow_id
+                WHERE i.status=? AND {mine}""", (OPEN, *values)).fetchone()[0])
 
 
 # decision -> (statuses it can be taken from, status it leaves)
