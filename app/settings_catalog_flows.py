@@ -29,7 +29,7 @@ SQL_STEP = "SQL step"
 SCRIPTS = "Scripts and catalogs"
 FLOW_EMAIL = "Attachments and recipients"
 HTML_REPORTS = "HTML reports"
-VALIDATION = "Data validation"
+VALIDATION = "Data issues"
 KEEPS = " Runs already queued or in progress keep the old value."
 SCAN_KEEPS = " Scans already queued or in progress keep the old value."
 
@@ -180,20 +180,20 @@ _html(html_reports.DELETE_COPY, "Delete the copy after each run", False, kind="b
 # The checks made on each run that succeeds; see ``app.flow_validation``. All
 # are read when a run is checked, so a change reaches the next run that ends.
 
-_server("flows.validation_enabled", VALIDATION, "Check each run that succeeds", flow_validation.ENABLED, kind="bool",
-        help="Off stops new checks. Issues already on the Data validation page stay there.")
-_server("flows.validation_small_percent", VALIDATION, "A file is suspect below this share of the others",
-        flow_validation.SMALL_PERCENT, minimum=1, maximum=50, unit="%",
+_server("flows.validation_enabled", VALIDATION, section="dashboard", label="Check each run that succeeds", default=flow_validation.ENABLED, kind="bool",
+        help="Off stops new checks. Issues already on the dashboard stay there.")
+_server("flows.validation_small_percent", VALIDATION, section="dashboard", label="A file is suspect below this share of the others",
+        default=flow_validation.SMALL_PERCENT, minimum=1, maximum=50, unit="%",
         help="Compared with the typical size, and row count, of the same run's other files of that type.")
-_server("flows.validation_min_files", VALIDATION, "Files a run needs before they are compared with each other",
-        flow_validation.MIN_FILES, minimum=3, maximum=50, unit="files",
+_server("flows.validation_min_files", VALIDATION, section="dashboard", label="Files a run needs before they are compared with each other",
+        default=flow_validation.MIN_FILES, minimum=3, maximum=50, unit="files",
         help="With fewer files of one type in a run, none of them is judged against the others.")
-_server("flows.validation_volume_percent", VALIDATION, "A run is suspect below this share of its smallest recent run",
-        flow_validation.VOLUME_PERCENT, minimum=10, maximum=90, unit="%",
+_server("flows.validation_volume_percent", VALIDATION, section="dashboard", label="A run is suspect below this share of its smallest recent run",
+        default=flow_validation.VOLUME_PERCENT, minimum=10, maximum=90, unit="%",
         help="Rows loaded, or total file size when rows are unknown. A run above its largest recent run by the "
              "same factor is listed too.")
-_server("flows.validation_history_runs", VALIDATION, "Recent runs each run is compared with",
-        flow_validation.HISTORY_RUNS, minimum=3, maximum=50, unit="runs",
+_server("flows.validation_history_runs", VALIDATION, section="dashboard", label="Recent runs each run is compared with",
+        default=flow_validation.HISTORY_RUNS, minimum=3, maximum=50, unit="runs",
         help="Earlier succeeded runs of the same Flow. More runs cover weekly patterns and make the checks quieter.")
 
 # --- Email -----------------------------------------------------------------------

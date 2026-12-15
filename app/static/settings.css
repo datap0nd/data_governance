@@ -92,3 +92,19 @@ button.st-link:hover { filter: none; }
 @media (max-width: 900px) {
     .st-rail-label { flex-basis: 100%; margin-top: var(--space-xs); padding: var(--space-sm) 0 0; }
 }
+
+/* Dashboard: one "data up to" query per table or materialized view */
+.st-upto-list { list-style: none; margin: var(--space-sm) 0 0; padding: 0; }
+.st-upto-row { padding: var(--space-sm) 0; border-top: 1px solid var(--border); }
+.st-upto-line { display: grid; grid-template-columns: minmax(12rem, 2fr) 8.5rem minmax(9rem, 2fr) auto auto; align-items: center; gap: var(--space-xs) var(--space-md); }
+.st-upto-name { overflow-wrap: anywhere; }
+.st-upto-kind { color: var(--text-muted); font-size: 0.78rem; }
+.st-upto-state { font-size: 0.8rem; overflow-wrap: anywhere; }
+.st-upto-monitored { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.8rem; white-space: nowrap; }
+.st-upto-editor { margin-top: var(--space-sm); }
+.st-upto-editor textarea { width: 100%; min-height: 5rem; padding: 0.45rem 0.6rem; border: 1px solid var(--border-light); border-radius: 5px; background: var(--surface); color: var(--text); resize: vertical; }
+.st-upto-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-sm); }
+#st-upto-find { min-height: 34px; width: min(100%, 22rem); padding: 0.3rem 0.55rem; border: 1px solid var(--border-light); border-radius: 5px; background: var(--surface); color: var(--text); font: inherit; font-size: 0.85rem; }
+@media (max-width: 900px) {
+    .st-upto-line { grid-template-columns: minmax(0, 1fr) auto; }
+}

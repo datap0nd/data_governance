@@ -5,6 +5,7 @@ in [the testing workflow](../README.md); this file is the complete history.
 
 | Release | What to test | Results |
 | --- | --- | --- |
+| 2026-12-15: One "data up to" query per table or view, and a Dashboard tab in Settings | [Test plan](2026-12-15-data-up-to-queries-and-dashboard-settings/test-plan.md) | [Test report](2026-12-15-data-up-to-queries-and-dashboard-settings/test-report.md) |
 | 2026-12-15: Power BI removed from Metronome | [Test plan](2026-12-15-power-bi-removed/test-plan.md) | [Test report](2026-12-15-power-bi-removed/test-report.md) |
 | 2026-12-15: Dashboard lists that open with red counts; data issues decided as valid, invalid or fixed | [Test plan](2026-12-15-dashboard-lists-and-valid-invalid-issues/test-plan.md) | [Test report](2026-12-15-dashboard-lists-and-valid-invalid-issues/test-report.md) |
 | 2026-12-15: Dashboard opens on the user's own Flows, tables and views; an Owner box shows others or All | [Test plan](2026-12-15-dashboard-opens-on-the-user/test-plan.md) | [Test report](2026-12-15-dashboard-opens-on-the-user/test-report.md) |

@@ -52,6 +52,7 @@ SECTIONS = (
     ("folders", "Folders", "Where Metronome keeps Flow files on the host PC."),
     ("scanner", "Scanner", "When scans run and how long they wait on PostgreSQL."),
     ("freshness", "Freshness and alerts", "The thresholds that decide when a source is outdated and what gets flagged."),
+    ("dashboard", "Dashboard", "Which databases the dashboard lists, how data up to is read, and the checks behind its data issues."),
     ("flows", "Flows", "Workers, run limits and timeouts. Worker limits are copied into each run when it is queued, so a change never alters a run already in progress."),
     ("email", "Email", "Whether Metronome sends email through Outlook on the host PC, and the limits it keeps."),
     ("updates", "Updates, backups and logs", "How Metronome updates itself, backs up its own database and keeps its logs in check."),

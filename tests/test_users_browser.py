@@ -117,7 +117,7 @@ def users_browser():
                        "owners": [], "runs_checked": 0}
         elif path == "/api/overview":
             payload = {"people": [], "failed_flows": {"count": 0, "flows": []}, "reports": [],
-                       "objects": {"items": [], "checked_at": None, "up_to_configured": False, "up_to_error": None, "up_to_read_at": None}}
+                       "objects": {"items": [], "checked_at": None, "hidden_databases": []}}
         else:
             state["unexpected"].append((method, path))
             route.fulfill(status=404, json={"detail": "Unexpected fixture request"})

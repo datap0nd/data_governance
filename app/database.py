@@ -2123,8 +2123,8 @@ MIGRATIONS = [
     # The few words a person gives when closing an issue, and the run that showed it gone.
     "ALTER TABLE flow_validation_issues ADD COLUMN comment TEXT",
     "ALTER TABLE flow_validation_issues ADD COLUMN fixed_run_id INTEGER",
-    # What the super view script returned: how far the data of each table or
-    # materialized view goes. Replaced as a whole at each read.
+    # Left from the super view script the dashboard read before each relation
+    # had its own query. Nothing reads these two tables any more.
     """CREATE TABLE IF NOT EXISTS data_up_to (
         name_key    TEXT PRIMARY KEY,
         name        TEXT NOT NULL,
@@ -2136,6 +2136,18 @@ MIGRATIONS = [
         read_at     TEXT,
         error       TEXT,
         row_count   INTEGER
+    )""",
+    # One query per table or materialized view that returns how far its data
+    # goes, what it last returned, and whether the relation is monitored at all.
+    """CREATE TABLE IF NOT EXISTS data_up_to_queries (
+        source_id   INTEGER PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
+        query       TEXT,
+        monitored   INTEGER NOT NULL DEFAULT 1,
+        up_to       TEXT,
+        read_at     TEXT,
+        error       TEXT,
+        updated_by  TEXT,
+        updated_at  TEXT
     )""",
 ]
 

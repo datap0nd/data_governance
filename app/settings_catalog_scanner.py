@@ -62,8 +62,8 @@ register(Setting(
     key="probe.statement_timeout_seconds", section="scanner", group=POSTGRES,
     label="Longest a single query may run", kind="int", default=prober.STATEMENT_TIMEOUT_SECONDS,
     minimum=30, maximum=900, unit="seconds", env=("DG_PG_SCAN_STATEMENT_TIMEOUT_SECONDS",),
-    help="A freshness or lineage query that runs longer than this is cancelled, so one slow table cannot "
-         "hold up the whole scan.",
+    help="A freshness, lineage or data up to query that runs longer than this is cancelled, so one slow "
+         "table cannot hold up the rest.",
 ))
 
 # --- Freshness and alerts --------------------------------------------------------
@@ -92,29 +92,20 @@ register(Setting(
          "always kept.",
 ))
 
-# --- Dashboard: data up to ----------------------------------------------------------
-
-UP_TO = "Data up to (dashboard)"
+# --- Dashboard ---------------------------------------------------------------------
 
 register(Setting(
-    key=data_overview.SCRIPT, section="freshness", group=UP_TO,
-    label="Super view script", kind="path", default="", optional=True,
-    placeholder=r"D:\Scripts\super_view.sql",
-    help="The .sql file that returns one row per table or materialized view with its name and the date its "
-         "data goes up to. Metronome runs only the script's query, read-only: the body of its CREATE VIEW, "
-         "or its last SELECT. The dashboard says so when the file cannot be read or run.",
+    key=data_overview.DATABASES, section="dashboard", group="What is listed",
+    label="Databases on the dashboard", kind="list", default=[], max_items=50,
+    placeholder="Every database",
+    help="Separate names with commas. Leave empty to list the tables and materialized views of every "
+         "database the scans know; the names are listed below.",
 ))
 register(Setting(
-    key=data_overview.DATABASE, section="freshness", group=UP_TO,
-    label="Database the script runs in", kind="text", default="", optional=True,
-    placeholder="The Flow upload database",
-    help="Leave empty to use the database of the Flow upload connection.",
-))
-register(Setting(
-    key=data_overview.MINUTES, section="freshness", group=UP_TO,
-    label="Run the script again every", kind="int", default=data_overview.DEFAULT_MINUTES,
-    minimum=5, maximum=1440, unit="minutes",
-    help="While the dashboard is open. Read now on the dashboard runs it at once.",
+    key=data_overview.AFTER_FLOW, section="dashboard", group="Data up to",
+    label="Read data up to after a Flow run", kind="bool", default=True,
+    help="When a Flow run succeeds, the query of the table it wrote and of each materialized view it "
+         "refreshed is run again. Off leaves only Read on the dashboard.",
 ))
 
 # The grace is used for every source and Flow row a page lists, so the

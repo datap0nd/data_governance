@@ -124,3 +124,13 @@
 .dv-comment { margin: var(--space-xs) 0 0; padding-left: var(--space-sm); border-left: 2px solid var(--border-light); font-size: .82rem; color: var(--text-secondary); overflow-wrap: anywhere; }
 .dv-decided a { color: var(--accent); }
 .dv-tools { display: flex; justify-content: flex-end; margin-bottom: var(--space-sm); }
+
+/* Data up to: the value its query gave, when it was asked, and Read to ask again */
+.ov-upto { white-space: nowrap; }
+.ov-read { margin-left: .5rem; padding: .05rem .45rem; background: transparent; border: 1px solid var(--border-light); border-radius: 4px; color: var(--text-secondary); font: inherit; font-size: .74rem; }
+.ov-read:hover { background: var(--surface-2); color: var(--text); filter: none; }
+.ov-read:disabled { color: var(--text-muted); cursor: default; }
+.ov-read-failed { margin-left: .5rem; color: var(--red); font-size: .76rem; font-weight: 600; cursor: help; }
+.ov-read-failed:first-child { margin-left: 0; }
+.ov-set { color: var(--accent); font-size: .8rem; }
+.ov-note a { color: var(--accent); }

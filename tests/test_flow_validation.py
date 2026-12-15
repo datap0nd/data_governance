@@ -671,7 +671,7 @@ def test_fixed_is_taken_only_once_the_flow_has_run_again_without_showing_it(flow
     assert _issues("wrong")[0]["seen_count"] == 2
     # With the checks switched off nothing can show it gone, and the refusal says where to switch them on.
     settings_registry.save({"flows.validation_enabled": False})
-    with pytest.raises(ValueError, match="The checks are switched off.*System > Settings > Flows > Data validation"):
+    with pytest.raises(ValueError, match="The checks are switched off.*System > Settings > Dashboard > Data issues"):
         validation.decide(issue["id"], "fixed", "Ana Costa", "Asked the portal team")
     settings_registry.save({"flows.validation_enabled": True})
 
