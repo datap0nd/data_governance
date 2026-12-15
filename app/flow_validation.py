@@ -34,6 +34,8 @@ from app.database import get_db
 
 logger = logging.getLogger(__name__)
 
+# What a person made of an issue. The page's words: to review (open), a valid issue still to fix
+# (wrong), fixed, and an invalid issue: a detection that was not a problem (accepted).
 OPEN, ACCEPTED, WRONG, FIXED = "open", "accepted", "wrong", "fixed"
 STATUSES = (OPEN, ACCEPTED, WRONG, FIXED)
 # flow_validation_runs holds one row per checked run. Run 0 is no run: its row
@@ -792,6 +794,7 @@ def _issue_out(row) -> dict:
         "history": detail.get("history") or [], "previous_run": detail.get("previous_run"),
         "visual": detail.get("visual"),
         "decided_by": row["decided_by"], "decided_at": row["decided_at"], "created_at": row["created_at"],
+        "comment": row["comment"] or "", "fixed_run_id": row["fixed_run_id"],
     }
 
 
@@ -799,7 +802,7 @@ _SELECT = """SELECT i.*, f.name AS flow_name, f.owner_person_id, p.name AS owner
                FROM flow_validation_issues i
                JOIN flows f ON f.id = i.flow_id
                LEFT JOIN people p ON p.id = f.owner_person_id"""
-VIEWS = {"open": (OPEN,), "wrong": (WRONG,), "closed": (ACCEPTED, FIXED)}
+VIEWS = {"open": (OPEN,), "wrong": (WRONG,), "fixed": (FIXED,), "invalid": (ACCEPTED,)}
 
 
 def _owned_by(owner: str | None) -> tuple[str, list]:
@@ -816,13 +819,17 @@ def listing(view: str = "open", owner: str | None = None, limit: int = 200) -> d
     statuses = VIEWS.get(view, VIEWS["open"])
     mine, mine_values = _owned_by(owner)
     where, values = [f"i.status IN ({','.join('?' * len(statuses))})", mine], [*statuses, *mine_values]
-    order = "i.updated_at DESC, i.id DESC" if view == "closed" else "i.run_id DESC, i.id DESC"
+    order = "i.updated_at DESC, i.id DESC" if view in ("fixed", "invalid") else "i.run_id DESC, i.id DESC"
     with get_db() as db:
         rows = db.execute(f"{_SELECT} WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?",
                           (*values, int(limit))).fetchall()
         counts = {row["status"]: row["n"] for row in db.execute(
             f"""SELECT i.status, COUNT(*) AS n FROM flow_validation_issues i
                  JOIN flows f ON f.id = i.flow_id WHERE {mine} GROUP BY i.status""", mine_values)}
+        day_ago = (datetime.now(timezone.utc) - timedelta(hours=24)).replace(tzinfo=None).isoformat(timespec="seconds")
+        fixed_recently = db.execute(
+            f"""SELECT COUNT(*) FROM flow_validation_issues i JOIN flows f ON f.id = i.flow_id
+                 WHERE i.status=? AND i.decided_at>=? AND {mine}""", (FIXED, day_ago, *mine_values)).fetchone()[0]
         owners = [dict(row) for row in db.execute(
             """SELECT f.owner_person_id AS id, p.name AS name, SUM(i.status = 'open') AS open
                  FROM flow_validation_issues i
@@ -836,8 +843,8 @@ def listing(view: str = "open", owner: str | None = None, limit: int = 200) -> d
             (FIRST_PASS,)).fetchone()
     return {
         "issues": [_issue_out(row) for row in rows],
-        "counts": {"open": counts.get(OPEN, 0), "wrong": counts.get(WRONG, 0),
-                   "closed": counts.get(ACCEPTED, 0) + counts.get(FIXED, 0)},
+        "counts": {"open": counts.get(OPEN, 0), "wrong": counts.get(WRONG, 0), "fixed": counts.get(FIXED, 0),
+                   "invalid": counts.get(ACCEPTED, 0), "fixed_recently": int(fixed_recently)},
         "owners": owners, "runs_checked": checked["runs"], "last_checked_at": checked["last"],
     }
 
@@ -852,18 +859,29 @@ def open_count(owner: str | None = None) -> int:
 
 # decision -> (statuses it can be taken from, status it leaves)
 DECISIONS = {
-    "accept": ((OPEN, WRONG), ACCEPTED),
-    "wrong": ((OPEN,), WRONG),
+    "valid": ((OPEN,), WRONG),
+    "invalid": ((OPEN, WRONG), ACCEPTED),
     "fixed": ((WRONG,), FIXED),
     "reopen": ((ACCEPTED, WRONG, FIXED), OPEN),
 }
+# These two close an issue, so each needs a few words: why the detection was not a problem (read
+# later to improve the checks), or what was done to fix it.
+COMMENTED = {"invalid": "Say in a few words why this is not an issue.", "fixed": "Say in a few words how it was fixed."}
+COMMENT_MIN, COMMENT_MAX = 5, 1000
 
 
-def decide(issue_id: int, decision: str, actor: str) -> dict:
+class CommentNeeded(ValueError):
+    """The decision needs its few words."""
+
+
+def decide(issue_id: int, decision: str, actor: str, comment: str | None = None) -> dict:
     """Record one person's decision. Raises LookupError or ValueError with a sentence to show."""
     if decision not in DECISIONS:
         raise ValueError("Unknown decision.")
     allowed, status = DECISIONS[decision]
+    comment = " ".join(str(comment or "").split())[:COMMENT_MAX]
+    if decision in COMMENTED and len(comment) < COMMENT_MIN:
+        raise CommentNeeded(COMMENTED[decision])
     now = _now()
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -874,9 +892,23 @@ def decide(issue_id: int, decision: str, actor: str) -> dict:
             if row["status"] == status:
                 return _issue_out(row)
             raise ValueError(f"{row['decided_by'] or 'Someone'} already decided this one. Reload the list.")
+        fixed_run = None
+        if decision == "fixed":
+            # A sense check, so "fixed" is not a way to empty the list: the Flow must have run
+            # successfully since. A run that still showed the problem would have moved the issue
+            # to that run, so a later one means the checks no longer find it.
+            fixed_run = db.execute(
+                """SELECT MAX(id) FROM flow_runs
+                    WHERE flow_id=? AND status='succeeded' AND trigger_type != 'remote_test' AND id>?""",
+                (row["flow_id"], row["run_id"])).fetchone()[0]
+            if fixed_run is None:
+                raise ValueError(f"Run {row['run_id']} is still the latest successful run of this Flow, and it shows "
+                                 "this. Run the Flow again, then mark it fixed.")
         db.execute(
-            "UPDATE flow_validation_issues SET status=?, decided_by=?, decided_at=?, updated_at=? WHERE id=?",
-            (status, None if status == OPEN else actor, None if status == OPEN else now, now, int(issue_id)),
+            """UPDATE flow_validation_issues
+                  SET status=?, decided_by=?, decided_at=?, comment=?, fixed_run_id=?, updated_at=? WHERE id=?""",
+            (status, None if status == OPEN else actor, None if status == OPEN else now,
+             comment if decision in COMMENTED else None, fixed_run, now, int(issue_id)),
         )
         return _issue_out(db.execute(f"{_SELECT} WHERE i.id=?", (int(issue_id),)).fetchone())
 

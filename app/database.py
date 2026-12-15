@@ -2120,6 +2120,9 @@ MIGRATIONS = [
         checked_at      TEXT NOT NULL,
         issues          INTEGER NOT NULL DEFAULT 0
     )""",
+    # The few words a person gives when closing an issue, and the run that showed it gone.
+    "ALTER TABLE flow_validation_issues ADD COLUMN comment TEXT",
+    "ALTER TABLE flow_validation_issues ADD COLUMN fixed_run_id INTEGER",
     # What the super view script returned: how far the data of each table or
     # materialized view goes. Replaced as a whole at each read.
     """CREATE TABLE IF NOT EXISTS data_up_to (

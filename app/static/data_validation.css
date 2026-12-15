@@ -23,7 +23,7 @@
 /* --- Tables and materialized views ---------------------------------------------- */
 .ov-table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: 30rem; }
 .ov-table { width: 100%; border-collapse: collapse; font-size: .84rem; }
-.ov-table th { position: sticky; top: 0; background: var(--surface-2); text-align: left; font-size: .74rem; font-weight: 600; color: var(--text-muted); padding: .5rem .75rem; white-space: nowrap; }
+.ov-table th { position: sticky; top: 0; background: var(--surface-2); text-align: left; font-size: .74rem; font-weight: 600; color: var(--text-muted); padding: .5rem .75rem; white-space: nowrap; text-transform: none; letter-spacing: normal; }
 .ov-table th button { background: transparent; color: inherit; font: inherit; padding: 0; }
 .ov-table td { padding: .45rem .75rem; border-top: 1px solid var(--border); vertical-align: top; font-variant-numeric: tabular-nums; }
 .ov-table td.ov-name { font-family: ui-monospace, Consolas, monospace; font-size: .8rem; overflow-wrap: anywhere; }
@@ -31,7 +31,24 @@
 .ov-kind { font-size: .7rem; font-weight: 600; padding: .1rem .4rem; border-radius: 4px; background: var(--surface-2); color: var(--text-secondary); white-space: nowrap; }
 .ov-kind.ov-mv { background: var(--accent-bg); color: var(--accent); }
 .ov-age { color: var(--text-muted); font-size: .76rem; margin-left: .35rem; }
-.ov-flag { color: var(--red); font-weight: 600; }
+.ov-reasons { min-width: 13rem; }
+.ov-reason { display: block; padding: 0; background: transparent; color: var(--red); font: inherit; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
+.ov-reason:hover { text-decoration: underline; filter: none; }
+.ov-reason + .ov-reason { margin-top: 2px; }
+.ov-table td.ov-name.ov-report { font-family: inherit; font-size: .84rem; font-weight: 600; }
+.ov-reads { display: block; font-family: ui-monospace, Consolas, monospace; font-size: .74rem; font-weight: 400; color: var(--text-muted); }
+
+/* Each list under a heading that opens and closes it */
+.ov-group { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; margin-bottom: var(--space-sm); overflow: hidden; }
+.ov-group-head { display: flex; align-items: center; gap: var(--space-sm); width: 100%; padding: .7rem var(--space-lg); background: transparent; color: var(--text); font: inherit; text-align: left; border-radius: 0; }
+.ov-group-head:hover { background: var(--surface-hover); filter: none; }
+.ov-caret { width: 1rem; color: var(--text-muted); }
+.ov-group-name { font-size: .95rem; font-weight: 600; }
+.ov-group-count { font-size: .8rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ov-need { margin-left: auto; font-size: .8rem; font-weight: 600; color: var(--red); }
+.ov-need b { display: inline-block; min-width: 1.35rem; margin-right: .3rem; padding: .12rem .4rem; border-radius: 999px; background: var(--red); color: #fff; font-size: .74rem; text-align: center; font-variant-numeric: tabular-nums; }
+.ov-group .ov-table-wrap { border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+.ov-group .empty-state { border-top: 1px solid var(--border); }
 .ov-dim { color: var(--text-dim); }
 
 /* --- Data issue cards ------------------------------------------------------------ */
@@ -99,3 +116,12 @@
 .nav-count[hidden] { display: none; }
 .ov-reports-title { margin: var(--space-2xl) 0 var(--space-lg); font-size: 1.05rem; }
 #ov-refresh[hidden] { display: none; }
+
+/* --- Deciding with a few words ---------------------------------------------------- */
+.dv-ask { display: flex; flex-direction: column; gap: var(--space-xs); padding: var(--space-md) var(--space-lg); border-top: 1px solid var(--border); }
+.dv-ask label { font-size: .8rem; font-weight: 600; color: var(--text-secondary); }
+.dv-ask textarea { width: 100%; resize: vertical; min-height: 3.2rem; padding: .4rem .55rem; font: inherit; font-size: .85rem; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 5px; }
+.dv-ask-buttons { display: flex; justify-content: flex-end; gap: var(--space-sm); }
+.dv-comment { margin: var(--space-xs) 0 0; padding-left: var(--space-sm); border-left: 2px solid var(--border-light); font-size: .82rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.dv-decided a { color: var(--accent); }
+.dv-tools { display: flex; justify-content: flex-end; margin-bottom: var(--space-sm); }

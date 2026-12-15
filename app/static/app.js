@@ -10883,6 +10883,19 @@ function _flowOwnerFilter() {
     return value === "unassigned" || people.some(person => String(person.id) === value) ? value : "all";
 }
 
+// From the dashboard's failed-Flows number: the list opens on the Flows of that user
+// ("all", "unassigned" or a person's id) whose last run failed, and nothing else filtered.
+function _flowShowFailed(owner) {
+    window._flowFilterMemory = {result: "failed"};
+    window._flowOwnerFilterMemory = String(owner);
+    window._flowOpenMatches = true;
+    try {
+        sessionStorage.setItem("metronome.flowFilters", JSON.stringify(window._flowFilterMemory));
+        sessionStorage.setItem("metronome.flowOwner", String(owner));
+    } catch (_) {}
+    location.hash = "#flows";
+}
+
 function _flowMatchesOwner(flow, filter) {
     if (filter === "all") return true;
     if (filter === "unassigned") return !flow.owner_person_id;
@@ -12878,6 +12891,13 @@ async function renderFlows() {
         openCatalogTopics: new Set(), view: "list", classification: "production",
         runFilter: {}, runsPageFull: runs.length === 100,
     };
+    if (window._flowOpenMatches) {
+        // Arriving from the dashboard: every source with a match is open, as after choosing a filter.
+        window._flowOpenMatches = false;
+        const opened = _flowOpenGroups();
+        for (const flow of _flowVisibleFlows()) opened.add(_flowSourceGroup(flow));
+        try { sessionStorage.setItem("metronome.flowGroups", JSON.stringify([...opened])); } catch (_) {}
+    }
     return `
         <div class="page-header flow-page-header"><div><h1>Flows</h1><p class="subtitle">Acquire data from files, Outlook, Python scripts, or website reports, and refresh HTML reports, on the authenticated BI desktop.</p></div><button class="btn-primary" id="flow-create">Create flow</button></div>
         <div class="flow-tabs" role="tablist" aria-label="Flow views"><button id="flow-tab-list" class="active" role="tab" aria-selected="true" aria-controls="flow-workspace" data-flow-view="list">Flows</button><button id="flow-tab-html" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="html">HTML Reports</button><button id="flow-tab-catalog" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="catalog">Catalog</button><button id="flow-tab-runs" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="runs">Run history</button><button id="flow-tab-settings" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="settings">Settings</button></div>

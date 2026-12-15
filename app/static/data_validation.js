@@ -1,11 +1,19 @@
 // Data issues on the dashboard: what the checks on succeeded Flow runs found, one
-// card each, for a person to accept or mark wrong. The cards follow new runs
-// while the page is open.
+// card each. A person says whether it is a valid issue (it goes to To fix, and is
+// closed as fixed once the Flow has run clean) or an invalid one (the check was
+// wrong, with a few words on why). The cards follow new runs while the page is open.
 window.DataValidation = (() => {
     const OWNER_KEY = "dashboard-owner";
-    const VIEWS = [["open", "To review"], ["wrong", "Wrong"], ["closed", "Closed"]];
-    const DONE = { accept: "Accepted", wrong: "Marked wrong", fixed: "Marked fixed", reopen: "Back in To review" };
-    const state = { view: "open", owner: "all", data: null, busy: new Set(), timer: null, undo: null, drawn: "", changed: null };
+    const VIEWS = [["open", "To review"], ["wrong", "To fix"], ["fixed", "Fixed"], ["invalid", "Invalid"]];
+    const DONE = { valid: "Valid issue, now in To fix", invalid: "Marked invalid", fixed: "Marked fixed", reopen: "Back in To review" };
+    // The two decisions that close an issue are taken with a few words.
+    const ASKS = {
+        invalid: { label: "Why is this not an issue?", hint: "A few words, e.g. week 17 is a short week", save: "Mark invalid" },
+        fixed: { label: "How did you fix it?", hint: "A few words, e.g. downloaded week 17 again and reran", save: "Mark fixed" },
+    };
+    const COMMENT_MIN = 5, COMMENT_MAX = 1000;
+    // ``asking``: the card whose comment is being written, as { id, decision, text }.
+    const state = { view: "open", owner: "all", data: null, busy: new Set(), timer: null, undo: null, drawn: "", changed: null, asking: null };
     const when = new Intl.DateTimeFormat("en-GB", {
         timeZone: "Asia/Dubai", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
     });
@@ -28,9 +36,19 @@ window.DataValidation = (() => {
         const button = (decision, label, cls) =>
             `<button type="button" class="${cls}" data-decision="${decision}">${label}</button>`;
         // As on a swipe card: no on the left, yes on the right.
-        if (issue.status === "open") return button("wrong", "Wrong", "dv-no") + button("accept", "Accept", "dv-yes");
+        if (issue.status === "open") return button("invalid", "Invalid issue", "dv-no") + button("valid", "Valid issue", "dv-yes");
         if (issue.status === "wrong") return button("reopen", "Back to review", "dv-plain") + button("fixed", "Fixed", "dv-yes");
         return button("reopen", "Reopen", "dv-plain");
+    }
+
+    // In place of the buttons while the few words are written.
+    function askHtml(issue, asking) {
+        const ask = ASKS[asking.decision], field = `dv-ask-${Number(issue.id)}`;
+        return `<form class="dv-ask" data-ask="${asking.decision}" novalidate>
+            <label for="${field}">${ask.label}</label>
+            <textarea id="${field}" rows="2" maxlength="${COMMENT_MAX}" placeholder="${esc(ask.hint)}">${esc(asking.text || "")}</textarea>
+            <div class="dv-ask-buttons"><button type="button" class="btn-sm btn-outline" data-cancel>Cancel</button><button type="submit" class="btn-sm btn-primary">${ask.save}</button></div>
+        </form>`;
     }
 
     const share = (value, most) => Math.max(1.5, Math.min(100, most > 0 ? (Number(value) / most) * 100 : 0));
@@ -70,9 +88,13 @@ window.DataValidation = (() => {
     function issueHtml(issue) {
         const meta = [issue.owner_name || "No owner", time(issue.run_at)];
         if (issue.seen_count > 1) meta.push(`${issue.seen_count} runs`);
+        const gone = issue.status === "fixed" && issue.fixed_run_id
+            ? ` · clean in <a href="/flow-runs/${Number(issue.fixed_run_id)}" target="_blank" rel="noopener">run ${Number(issue.fixed_run_id)}</a>` : "";
         const decided = issue.status === "open" ? "" :
-            `<div class="dv-decided">${esc({ accepted: "Accepted", wrong: "Wrong", fixed: "Fixed" }[issue.status])}`
-            + `${issue.decided_by ? ` · ${esc(issue.decided_by)}` : ""} · ${esc(time(issue.decided_at))}</div>`;
+            `<div class="dv-decided">${esc({ accepted: "Invalid issue", wrong: "Valid issue", fixed: "Fixed" }[issue.status])}`
+            + `${issue.decided_by ? ` · ${esc(issue.decided_by)}` : ""} · ${esc(time(issue.decided_at))}${gone}</div>`
+            + (issue.comment ? `<p class="dv-comment">${esc(issue.comment)}</p>` : "");
+        const asking = state.asking && state.asking.id === issue.id ? state.asking : null;
         const folders = (issue.folders || []).map((folder, index) =>
             `<button type="button" class="dv-chip" data-folder="${index}" title="${esc(folder.path)}">${esc(folder.label)}</button>`).join("");
         const query = issue.query
@@ -88,13 +110,14 @@ window.DataValidation = (() => {
                 ${decided}
             </div>
             <div class="dv-error" role="alert"></div>
-            <div class="dv-buttons">${actionsHtml(issue)}</div>
+            ${asking ? askHtml(issue, asking) : `<div class="dv-buttons">${actionsHtml(issue)}</div>`}
         </article>`;
     }
 
     function emptyText(data) {
-        if (state.view === "wrong") return "Nothing is marked wrong.";
-        if (state.view === "closed") return "Nothing has been accepted or fixed yet.";
+        if (state.view === "wrong") return "Nothing to fix.";
+        if (state.view === "fixed") return "Nothing has been marked fixed yet.";
+        if (state.view === "invalid") return "No detection has been marked invalid.";
         if (state.owner !== "all" && data.counts.open) return "Nothing to review for this owner.";
         return data.runs_checked
             ? "Nothing to review. Each Flow run is checked when it succeeds."
@@ -102,13 +125,25 @@ window.DataValidation = (() => {
     }
 
     function listHtml(data) {
-        return data.issues.length ? `<div class="dv-grid">${data.issues.map(issueHtml).join("")}</div>`
-            : `<div class="empty-state dv-empty">${esc(emptyText(data))}</div>`;
+        if (!data.issues.length) return `<div class="empty-state dv-empty">${esc(emptyText(data))}</div>`;
+        // Every invalid detection with its reason, to hand to whoever improves the checks.
+        const tools = state.view === "invalid"
+            ? '<div class="dv-tools"><button type="button" class="btn-sm btn-outline" id="dv-copy-invalid">Copy all with comments</button></div>' : "";
+        return `${tools}<div class="dv-grid">${data.issues.map(issueHtml).join("")}</div>`;
+    }
+
+    // The invalid detections as plain text: what the check said, and why a person disagreed.
+    function invalidText(issues) {
+        return issues.map(issue => [
+            `${issue.title} | ${issue.flow_name} | check: ${issue.check} | run ${issue.run_id}${issue.run_at ? `, ${time(issue.run_at)}` : ""}`,
+            `Detected: ${issue.reason}`,
+            `Why invalid: ${issue.comment || "(no comment)"}${issue.decided_by ? ` (${issue.decided_by}, ${time(issue.decided_at)})` : ""}`,
+        ].join("\n")).join("\n\n");
     }
 
     function tabsHtml(data) {
         return VIEWS.map(([view, label]) => {
-            const count = view === "closed" ? "" : ` <span class="dv-count">${Number(data.counts[view] || 0)}</span>`;
+            const count = view === "open" || view === "wrong" ? ` <span class="dv-count">${Number(data.counts[view] || 0)}</span>` : "";
             return `<button type="button" role="tab" aria-selected="${view === state.view}" data-view="${view}">${label}${count}</button>`;
         }).join("");
     }
@@ -160,12 +195,14 @@ window.DataValidation = (() => {
     // never while a decision is on its way, so nothing moves under the mouse.
     function draw(data, force = false) {
         state.data = data;
+        // A card someone else has decided meanwhile takes its unfinished comment with it.
+        if (state.asking && !data.issues.some(issue => issue.id === state.asking.id)) state.asking = null;
         badge(data.counts.open);
         if (state.changed) state.changed();
         if (!el("dv-list")) return;
         el("dv-tabs").innerHTML = tabsHtml(data);
         const html = listHtml(data);
-        if (!force && (html === state.drawn || state.busy.size)) return;
+        if (!force && (html === state.drawn || state.busy.size || state.asking)) return;
         state.drawn = html;
         el("dv-list").innerHTML = html;
     }
@@ -183,24 +220,51 @@ window.DataValidation = (() => {
         node.innerHTML = text ? `${esc(text)}${undo ? ' <button type="button" class="dv-undo" id="dv-undo">Undo</button>' : ""}` : "";
     }
 
-    async function decide(card, decision) {
+    const issueOf = card => state.data.issues.find(item => item.id === Number(card.dataset.id));
+    const cardOf = id => document.querySelector(`.dv-issue[data-id="${Number(id)}"]`);
+
+    // Show or put away the few words a decision needs; the card is redrawn in place.
+    function ask(card, decision) {
+        const issue = issueOf(card);
+        if (!issue || state.busy.has(issue.id)) return;
+        state.asking = decision ? { id: issue.id, decision, text: "" } : null;
+        card.outerHTML = issueHtml(issue);
+        state.drawn = listHtml(state.data);
+        const fresh = cardOf(issue.id);
+        (fresh?.querySelector(decision ? "textarea" : "[data-decision]"))?.focus();
+    }
+
+    function submitAsk(card, form) {
+        const text = form.querySelector("textarea").value.replace(/\s+/g, " ").trim();
+        if (text.length < COMMENT_MIN) {
+            card.querySelector(".dv-error").textContent = form.dataset.ask === "invalid"
+                ? "Say in a few words why this is not an issue." : "Say in a few words how it was fixed.";
+            form.querySelector("textarea").focus();
+            return;
+        }
+        decide(card, form.dataset.ask, text);
+    }
+
+    async function decide(card, decision, comment = null) {
         const id = Number(card.dataset.id);
         if (state.busy.has(id)) return;
-        const issue = state.data.issues.find(item => item.id === id);
+        const issue = issueOf(card);
         state.busy.add(id);
         card.classList.add("dv-leaving");
-        card.querySelectorAll("button").forEach(button => { button.disabled = true; });
+        const controls = [...card.querySelectorAll("button, textarea")];
+        controls.forEach(control => { control.disabled = true; });
         card.querySelector(".dv-error").textContent = "";
         try {
-            await apiPostJson(`/api/validation/issues/${id}/decision`, { decision });
+            await apiPostJson(`/api/validation/issues/${id}/decision`, comment === null ? { decision } : { decision, comment });
             state.busy.delete(id);
+            if (state.asking?.id === id) state.asking = null;
             notice(`${DONE[decision]}: ${issue.title} · ${issue.flow_name}`, decision === "reopen" ? null : { id });
             await reload(true);
         } catch (error) {
-            // The card stays, with the reason beside its buttons.
+            // The card stays, with the reason beside its buttons and the words that were written.
             state.busy.delete(id);
             card.classList.remove("dv-leaving");
-            card.querySelectorAll("button").forEach(button => { button.disabled = false; });
+            controls.forEach(control => { control.disabled = false; });
             card.querySelector(".dv-error").textContent = `Not saved. ${error.message}`;
         }
     }
@@ -250,6 +314,7 @@ window.DataValidation = (() => {
     // The dashboard's Owner box: the cards and their counts follow it.
     function setOwner(owner) {
         state.owner = owner;
+        state.asking = null;
         try { sessionStorage.setItem(OWNER_KEY, owner); } catch (_) { /* storage is off */ }
         notice("");
         return reload(true).catch(error => notice(`Could not load. ${error.message}`));
@@ -258,6 +323,7 @@ window.DataValidation = (() => {
     function show(view) {
         if (view === state.view) return;
         state.view = view;
+        state.asking = null;
         notice("");
         reload(true).catch(error => notice(`Could not load. ${error.message}`));
     }
@@ -272,22 +338,43 @@ window.DataValidation = (() => {
             const tab = event.target.closest("[data-view]");
             if (event.target.id === "dv-undo") { undo(); return; }
             if (tab) { show(tab.dataset.view); return; }
+            if (event.target.id === "dv-copy-invalid") {
+                copy(invalidText(state.data.issues), `${state.data.issues.length} invalid detection${state.data.issues.length === 1 ? "" : "s"} copied.`);
+                return;
+            }
             if (!card) return;
             const decision = event.target.closest("[data-decision]");
             const folder = event.target.closest("[data-folder]");
-            if (decision) decide(card, decision.dataset.decision);
+            if (event.target.closest("[data-cancel]")) ask(card, null);
+            else if (decision && ASKS[decision.dataset.decision]) {
+                // One comment at a time: an unfinished one on another card is put away.
+                const other = state.asking && state.asking.id !== Number(card.dataset.id) ? cardOf(state.asking.id) : null;
+                if (other) ask(other, null);
+                ask(card, decision.dataset.decision);
+            }
+            else if (decision) decide(card, decision.dataset.decision);
             else if (folder) openFolder(card, Number(folder.dataset.folder));
             else if (event.target.closest("[data-copy-query]")) {
                 const issue = state.data.issues.find(item => item.id === Number(card.dataset.id));
                 if (issue?.query) copy(issue.query.text, "Query copied.");
             }
         });
+        page.addEventListener("submit", event => {
+            const form = event.target.closest(".dv-ask");
+            if (!form) return;
+            event.preventDefault();
+            submitAsk(form.closest(".dv-issue"), form);
+        });
+        // What is being written survives a redraw of the list.
+        page.addEventListener("input", event => {
+            if (state.asking && event.target.closest(".dv-ask")) state.asking.text = event.target.value;
+        });
         poll();
     }
 
-    function dispose() { clearTimeout(state.timer); state.timer = null; state.changed = null; }
+    function dispose() { clearTimeout(state.timer); state.timer = null; state.changed = null; state.asking = null; }
 
-    return { render, bind, dispose, show, setOwner, owner: () => state.owner, refreshBadge, counts: () => state.data?.counts || null, _test: { state, issueHtml, sectionHtml, listHtml, reasonHtml, visualHtml, time } };
+    return { render, bind, dispose, show, setOwner, owner: () => state.owner, refreshBadge, counts: () => state.data?.counts || null, _test: { state, issueHtml, sectionHtml, listHtml, reasonHtml, visualHtml, invalidText, time } };
 })();
 
 // The count beside the menu entry, on every page.

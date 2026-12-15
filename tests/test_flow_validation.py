@@ -189,7 +189,7 @@ def test_a_small_latest_period_that_nobody_accepted_is_not_taken_as_how_the_late
 
     # Accepted, a small latest week is how this Flow looks, and the next one is not listed.
     for item in _issues():
-        validation.decide(item["id"], "accept", "Ana Costa")
+        validation.decide(item["id"], "invalid", "Ana Costa", "The latest week is always partial")
     _run(flow, _weeks(10, first=5, w14=10 * KB), day=5)
     assert _issues() == []
 
@@ -385,7 +385,7 @@ def test_a_later_run_that_shows_it_again_updates_the_issue_instead_of_adding_one
     assert (issue["first_run_id"], issue["run_id"], issue["seen_count"]) == (first, second, 2)
     assert issue["reason"].startswith("sales_W03.csv is 30 KB.")
 
-    validation.decide(issue["id"], "wrong", "Ana Costa")
+    validation.decide(issue["id"], "valid", "Ana Costa")
     third = _run(flow, _weeks(10, w3=30 * KB), day=2)
     [flagged] = _issues("wrong")
     assert (flagged["run_id"], flagged["seen_count"], flagged["decided_by"]) == (third, 3, "Ana Costa")
@@ -395,16 +395,17 @@ def test_a_later_run_that_shows_it_again_updates_the_issue_instead_of_adding_one
 def test_an_accepted_issue_is_not_raised_again_unless_it_gets_clearly_worse(flow_db):
     flow = _make_flow()
     _run(flow, _weeks(10, w3=400 * KB))
-    validation.decide(_issues()[0]["id"], "accept", "Omar Haddad")
+    validation.decide(_issues()[0]["id"], "invalid", "Omar Haddad", "Week 3 was a holiday week")
     _run(flow, _weeks(10, w3=380 * KB), day=1)
-    assert _issues() == [] and len(_issues("closed")) == 1
+    assert _issues() == [] and len(_issues("invalid")) == 1
 
     _run(flow, _weeks(10, w3=20 * KB), day=2)
     [worse] = _issues()
     assert worse["reason"].startswith("sales_W03.csv is 20 KB.") and worse["seen_count"] == 1
-    validation.decide(worse["id"], "wrong", "Omar Haddad")
-    validation.decide(worse["id"], "fixed", "Omar Haddad")
-    _run(flow, _weeks(10, w3=25 * KB), day=3)
+    validation.decide(worse["id"], "valid", "Omar Haddad")
+    _run(flow, _weeks(10), day=3)       # downloaded again, complete
+    validation.decide(worse["id"], "fixed", "Omar Haddad", "Downloaded week 3 again")
+    _run(flow, _weeks(10, w3=25 * KB), day=4)
     assert len(_issues()) == 1          # fixed, and it happened again: a new issue
 
 
@@ -417,9 +418,9 @@ def test_a_drop_that_is_still_open_is_not_taken_as_normal_by_the_next_run(flow_d
     [issue] = _issues()
     assert (issue["first_run_id"], issue["run_id"], issue["seen_count"]) == (first, second, 2)
 
-    validation.decide(issue["id"], "accept", "Ana Costa")
+    validation.decide(issue["id"], "invalid", "Ana Costa", "The campaign ended, 4,000 rows is right")
     _run(flow, rows_written=4_050, day=6)
-    assert _issues() == []              # accepted: 4,000 rows is now part of this Flow's range
+    assert _issues() == []              # not an issue: 4,000 rows is now part of this Flow's range
 
 
 def test_what_is_not_checked(flow_db):
@@ -582,19 +583,19 @@ def test_the_list_is_newest_run_first_with_counts_and_can_be_narrowed_to_one_own
     _people_and_issues()
     everyone = api.issues()
     assert [item["flow_name"] for item in everyone["issues"]] == ["Nobody's flow", "Omar's stock", "Ana's sales"]
-    assert everyone["counts"] == {"open": 3, "wrong": 0, "closed": 0}
+    assert everyone["counts"] == {"open": 3, "wrong": 0, "fixed": 0, "invalid": 0, "fixed_recently": 0}
     assert everyone["owners"] == [{"id": 1, "name": "Ana Costa", "open": 1}, {"id": 2, "name": "Omar Haddad", "open": 1},
                                   {"id": None, "name": None, "open": 1}]
-    api.decide(everyone["issues"][1]["id"], api.Decision(decision="wrong"), _state())
+    api.decide(everyone["issues"][1]["id"], api.Decision(decision="valid"), _state())
     assert api.issues()["owners"][1] == {"id": 2, "name": "Omar Haddad", "open": 0}     # still offered: one marked wrong
     api.decide(everyone["issues"][1]["id"], api.Decision(decision="reopen"), _state())
     assert [(item["flow_name"], item["owner_name"]) for item in api.issues(owner="2")["issues"]] == [("Omar's stock", "Omar Haddad")]
     assert [item["flow_name"] for item in api.issues(owner="none")["issues"]] == ["Nobody's flow"]
     # The counts are those of the owner shown, as is the number beside the menu entry.
-    api.decide(everyone["issues"][1]["id"], api.Decision(decision="wrong"), _state())
-    assert api.issues(owner="2")["counts"] == {"open": 0, "wrong": 1, "closed": 0}
-    assert api.issues(owner="none")["counts"] == {"open": 1, "wrong": 0, "closed": 0}
-    assert api.issues(owner="all")["counts"] == api.issues()["counts"] == {"open": 2, "wrong": 1, "closed": 0}
+    api.decide(everyone["issues"][1]["id"], api.Decision(decision="valid"), _state())
+    assert (api.issues(owner="2")["counts"]["open"], api.issues(owner="2")["counts"]["wrong"]) == (0, 1)
+    assert (api.issues(owner="none")["counts"]["open"], api.issues(owner="none")["counts"]["wrong"]) == (1, 0)
+    assert api.issues(owner="all")["counts"] == api.issues()["counts"] == {"open": 2, "wrong": 1, "fixed": 0, "invalid": 0, "fixed_recently": 0}
     assert (api.count(), api.count(owner="all")) == ({"open": 2}, {"open": 2})
     assert (api.count(owner="1"), api.count(owner="2"), api.count(owner="none")) == ({"open": 1}, {"open": 0}, {"open": 1})
     for call in (api.issues, api.count):
@@ -603,35 +604,95 @@ def test_the_list_is_newest_run_first_with_counts_and_can_be_narrowed_to_one_own
         assert refused.value.status_code == 400
 
 
-def test_accept_wrong_fixed_and_reopen_move_an_issue_and_record_who_decided(flow_db):
+def test_valid_invalid_fixed_and_reopen_move_an_issue_and_record_who_decided(flow_db):
     _people_and_issues()
     ana, omar, nobody = (item["id"] for item in reversed(api.issues()["issues"]))
 
-    accepted = api.decide(ana, api.Decision(decision="accept"), _state("Ana Costa"))
-    assert (accepted["status"], accepted["decided_by"]) == ("accepted", "Ana Costa") and accepted["decided_at"]
-    flagged = api.decide(omar, api.Decision(decision="wrong"), _state(None))
-    assert (flagged["status"], flagged["decided_by"]) == ("wrong", "Someone not signed in")
-    assert api.issues()["counts"] == {"open": 1, "wrong": 1, "closed": 1}
+    invalid = api.decide(ana, api.Decision(decision="invalid", comment="  Week 2 is a short week \n every year "), _state("Ana Costa"))
+    assert (invalid["status"], invalid["decided_by"]) == ("accepted", "Ana Costa") and invalid["decided_at"]
+    assert invalid["comment"] == "Week 2 is a short week every year"
+    valid = api.decide(omar, api.Decision(decision="valid"), _state(None))
+    assert (valid["status"], valid["decided_by"], valid["comment"]) == ("wrong", "Someone not signed in", "")
+    assert api.issues()["counts"] == {"open": 1, "wrong": 1, "fixed": 0, "invalid": 1, "fixed_recently": 0}
     assert [item["id"] for item in api.issues(view="wrong")["issues"]] == [omar]
-    assert [item["id"] for item in api.issues(view="closed")["issues"]] == [ana]
+    assert [(item["id"], item["comment"]) for item in api.issues(view="invalid")["issues"]] == [(ana, "Week 2 is a short week every year")]
+    assert api.issues(view="fixed")["issues"] == []
 
-    assert api.decide(omar, api.Decision(decision="fixed"), _state("Omar Haddad"))["status"] == "fixed"
     reopened = api.decide(ana, api.Decision(decision="reopen"), _state("Omar Haddad"))
-    assert (reopened["status"], reopened["decided_by"], reopened["decided_at"]) == ("open", None, None)
-    assert api.issues()["counts"] == {"open": 2, "wrong": 0, "closed": 1}
+    assert (reopened["status"], reopened["decided_by"], reopened["decided_at"], reopened["comment"]) == ("open", None, None, "")
+    assert api.issues()["counts"]["open"] == 2
     assert nobody in [item["id"] for item in api.issues()["issues"]]
+
+
+def test_an_invalid_issue_and_a_fix_each_need_a_few_words(flow_db):
+    _people_and_issues()
+    issue = api.issues()["issues"][0]["id"]
+    for words in (None, "", "   ", "ok"):
+        with pytest.raises(HTTPException) as refused:
+            api.decide(issue, api.Decision(decision="invalid", comment=words), _state())
+        assert (refused.value.status_code, refused.value.detail) == (400, "Say in a few words why this is not an issue.")
+    assert api.issues()["counts"]["open"] == 3, "nothing was decided"
+    api.decide(issue, api.Decision(decision="valid"), _state())
+    with pytest.raises(HTTPException) as refused:
+        api.decide(issue, api.Decision(decision="fixed"), _state())
+    assert (refused.value.status_code, refused.value.detail) == (400, "Say in a few words how it was fixed.")
+    with pytest.raises(ValueError):
+        api.Decision(decision="invalid", comment="x" * 1001)
+    with pytest.raises(ValueError):
+        api.Decision(decision="accept")
+
+
+def test_fixed_is_taken_only_once_the_flow_has_run_again_without_showing_it(flow_db):
+    flow = _make_flow()
+    first = _run(flow, _weeks(10, w3=20 * KB))
+    [issue] = _issues()
+    validation.decide(issue["id"], "valid", "Ana Costa")
+    with pytest.raises(ValueError) as early:
+        validation.decide(issue["id"], "fixed", "Ana Costa", "Asked the portal team")
+    assert str(early.value) == (f"Run {first} is still the latest successful run of this Flow, and it shows this. "
+                                "Run the Flow again, then mark it fixed.")
+
+    # A rerun that still shows it moves the issue to that run: still not fixed.
+    second = _run(flow, _weeks(10, w3=22 * KB), day=1)
+    _run(flow, status="failed", day=2, check=False)
+    _run(flow, _weeks(10), day=2, trigger="remote_test", check=False)
+    with pytest.raises(ValueError, match=f"Run {second} is still the latest successful run"):
+        validation.decide(issue["id"], "fixed", "Ana Costa", "Asked the portal team")
+    assert _issues("wrong")[0]["seen_count"] == 2
+
+    third = _run(flow, _weeks(10), day=3)
+    fixed = validation.decide(issue["id"], "fixed", "Ana Costa", "Week 3 downloaded again, complete")
+    assert (fixed["status"], fixed["fixed_run_id"], fixed["comment"]) == ("fixed", third, "Week 3 downloaded again, complete")
+    counts = validation.listing("fixed")["counts"]
+    assert (counts["wrong"], counts["fixed"], counts["fixed_recently"]) == (0, 1, 1)
+    with database.get_db() as db:
+        db.execute("UPDATE flow_validation_issues SET decided_at='2026-12-01T00:00:00' WHERE id=?", (issue["id"],))
+    counts = validation.listing("fixed")["counts"]
+    assert (counts["fixed"], counts["fixed_recently"]) == (1, 0), "fixed more than a day ago"
+
+
+def test_fixed_in_the_last_day_is_counted_for_the_owner_shown(flow_db):
+    _people_and_issues()
+    ana = api.issues(owner="1")["issues"][0]
+    api.decide(ana["id"], api.Decision(decision="valid"), _state("Ana Costa"))
+    _run(1, _weeks(10), day=5)
+    api.decide(ana["id"], api.Decision(decision="fixed", comment="Reran after the portal recovered"), _state("Ana Costa"))
+    assert api.issues(owner="1")["counts"]["fixed_recently"] == 1
+    assert api.issues(owner="2")["counts"]["fixed_recently"] == 0
+    assert api.issues()["counts"]["fixed_recently"] == 1
 
 
 def test_a_second_decision_on_the_same_issue_is_refused_and_the_same_one_is_harmless(flow_db):
     _people_and_issues()
     issue = api.issues()["issues"][0]["id"]
-    api.decide(issue, api.Decision(decision="accept"), _state("Ana Costa"))
-    assert api.decide(issue, api.Decision(decision="accept"), _state("Omar Haddad"))["decided_by"] == "Ana Costa"
+    api.decide(issue, api.Decision(decision="invalid", comment="Not a problem here"), _state("Ana Costa"))
+    again = api.decide(issue, api.Decision(decision="invalid", comment="Someone else's words"), _state("Omar Haddad"))
+    assert (again["decided_by"], again["comment"]) == ("Ana Costa", "Not a problem here")
     with pytest.raises(HTTPException) as refused:
-        api.decide(issue, api.Decision(decision="wrong"), _state("Omar Haddad"))
+        api.decide(issue, api.Decision(decision="valid"), _state("Omar Haddad"))
     assert (refused.value.status_code, refused.value.detail) == (409, "Ana Costa already decided this one. Reload the list.")
     with pytest.raises(HTTPException) as missing:
-        api.decide(9999, api.Decision(decision="accept"), _state())
+        api.decide(9999, api.Decision(decision="valid"), _state())
     assert missing.value.status_code == 404
 
 
