@@ -14,7 +14,7 @@ at the moment of use.
 """
 from __future__ import annotations
 
-from app import freshness
+from app import data_overview, freshness
 from app.scanner import jobs, pbi_fetch, pbi_sync, pbix_parser, prober, runner, walker
 from app.settings_registry import Setting, register, subscribe
 
@@ -153,6 +153,31 @@ register(Setting(
     minimum=7, maximum=3650, unit="days", applies="next_scan",
     help="Older results are deleted after each freshness check; the latest result for every source is "
          "always kept.",
+))
+
+# --- Dashboard: data up to ----------------------------------------------------------
+
+UP_TO = "Data up to (dashboard)"
+
+register(Setting(
+    key=data_overview.SCRIPT, section="freshness", group=UP_TO,
+    label="Super view script", kind="path", default="", optional=True,
+    placeholder=r"D:\Scripts\super_view.sql",
+    help="The .sql file that returns one row per table or materialized view with its name and the date its "
+         "data goes up to. Metronome runs only the script's query, read-only: the body of its CREATE VIEW, "
+         "or its last SELECT. The dashboard says so when the file cannot be read or run.",
+))
+register(Setting(
+    key=data_overview.DATABASE, section="freshness", group=UP_TO,
+    label="Database the script runs in", kind="text", default="", optional=True,
+    placeholder="The Flow upload database",
+    help="Leave empty to use the database of the Flow upload connection.",
+))
+register(Setting(
+    key=data_overview.MINUTES, section="freshness", group=UP_TO,
+    label="Run the script again every", kind="int", default=data_overview.DEFAULT_MINUTES,
+    minimum=5, maximum=1440, unit="minutes",
+    help="While the dashboard is open. Read now on the dashboard runs it at once.",
 ))
 
 # The grace is used for every source and Flow row a page lists, so the

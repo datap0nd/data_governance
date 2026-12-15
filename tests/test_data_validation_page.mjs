@@ -1,0 +1,266 @@
+// The data issue cards on the dashboard: each card pictures and states what looks
+// wrong, a decision is sent once and the card leaves, a refused decision keeps
+// the card, and the cards follow new issues without moving under a click.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const read = name => fs.readFileSync(new URL(`../app/static/${name}`, import.meta.url), 'utf8');
+const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'}[char]));
+const settle = async () => { for (let turn = 0; turn < 12; turn++) await Promise.resolve(); };
+
+// Requests and timers wait until the test lets them go.
+const requests = [], timers = [], toasts = [], stored = {};
+const request = (method, url, body) => new Promise((resolve, reject) => requests.push({method, url, body, resolve, reject}));
+const take = (method, url) => {
+    const index = requests.findIndex(item => item.method === method && item.url === url);
+    assert.ok(index >= 0, `${method} ${url} was asked for; pending: ${requests.map(item => `${item.method} ${item.url}`).join(', ') || 'none'}`);
+    return requests.splice(index, 1)[0];
+};
+
+// A stand-in for the few elements the page touches.
+function node(extra = {}) {
+    return {innerHTML: '', textContent: '', hidden: false, disabled: false, dataset: {}, classes: new Set(),
+            classList: {add(name) { this.owner.classes.add(name); }, remove(name) { this.owner.classes.delete(name); }, owner: null},
+            listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, ...extra};
+}
+const elements = {};
+for (const id of ['dv-list', 'dv-tabs', 'dv-owner', 'dv-notice', 'nav-validation-count']) elements[id] = node();
+const pageNode = node();
+const documentStub = {
+    hidden: false, activeElement: null,
+    getElementById: id => elements[id] || null,
+    querySelector: selector => selector === '.dv-page' ? pageNode : null,
+    addEventListener() {},
+};
+const context = {
+    window: {}, document: documentStub, esc, Intl, Date, Number, String, Set, encodeURIComponent, navigator: {clipboard: {writeText: async text => { stored.clipboard = text; }}},
+    localStorage: {getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; }},
+    setTimeout: (fn, delay) => timers.push({fn, delay}), clearTimeout: id => { if (id) timers[id - 1] = null; }, setInterval: () => 0,
+    api: url => request('GET', url),
+    apiPost: url => request('POST', url),
+    apiPostJson: (url, body) => request('POST', url, body),
+    toast: text => toasts.push(text),
+};
+vm.createContext(context);
+vm.runInContext(read('data_validation.js'), context);
+const page = context.window.DataValidation;
+const {issueHtml, reasonHtml, visualHtml, time, state} = page._test;
+
+const issue = (id, extra = {}) => ({
+    id, flow_id: id, flow_name: `Flow ${id}`, owner_name: 'Ana Costa', run_id: 40 + id, status: 'open', seen_count: 1,
+    title: 'Suspiciously small download', reason: 'sales_W17.csv is 100 KB. The other 49 downloads in this run are 200 MB.',
+    mark: 'sales_W17.csv is 100 KB', run_at: '2026-12-14T05:12:00',
+    folders: [{label: 'Downloads', path: '\\\\share\\Flows\\Sales\\runs\\current'}],
+    query: {database: 'analytics', table: 'staging.sales_raw', text: 'SELECT COUNT(*) AS rows FROM "staging"."sales_raw";'}, ...extra,
+});
+const listing = (issues, counts = {}) => ({issues, counts: {open: issues.length, wrong: 0, closed: 0, ...counts},
+    owners: [{id: 1, name: 'Ana Costa', open: issues.length}, {id: null, name: null, open: 0}], runs_checked: 12});
+
+// A card stand-in that the click handler can act on.
+function card(id) {
+    const error = node(), buttons = [node(), node()];
+    const self = node({dataset: {id: String(id)}, error, buttons,
+        querySelector: selector => selector === '.dv-error' ? error : null,
+        querySelectorAll: () => buttons});
+    self.classList.owner = self;
+    return self;
+}
+const click = (cardNode, what) => pageNode.listeners.click({target: {
+    id: what.id || '',
+    closest: selector => selector === '.dv-issue' ? cardNode
+        : selector === '[data-decision]' && what.decision ? {dataset: {decision: what.decision}}
+        : selector === '[data-view]' && what.view ? {dataset: {view: what.view}}
+        : selector === '[data-folder]' && what.folder !== undefined ? {dataset: {folder: String(what.folder)}}
+        : selector === '[data-copy-query]' && what.copy ? {} : null,
+}});
+
+// --- What a card says ---------------------------------------------------------------
+
+const html = issueHtml(issue(7));
+assert.match(html, /<h3>Suspiciously small download<\/h3>\s*<div class="dv-flow">Flow 7<\/div>\s*<div class="dv-meta">Ana Costa · 14 Dec, 09:12<\/div>/,
+    'what is wrong, then the Flow, then owner and the run time in Dubai time');
+assert.match(html, /<mark>sales_W17\.csv is 100 KB<\/mark>\. The other 49 downloads in this run are 200 MB\./, 'the words that state what looks wrong are marked');
+assert.match(html, /class="dv-chip" data-folder="0" title="\\\\share\\Flows\\Sales\\runs\\current">Downloads</, 'a folder is one button named for what it holds');
+assert.match(html, /class="dv-chip" href="\/flow-runs\/47"[^>]*>Run log</);
+assert.match(html, /data-copy-query title="SELECT COUNT\(\*\) AS rows FROM &quot;staging&quot;\.&quot;sales_raw&quot;;">Copy SQL · staging\.sales_raw</);
+assert.match(html, /class="dv-buttons"><button[^>]*data-decision="wrong">Wrong<.*data-decision="accept">Accept</s, 'no on the left, yes on the right');
+assert.doesNotMatch(issueHtml(issue(8, {query: null})), /data-copy-query/, 'no query button for a Flow that loads no table');
+assert.match(issueHtml(issue(9, {owner_name: null, seen_count: 3})), /No owner · 14 Dec, 09:12 · 3 runs/);
+
+// The picture at the top: the suspect figure in red beside what it is compared with.
+const bars = visualHtml({kind: 'bars', bars: [{label: 'sales_<W17>.csv', text: '100 KB', value: 102400, suspect: true},
+                                               {label: 'The other 49', text: '200 MB', value: 209715200}]});
+assert.match(bars, /dv-bar-row dv-suspect"><span class="dv-bar-label">sales_&lt;W17&gt;\.csv<\/span><span class="dv-bar-value">100 KB<.*width:1\.5%/s,
+    'the suspect bar is drawn to scale, never thinner than a visible sliver');
+assert.match(bars, /dv-bar-row"><span class="dv-bar-label">The other 49<.*200 MB.*width:100\.0%/s);
+const runs = visualHtml({kind: 'runs', bars: [{label: '2026-12-12T05:00:00', text: '480,000 rows', value: 480000},
+    {label: '2026-12-13T05:00:00', text: '510,000 rows', value: 510000}, {label: 'This run', text: '12,408 rows', value: 12408, suspect: true}]});
+assert.equal((runs.match(/class="dv-column[ "]/g) || []).length, 3, 'one column for each run, this run last');
+assert.match(runs, /dv-column dv-suspect" title="This run: 12,408 rows"><span style="height:2\.4%"/);
+assert.match(runs, /title="12 Dec, 09:00: 480,000 rows"/);
+assert.match(runs, /Last 2 runs<.*This run: 12,408 rows/s);
+const count = visualHtml({kind: 'count', have: 5, usual: 6});
+assert.match(count, /<strong>5<\/strong> of 6 files/);
+assert.equal((count.match(/<span class="">/g) || []).length, 5);
+assert.equal((count.match(/class="dv-missing"/g) || []).length, 1, 'the missing file is an empty box');
+assert.doesNotMatch(visualHtml({kind: 'count', have: 180, usual: 200}), /dv-boxes/, 'many files are a number, not two hundred boxes');
+assert.match(visualHtml({kind: 'same', names: ['a.csv', '<b>.csv'], more: 2}), /a\.csv<\/span><span class="dv-equals">=<\/span><span class="dv-file">&lt;b&gt;\.csv<\/span><span class="dv-more">\+2 more/);
+assert.equal(visualHtml(null), '');
+assert.match(issueHtml(issue(10, {visual: {kind: 'count', have: 1, usual: 2}})), /<article class="dv-issue" data-id="10">\s*<div class="dv-visual/, 'the picture is the top of the card');
+assert.equal(reasonHtml({reason: 'A <b> & more', mark: 'not in it'}), 'A &lt;b&gt; &amp; more', 'a reason is text, never markup');
+assert.equal(reasonHtml({reason: 'x <i>y</i> z', mark: '<i>y</i>'}), 'x <mark>&lt;i&gt;y&lt;/i&gt;</mark> z');
+assert.equal(time('2026-12-14T20:30:00'), '15 Dec, 00:30', 'stored UTC is shown in Dubai time');
+assert.equal(time(''), '');
+const wrong = issueHtml(issue(3, {status: 'wrong', decided_by: 'Omar Haddad', decided_at: '2026-12-14T06:00:00'}));
+assert.match(wrong, /Wrong · Omar Haddad · 14 Dec, 10:00/);
+assert.match(wrong, /data-decision="reopen">Back to review<.*data-decision="fixed">Fixed</s);
+assert.doesNotMatch(wrong, /data-decision="accept"|data-decision="wrong"/);
+assert.match(issueHtml(issue(4, {status: 'accepted', decided_by: 'Ana Costa', decided_at: '2026-12-14T06:00:00'})), /Accepted · Ana Costa.*data-decision="reopen">Reopen</s);
+
+// --- Opening the page ---------------------------------------------------------------
+
+stored['dv-owner'] = '1';
+const rendering = page.render();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(1), issue(2)], {wrong: 1}));
+const pageHtml = await rendering;
+assert.match(pageHtml, /<section class="dv-page" id="data-issues">\s*<div class="dv-header"><h2>Data issues<\/h2>/);
+assert.doesNotMatch(pageHtml, /<h1|subtitle|<p class="(?!dv-reason)/, 'a heading and the cards, no explanatory text');
+assert.match(pageHtml, /<div class="dv-grid"><article class="dv-issue" data-id="1">/, 'the cards sit side by side in a grid');
+assert.match(pageHtml, /<option value="1" selected>Ana Costa \(2\)<\/option>/, 'the remembered owner is selected');
+assert.match(pageHtml, /<option value="none">No owner \(0\)<\/option>/);
+assert.match(pageHtml, /aria-selected="true" data-view="open">To review <span class="dv-count">2<\/span>/);
+assert.match(pageHtml, /data-view="wrong">Wrong <span class="dv-count">1<\/span>/);
+let changes = 0;
+page.bind(() => { changes += 1; });
+assert.deepEqual(JSON.parse(JSON.stringify(page.counts())), {open: 2, wrong: 1, closed: 0});
+assert.equal(elements['nav-validation-count'].textContent, '2');
+assert.equal(elements['nav-validation-count'].hidden, false);
+assert.deepEqual(timers.filter(Boolean).map(timer => timer.delay), [30000], 'the list is asked for again every 30 seconds');
+
+// --- Accept: one request, the card leaves, Undo is offered -------------------------------
+
+const first = card(1);
+click(first, {decision: 'accept'});
+click(first, {decision: 'accept'});
+click(first, {decision: 'wrong'});
+assert.equal(requests.length, 1, 'three quick clicks on one card send one decision');
+assert.ok(first.classes.has('dv-leaving') && first.buttons.every(button => button.disabled), 'the card dims and its buttons lock at once');
+const sent = take('POST', '/api/validation/issues/1/decision');
+assert.deepEqual(JSON.parse(JSON.stringify(sent.body)), {decision: 'accept'});
+
+// While that decision is on its way, the 30-second reload does not redraw the list.
+elements['dv-list'].innerHTML = 'as drawn';
+timers[0].fn();
+await settle();
+assert.equal(requests.filter(item => item.method === 'GET').length, 0, 'no reload starts while a decision is on its way');
+
+sent.resolve({});
+await settle();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(2)], {wrong: 1, closed: 1}));
+await settle();
+assert.match(elements['dv-notice'].innerHTML, /^Accepted: Suspiciously small download · Flow 1 <button[^>]*id="dv-undo">Undo<\/button>$/);
+assert.doesNotMatch(elements['dv-list'].innerHTML, /data-id="1"/, 'the accepted card is gone');
+assert.ok(changes >= 1, 'the dashboard is told that the counts moved');
+assert.match(elements['dv-list'].innerHTML, /data-id="2"/);
+assert.equal(elements['nav-validation-count'].textContent, '1');
+
+// Undo puts it back in To review.
+elements['dv-undo'] = node();
+click(null, {id: 'dv-undo'});
+assert.deepEqual(JSON.parse(JSON.stringify(take('POST', '/api/validation/issues/1/decision').body)), {decision: 'reopen'});
+requests.length = 0;
+
+// --- A refused decision keeps the card and says why ------------------------------------
+
+const second = card(2);
+click(second, {decision: 'wrong'});
+take('POST', '/api/validation/issues/2/decision').reject(new Error('Ana Costa already decided this one. Reload the list.'));
+await settle();
+assert.equal(second.error.textContent, 'Not saved. Ana Costa already decided this one. Reload the list.');
+assert.ok(!second.classes.has('dv-leaving') && second.buttons.every(button => !button.disabled), 'the card is usable again');
+assert.equal(requests.length, 0, 'nothing is reloaded after a refusal');
+
+// --- The list follows new issues, and is only redrawn when it changed ---------------------
+
+const again = timers.findLast(timer => timer && timer.delay === 30000);
+elements['dv-list'].innerHTML = 'untouched';
+again.fn();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(2)], {wrong: 1, closed: 1}));
+await settle();
+assert.equal(elements['dv-list'].innerHTML, 'untouched', 'the same list is not drawn again');
+timers.findLast(timer => timer && timer.delay === 30000).fn();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(5, {flow_name: 'New run'}), issue(2)], {wrong: 1, closed: 1}));
+await settle();
+assert.match(elements['dv-list'].innerHTML, /New run/, 'an issue from a run that just ended appears');
+assert.equal(elements['nav-validation-count'].textContent, '2');
+
+// The query of a card on screen goes to the clipboard.
+click(card(2), {copy: true});
+await settle();
+assert.equal(stored.clipboard, 'SELECT COUNT(*) AS rows FROM "staging"."sales_raw";');
+assert.equal(toasts.at(-1), 'Query copied.');
+
+// A hidden tab does not ask.
+documentStub.hidden = true;
+timers.findLast(timer => timer && timer.delay === 30000).fn();
+await settle();
+assert.equal(requests.length, 0, 'a hidden tab does not poll');
+documentStub.hidden = false;
+
+// --- Tabs, owner filter, folder and query ------------------------------------------------
+
+click(null, {view: 'wrong'});
+take('GET', '/api/validation/issues?view=wrong&owner=1').resolve(listing([], {open: 2, wrong: 0}));
+await settle();
+assert.match(elements['dv-list'].innerHTML, /Nothing is marked wrong\./);
+assert.match(elements['dv-tabs'].innerHTML, /aria-selected="true" data-view="wrong"/);
+
+elements['dv-owner'].listeners.change({target: {value: 'all'}});
+assert.equal(stored['dv-owner'], 'all', 'the owner choice is remembered');
+// An answer for a view the person has already left is dropped.
+const stale = take('GET', '/api/validation/issues?view=wrong');
+click(null, {view: 'open'});
+take('GET', '/api/validation/issues?view=open').resolve(listing([], {open: 0}));
+await settle();
+stale.resolve(listing([issue(99)]));
+await settle();
+assert.doesNotMatch(elements['dv-list'].innerHTML, /data-id="99"/);
+assert.match(elements['dv-list'].innerHTML, /Nothing to review\. Each Flow run is checked when it succeeds\./);
+assert.equal(elements['nav-validation-count'].hidden, true, 'no count beside the menu entry when nothing waits');
+
+const third = card(2);
+click(third, {folder: 0});
+take('POST', '/api/validation/issues/2/folders/0/open').resolve({opened: false, path: 'D:\\Flows\\Sales'});
+await settle();
+assert.equal(stored.clipboard, 'D:\\Flows\\Sales', 'another computer gets the path on its clipboard');
+assert.equal(toasts.at(-1), 'Path copied. Paste it into File Explorer.');
+click(third, {folder: 0});
+take('POST', '/api/validation/issues/2/folders/0/open').resolve({opened: true, path: 'D:\\Flows\\Sales'});
+await settle();
+assert.equal(toasts.at(-1), 'Folder opened on this PC.');
+
+// The dashboard's numbers can open a tab of the cards.
+page.show('wrong');
+take('GET', '/api/validation/issues?view=wrong').resolve(listing([], {open: 0, wrong: 0}));
+await settle();
+assert.match(elements['dv-tabs'].innerHTML, /aria-selected="true" data-view="wrong"/);
+page.show('wrong');
+assert.equal(requests.length, 0, 'the tab already shown is not loaded again');
+
+// --- Leaving the page stops the reload -----------------------------------------------------
+
+page.dispose();
+assert.equal(timers.filter(Boolean).length, 0, 'no timer is left after leaving the page');
+
+// --- The page is wired into the app ---------------------------------------------------------
+
+const app = read('app.js'), index = read('index.html');
+assert.match(app, /validation: "dashboard"/, 'the old address of the separate page leads to the dashboard');
+assert.doesNotMatch(index, /data-page="validation"/, 'no separate menu entry');
+assert.match(index, /<a href="#dashboard" data-page="dashboard"[^>]*>.*Dashboard<\/span><span class="nav-count" id="nav-validation-count" hidden><\/span><\/a>/,
+    'the number waiting for review sits on the Dashboard entry');
+assert.ok(index.indexOf('data_validation.js') < index.indexOf('data_overview.js') && index.indexOf('data_overview.js') < index.indexOf('/static/app.js'),
+    'the cards load before the dashboard that holds them, and both before app.js');
+
+console.log('data issue cards: ok');

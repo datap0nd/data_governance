@@ -89,6 +89,7 @@ def fixture_server(source_type="outlook", port=0):
                 "/api/flows/sql/catalog": {"configured": True, "targets": [{
                     "database": "FixtureDB", "schema": "reporting", "table": "regional_orders"}], "scan": {}},
                 "/api/flows/runs/902": state["run"],
+                "/api/validation/count": {"open": 0},
             }
             if path in payloads:
                 return self.reply(payloads[path])

@@ -35,7 +35,7 @@ pytestmark = pytest.mark.usefixtures("skip_flow_files")
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "app" / "settings_catalog_flows.py"
 GROUPS = {"Run limits", "Downloads", "SQL step", "Scripts and catalogs",
-          "Attachments and recipients", "Power BI visual exports"}
+          "Attachments and recipients", "Power BI visual exports", "Data validation"}
 # key -> (default, minimum, maximum, when a change applies)
 EXPECTED = {
     "flows.run_silent_minutes": (10, 5, 120, "now"),
@@ -62,6 +62,11 @@ EXPECTED = {
     "flows.sql_catalog_time": ("05:30", None, None, "now"),
     "flows.catalog_scan_minutes": (90, 10, 720, "new_runs"),
     "flows.scan_overlay_minutes": (30, 1, 120, "new_runs"),
+    "flows.validation_enabled": (True, None, None, "now"),
+    "flows.validation_small_percent": (5, 1, 50, "now"),
+    "flows.validation_min_files": (4, 3, 50, "now"),
+    "flows.validation_volume_percent": (50, 10, 90, "now"),
+    "flows.validation_history_runs": (10, 3, 50, "now"),
     "email.flow_attachment_mb": (20, 1, 150, "now"),
     "email.flow_max_recipients": (20, 1, 100, "now"),
     "email.visual_export_timeout_seconds": (120, 10, 1800, "now"),

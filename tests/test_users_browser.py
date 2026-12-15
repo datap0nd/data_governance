@@ -110,6 +110,13 @@ def users_browser():
             payload = {"reports_total": 0, "sources_total": 0, "sources_fresh": 0, "sources_stale": 0, "sources_outdated": 0, "sources_unknown": 0, "alerts_active": 0, "last_scan": None}
         elif path in {"/api/sources", "/api/reports", "/api/actions", "/api/schedules/health-trend", "/api/dashboard/user-activity"}:
             payload = []
+        elif path == "/api/validation/count":
+            payload = {"open": 0}
+        elif path == "/api/validation/issues":
+            payload = {"issues": [], "counts": {"open": 0, "wrong": 0, "closed": 0}, "owners": [], "runs_checked": 0}
+        elif path == "/api/overview":
+            payload = {"failed_flows": {"count": 0, "flows": []},
+                       "objects": {"items": [], "checked_at": None, "up_to_configured": False, "up_to_error": None, "up_to_read_at": None}}
         else:
             state["unexpected"].append((method, path))
             route.fulfill(status=404, json={"detail": "Unexpected fixture request"})

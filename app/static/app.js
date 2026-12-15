@@ -2234,7 +2234,14 @@ function _autoVisualTitle(v) {
 
 // ── Pages ──
 
+// The dashboard opens with Flows, SQL tables and data issues (data_overview.js);
+// the Power BI reports and sources follow.
 async function renderDashboard() {
+    const [overview, reports] = await Promise.all([window.DataOverview.render(), renderReportsOverview()]);
+    return `${overview}<h2 class="ov-reports-title">Power BI reports and sources</h2>${reports}`;
+}
+
+async function renderReportsOverview() {
     const [data, sources, reports, actions, healthTrend, people, userActivity] = await Promise.all([
         api("/api/dashboard"),
         api("/api/sources"),
@@ -14756,7 +14763,7 @@ const pages = {
 };
 
 // Map old hash routes to new pages for backwards compat
-const pageAliases = { alerts: "dashboard", issues: "dashboard", actions: "dashboard", overview: "dashboard", tasks: "dashboard", scripts: "flows", scheduledtasks: "flows", powerautomate: "flows", dataimport: "flows", refreshschedule: "scanner" };
+const pageAliases = { validation: "dashboard", alerts: "dashboard", issues: "dashboard", actions: "dashboard", overview: "dashboard", tasks: "dashboard", scripts: "flows", scheduledtasks: "flows", powerautomate: "flows", dataimport: "flows", refreshschedule: "scanner" };
 
 let currentPage = "dashboard";
 let navigationRequestId = 0;
@@ -14773,6 +14780,7 @@ function _setAddress(address, replace) {
 
 async function navigate(page) {
     window.DataAuditor?.dispose();
+    window.DataOverview?.dispose();
     _flowStopActivityMonitor();
     clearTimeout(window._flowCatalogMonitorTimer);
     // Resolve aliases for old routes
@@ -14837,6 +14845,7 @@ async function navigate(page) {
             if (savedScroll) requestAnimationFrame(() => window.scrollTo(0, parseInt(savedScroll)));
         }
         if (page === "dashboard") {
+            window.DataOverview.bind();
             // Update nav health dot
             const navDot = document.getElementById("nav-health-dot");
             const dd = window._dashboardData;

@@ -145,6 +145,8 @@ def _respond(state, route):
                    "up_to_date": True, "updater_ready": True, "auto_update": {"enabled": True, "interval_seconds": 90}}
     elif path == "/api/people":
         payload = []
+    elif path == "/api/validation/count":
+        payload = {"open": 0}
     elif path == "/api/flows/catalog":
         payload = {"sites": [], "reports": [], "control_types": ["select", "text"], "asap_download_types": []}
     elif path == "/api/flows/estimates":
