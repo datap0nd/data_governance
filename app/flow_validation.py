@@ -894,16 +894,22 @@ def decide(issue_id: int, decision: str, actor: str, comment: str | None = None)
             raise ValueError(f"{row['decided_by'] or 'Someone'} already decided this one. Reload the list.")
         fixed_run = None
         if decision == "fixed":
-            # A sense check, so "fixed" is not a way to empty the list: the Flow must have run
-            # successfully since. A run that still showed the problem would have moved the issue
-            # to that run, so a later one means the checks no longer find it.
+            # A sense check, so "fixed" is not a way to empty the list: the checks must have looked
+            # at a later run of the Flow. A run that still showed the problem would have moved the
+            # issue to that run, so a later checked one means they no longer find it. A run the
+            # checks pass over (an SQL or view-refresh retry, one with nothing new, a remote test)
+            # or have not finished reading is no evidence either way, and neither is a resumed
+            # run, which holds only the files the failed run left.
             fixed_run = db.execute(
-                """SELECT MAX(id) FROM flow_runs
-                    WHERE flow_id=? AND status='succeeded' AND trigger_type != 'remote_test' AND id>?""",
-                (row["flow_id"], row["run_id"])).fetchone()[0]
+                f"""SELECT MAX(v.run_id) FROM flow_validation_runs v JOIN flow_runs r ON r.id=v.run_id
+                     WHERE v.flow_id=? AND v.run_id>? AND r.trigger_type NOT IN ({",".join("?" * len(_PARTIAL))})""",
+                (row["flow_id"], row["run_id"], *_PARTIAL)).fetchone()[0]
             if fixed_run is None:
-                raise ValueError(f"Run {row['run_id']} is still the latest successful run of this Flow, and it shows "
-                                 "this. Run the Flow again, then mark it fixed.")
+                if not limits()["enabled"]:
+                    raise ValueError("The checks are switched off, so no run can show that this is gone. Switch them "
+                                     "on in System > Settings > Flows > Data validation, run the Flow, then mark it fixed.")
+                raise ValueError(f"No run of this Flow has been checked since run {row['run_id']}, which shows this. "
+                                 "Run the Flow again, then mark it fixed.")
         db.execute(
             """UPDATE flow_validation_issues
                   SET status=?, decided_by=?, decided_at=?, comment=?, fixed_run_id=?, updated_at=? WHERE id=?""",

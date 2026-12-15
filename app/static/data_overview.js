@@ -129,7 +129,7 @@ window.DataOverview = (() => {
     function reasonHtml(reason) {
         const issues = `${Number(reason.count)} data issue${reason.count === 1 ? "" : "s"}`;
         const text = reason.kind === "failed" ? "Flow failed" : reason.kind === "review" ? `${issues} to review` : `${issues} to fix`;
-        return `<button type="button" class="ov-reason" data-reason="${reason.kind}" data-flow-owner="${reason.owner_id || ""}">${text} · ${esc(reason.flow_name)}</button>`;
+        return `<button type="button" class="ov-reason" data-reason="${reason.kind}" data-flow-owner="${reason.owner_id || ""}"${reason.html_report ? ' data-report="1"' : ""}>${text} · ${esc(reason.flow_name)}</button>`;
     }
 
     function rowHtml(item) {
@@ -240,17 +240,24 @@ window.DataOverview = (() => {
         document.querySelector(`[data-toggle="${group}"]`)?.focus();
     }
 
-    // The Flows list, on the failed Flows of the owner shown here.
-    function openFailedFlows(everyone = false) {
+    // The Flows list, on the failed Flows of the owner shown here; a failed report refresh is on
+    // the HTML Reports tab instead, so that is opened when the failure is one.
+    function openFailedFlows(everyone = false, reports = false) {
         const chosen = everyone ? "all" : owner();
-        window._flowShowFailed(chosen === "none" ? "unassigned" : chosen);
+        window._flowShowFailed(chosen === "none" ? "unassigned" : chosen, reports);
+    }
+
+    // The failed Flows of the owner shown: the list when any of them is in it, else the reports.
+    function openFailedTile() {
+        const flows = state.data.failed_flows.flows.filter(flow => shownFor(flow.owner_id ? [flow.owner_id] : []));
+        openFailedFlows(false, flows.length > 0 && flows.every(flow => flow.html_report));
     }
 
     // A reason on a row: the failed Flow in the Flows list, or its cards below. A view can need
     // someone because of another person's Flow, so the owner shown widens when it has to.
     function openReason(button) {
         const mine = shownFor(button.dataset.flowOwner ? [Number(button.dataset.flowOwner)] : []);
-        if (button.dataset.reason === "failed") { openFailedFlows(!mine); return; }
+        if (button.dataset.reason === "failed") { openFailedFlows(!mine, button.dataset.report === "1"); return; }
         if (!mine) showOwner("all");
         openCards(button.dataset.reason === "fix" ? "wrong" : "open");
     }
@@ -360,7 +367,7 @@ window.DataOverview = (() => {
         el("ov-tiles").addEventListener("click", event => {
             const tile = event.target.closest("[data-tile]");
             if (!tile) return;
-            if (tile.dataset.tile === "flows") openFailedFlows();
+            if (tile.dataset.tile === "flows") openFailedTile();
             else openCards(tile.dataset.tile);
         });
         const section = el("ov-objects");

@@ -149,4 +149,13 @@ assert.equal(stored.get('metronome.flowOwner'), '9');
 assert.deepEqual(listed(), [2], 'one person\'s failed Flows');
 context._flowShowFailed('unassigned');
 assert.deepEqual(listed(), [6], 'the failed Flows nobody owns');
+assert.equal(context.window._flowsReturnView, undefined);
+// A failed report refresh is not in this list: the page is asked for its HTML Reports tab, and the filters stay as they were.
+context.location.hash = '';
+context._flowShowFailed('all', true);
+assert.equal(context.window._flowsReturnView, 'html');
+assert.equal(context.location.hash, '#flows');
+assert.equal(stored.get('metronome.flowOwner'), 'unassigned', 'the list\'s filters are left alone');
+context._flowShowFailed('all');
+assert.equal(context.window._flowsReturnView, undefined, 'a later hand-over to the list does not land on the reports');
 console.log('flow list filter tests passed');

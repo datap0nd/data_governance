@@ -10885,7 +10885,14 @@ function _flowOwnerFilter() {
 
 // From the dashboard's failed-Flows number: the list opens on the Flows of that user
 // ("all", "unassigned" or a person's id) whose last run failed, and nothing else filtered.
-function _flowShowFailed(owner) {
+// A failed report refresh is not in that list: ``reports`` opens the HTML Reports tab, which shows it.
+function _flowShowFailed(owner, reports = false) {
+    if (reports) {
+        window._flowsReturnView = "html";
+        location.hash = "#flows";
+        return;
+    }
+    delete window._flowsReturnView;
     window._flowFilterMemory = {result: "failed"};
     window._flowOwnerFilterMemory = String(owner);
     window._flowOpenMatches = true;

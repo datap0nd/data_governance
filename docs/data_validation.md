@@ -38,10 +38,14 @@ characters at least). The same finding is not raised again unless it gets clearl
 worse.
 
 **Fixed**: asks **How did you fix it?**, again required, and is taken only when
-the Flow has run successfully since the run that showed the issue. Each run is
-checked as it ends: if the rerun still shows the issue the card stays in To fix
-on the new run, and Fixed is refused with the run it is waiting on. So Fixed
-cannot be used to empty the list. A fixed issue that a later run shows again is a
+the checks have looked at a later run of the Flow than the one that showed the
+issue. Each run is checked as it ends: if the rerun still shows the issue the
+card stays in To fix on the new run, and Fixed is refused with the run it is
+waiting on. So Fixed cannot be used to empty the list. Runs the checks pass over
+do not count: a failed run, an SQL or view-refresh retry, a run that found
+nothing new, a remote test, a resumed run (it holds only the files the failed
+run left), and a run whose files are still being read. With the checks switched
+off in Settings, Fixed is refused and says so. A fixed issue that a later run shows again is a
 new card in To review; if the data is right by then, that card is an invalid
 issue.
 

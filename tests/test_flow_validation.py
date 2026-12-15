@@ -649,16 +649,31 @@ def test_fixed_is_taken_only_once_the_flow_has_run_again_without_showing_it(flow
     validation.decide(issue["id"], "valid", "Ana Costa")
     with pytest.raises(ValueError) as early:
         validation.decide(issue["id"], "fixed", "Ana Costa", "Asked the portal team")
-    assert str(early.value) == (f"Run {first} is still the latest successful run of this Flow, and it shows this. "
+    assert str(early.value) == (f"No run of this Flow has been checked since run {first}, which shows this. "
                                 "Run the Flow again, then mark it fixed.")
 
     # A rerun that still shows it moves the issue to that run: still not fixed.
     second = _run(flow, _weeks(10, w3=22 * KB), day=1)
-    _run(flow, status="failed", day=2, check=False)
-    _run(flow, _weeks(10), day=2, trigger="remote_test", check=False)
-    with pytest.raises(ValueError, match=f"Run {second} is still the latest successful run"):
+    waiting = f"No run of this Flow has been checked since run {second}, which shows this"
+    # Runs the checks pass over say nothing about the data: a failed one, a remote test, an SQL or
+    # view-refresh retry, one that found nothing new to do, and a resumed run, which holds only
+    # what the failed run left. Each succeeds and none is evidence.
+    _run(flow, status="failed", day=2)
+    for passed_over in ({"trigger": "remote_test"}, {"trigger": "sql_retry"}, {"trigger": "view_retry"},
+                        {"trigger": "resume"}, {"progress": {"stage": "complete", "no_op": True}}):
+        _run(flow, _weeks(10), day=2, **passed_over)
+        with pytest.raises(ValueError, match=waiting):
+            validation.decide(issue["id"], "fixed", "Ana Costa", "Asked the portal team")
+    # Nor is a good run whose files are still being read when Fixed is pressed.
+    _run(flow, _weeks(10), day=2, check=False)
+    with pytest.raises(ValueError, match=waiting):
         validation.decide(issue["id"], "fixed", "Ana Costa", "Asked the portal team")
     assert _issues("wrong")[0]["seen_count"] == 2
+    # With the checks switched off nothing can show it gone, and the refusal says where to switch them on.
+    settings_registry.save({"flows.validation_enabled": False})
+    with pytest.raises(ValueError, match="The checks are switched off.*System > Settings > Flows > Data validation"):
+        validation.decide(issue["id"], "fixed", "Ana Costa", "Asked the portal team")
+    settings_registry.save({"flows.validation_enabled": True})
 
     third = _run(flow, _weeks(10), day=3)
     fixed = validation.decide(issue["id"], "fixed", "Ana Costa", "Week 3 downloaded again, complete")

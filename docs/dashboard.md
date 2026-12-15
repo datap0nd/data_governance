@@ -42,7 +42,7 @@ Power BI part stays usable.
 
 | Number | Click |
 | --- | --- |
-| Failed Flows in production | Opens **Flows** with **Last run** set to **Failed** and **User** set to the owner shown on the dashboard; other filters are cleared and every source holding a failed Flow is open. **Clear filters** on that page goes back to all Flows. A failed HTML report refresh is counted here and listed under **Flows > HTML Reports** |
+| Failed Flows in production | Opens **Flows** with **Last run** set to **Failed** and **User** set to the owner shown on the dashboard; other filters are cleared and every source holding a failed Flow is open. **Clear filters** on that page goes back to all Flows. A failed HTML report refresh is counted here too and is listed under **Flows > HTML Reports**, not in the Flows list: when report refreshes are all that failed, that tab opens instead |
 | Data issues to review | Opens the **To review** cards |
 | Fixed in the last 24 hours | Opens the **Fixed** cards. It counts issues marked fixed in the last 24 hours, for the owner shown |
 
@@ -62,8 +62,9 @@ A row needs attention when a production Flow behind it
 
 "Behind it" is the Flow that loads the table, and for a view or a report every
 Flow that loads something it reads, through any number of views. The row names
-each reason and its Flow. **Flow failed** opens Flows on the failed ones; a data
-issue reason opens the cards on **To review** or **To fix**. When the Flow
+each reason and its Flow. **Flow failed** opens Flows on the failed ones, or
+**Flows > HTML Reports** when the Flow is a report refresh; a data issue reason
+opens the cards on **To review** or **To fix**. When the Flow
 belongs to someone other than the owner shown, the Owner box changes to **All**
 so the card is there.
 

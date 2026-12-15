@@ -288,6 +288,22 @@ click(eighth, {cancel: true});
 assert.equal(state.asking, null);
 assert.match(eighth.outerHTML, /class="dv-buttons"/);
 assert.equal(requests.length, 0);
+// Something arrives while the words are written and is held back; after Cancel the very next read draws it,
+// even though that read brings nothing newer.
+click(eighth, {decision: 'invalid'});
+elements['dv-list'].innerHTML = 'held back';
+timers.findLast(timer => timer && timer.delay === 30000).fn();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(11, {flow_name: 'Arrived meanwhile'}), issue(8), issue(2)], {wrong: 2}));
+await settle();
+assert.equal(elements['dv-list'].innerHTML, 'held back');
+click(eighth, {cancel: true});
+timers.findLast(timer => timer && timer.delay === 30000).fn();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(11, {flow_name: 'Arrived meanwhile'}), issue(8), issue(2)], {wrong: 2}));
+await settle();
+assert.match(elements['dv-list'].innerHTML, /Arrived meanwhile/, 'what was held back is drawn once the comment is put away');
+timers.findLast(timer => timer && timer.delay === 30000).fn();
+take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(8), issue(2)], {wrong: 2}));
+await settle();
 click(eighth, {decision: 'invalid'});
 timers.findLast(timer => timer && timer.delay === 30000).fn();
 take('GET', '/api/validation/issues?view=open&owner=1').resolve(listing([issue(2)], {wrong: 2}));
@@ -338,9 +354,9 @@ write(fixing, 'fixed', 'Downloaded week 17 again and reran');
 submit(fixing, 'fixed');
 const fix = take('POST', '/api/validation/issues/1/decision');
 assert.deepEqual(JSON.parse(JSON.stringify(fix.body)), {decision: 'fixed', comment: 'Downloaded week 17 again and reran'});
-fix.reject(new Error('Run 41 is still the latest successful run of this Flow, and it shows this. Run the Flow again, then mark it fixed.'));
+fix.reject(new Error('No run of this Flow has been checked since run 41, which shows this. Run the Flow again, then mark it fixed.'));
 await settle();
-assert.equal(fixing.error.textContent, 'Not saved. Run 41 is still the latest successful run of this Flow, and it shows this. Run the Flow again, then mark it fixed.',
+assert.equal(fixing.error.textContent, 'Not saved. No run of this Flow has been checked since run 41, which shows this. Run the Flow again, then mark it fixed.',
     'Fixed is not a way to empty the list: the card says what has to happen first');
 assert.equal(state.asking.text, 'Downloaded week 17 again and reran', 'and keeps what was written for after the rerun');
 submit(fixing, 'fixed');

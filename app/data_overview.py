@@ -52,7 +52,7 @@ def _utc(value) -> str | None:
 def failed_flows(db) -> dict:
     """Production Flows whose most recent finished run failed. Remote tests do not count."""
     rows = db.execute(
-        """SELECT f.id, f.name, r.finished_at, f.owner_person_id AS owner_id, p.name AS owner_name
+        """SELECT f.id, f.name, r.finished_at, f.owner_person_id AS owner_id, p.name AS owner_name, f.html_report_json
              FROM flows f
              JOIN flow_runs r ON r.id=(
                   SELECT id FROM flow_runs
@@ -65,7 +65,9 @@ def failed_flows(db) -> dict:
     ).fetchall()
     return {"count": len(rows), "flows": [
         {"id": row["id"], "name": row["name"], "owner_id": row["owner_id"], "owner_name": row["owner_name"],
-         "failed_at": _utc(row["finished_at"])}
+         "failed_at": _utc(row["finished_at"]),
+         # A report refresh is listed under Flows > HTML Reports, not in the Flows list.
+         "html_report": html_reports.saved_config(row["html_report_json"]) is not None}
         for row in rows]}
 
 
@@ -348,10 +350,11 @@ def _flow_states(db) -> dict[int, dict]:
     states: dict[int, dict] = {}
 
     def state(flow_id, name, owner_id):
-        return states.setdefault(flow_id, {"name": name, "owner_id": owner_id, "failed": False, "review": 0, "fix": 0})
+        return states.setdefault(flow_id, {"name": name, "owner_id": owner_id, "failed": False, "html_report": False,
+                                           "review": 0, "fix": 0})
 
     for item in failed_flows(db)["flows"]:
-        state(item["id"], item["name"], item["owner_id"])["failed"] = True
+        state(item["id"], item["name"], item["owner_id"]).update(failed=True, html_report=item["html_report"])
     for row in db.execute(
             """SELECT i.flow_id, f.name, f.owner_person_id, SUM(i.status=?) AS review, SUM(i.status=?) AS fix
                  FROM flow_validation_issues i JOIN flows f ON f.id=i.flow_id
@@ -371,7 +374,7 @@ def _attention(flow_ids, states: dict[int, dict]) -> list[dict]:
             continue
         named = {"flow_id": flow_id, "flow_name": entry["name"], "owner_id": entry["owner_id"]}
         if entry["failed"]:
-            reasons.append({"kind": "failed", **named})
+            reasons.append({"kind": "failed", "html_report": entry["html_report"], **named})
         if entry["review"]:
             reasons.append({"kind": "review", "count": entry["review"], **named})
         if entry["fix"]:
@@ -470,10 +473,11 @@ def reports(db, items: list[dict], behind: dict[int, set[int]], states: dict[int
         flows_behind = set().union(*(behind.get(source, set()) for source in sources)) if sources else set()
         attention = _attention(flows_behind | {row["flow_id"]}, states)
         # Its own refresh failing comes first, whichever of the two records says so.
-        own = {"kind": "failed", "flow_id": row["flow_id"], "flow_name": row["flow_name"],
-               "owner_id": row["owner_person_id"]}
-        if refresh.get("last_status") == "failed" or own in attention:
-            attention = [own, *(reason for reason in attention if reason != own)]
+        others = [reason for reason in attention
+                  if not (reason["kind"] == "failed" and reason["flow_id"] == row["flow_id"])]
+        if refresh.get("last_status") == "failed" or len(others) != len(attention):
+            attention = [{"kind": "failed", "html_report": True, "flow_id": row["flow_id"],
+                          "flow_name": row["flow_name"], "owner_id": row["owner_person_id"]}, *others]
         # A report is as current as the oldest thing it reads.
         dated = sorted(listed[source]["data_up_to"] for source in sources
                        if source in listed and listed[source]["data_up_to"])

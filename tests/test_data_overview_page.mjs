@@ -27,7 +27,7 @@ const documentStub = {hidden: false, activeElement: null, getElementById: id => 
     querySelector: selector => ({focus() { focused.push(selector); }})};
 const cards = {counts: {open: 5, wrong: 1, fixed: 0, invalid: 0, fixed_recently: 2}, bound: null, shown: [], disposed: 0, owner: 'all', owners: [], renders: 0};
 const context = {
-    window: {_currentUser: {person_id: 2}, _flowShowFailed: owner => flowsOpened.push(owner), DataValidation: {
+    window: {_currentUser: {person_id: 2}, _flowShowFailed: (owner, reports) => flowsOpened.push(reports ? `${owner} reports` : owner), DataValidation: {
         render: async () => { cards.renders += 1; return '<section id="data-issues">cards</section>'; }, counts: () => cards.counts,
         owner: () => cards.owner, setOwner: async value => { cards.owner = value; cards.owners.push(value); },
         bind: changed => { cards.bound = changed; }, show: view => cards.shown.push(view), dispose: () => { cards.disposed += 1; },
@@ -47,7 +47,7 @@ const item = (name, extra = {}) => ({name, database: 'analytics', kind: 'table',
     flow_id: null, flow_name: null, owner_ids: [], attention: [], ...extra});
 const report = (name, extra = {}) => ({id: 1, name, kind: 'report', flow_id: 9, flow_name: `${name} refresh`, owner_ids: [],
     last_refreshed: '2026-12-14T02:00:00Z', refreshed_from: 'Last refresh that published the report', data_up_to: '2026-12-12', reads: [], attention: [], ...extra});
-const failed = (flow, owner = null) => ({kind: 'failed', flow_id: 1, flow_name: flow, owner_id: owner});
+const failed = (flow, owner = null, report = false) => ({kind: 'failed', html_report: report, flow_id: 1, flow_name: flow, owner_id: owner});
 const review = (flow, count = 1, owner = null) => ({kind: 'review', count, flow_id: 1, flow_name: flow, owner_id: owner});
 const fix = (flow, count = 1, owner = null) => ({kind: 'fix', count, flow_id: 1, flow_name: flow, owner_id: owner});
 const people = [{id: 1, name: 'Ana Costa'}, {id: 2, name: 'Omar <Haddad>'}, {id: 3, name: 'Sara Nasser'}];
@@ -103,6 +103,9 @@ assert.match(reportRow, /<td class="ov-name ov-report">Inflow &lt;outflow&gt;<sp
 assert.match(reportRow, /14 Dec, 06:00<span class="ov-age" title="Last refresh that published the report">/);
 assert.match(reportRow, /<td>12 Dec 2026<\/td>\s*<td>Inflow &lt;outflow&gt; refresh<\/td>/);
 assert.match(reportRow, /1 data issue to review · Sales weekly</, 'the Flow run succeeded, and there is still a data issue behind the report');
+assert.match(rowHtml(report('Price watch', {attention: [failed('Price watch', 2, true)]})), /data-reason="failed" data-flow-owner="2" data-report="1">Flow failed · Price watch</,
+    'a failed refresh is marked as a report\'s, for where its link leads');
+assert.doesNotMatch(marked, /data-report/);
 
 // --- Three lists: order, search, and what is open ----------------------------------------------
 
@@ -342,6 +345,18 @@ tile('flows');
 cards.owner = '2';
 tile('flows');
 assert.deepEqual(flowsOpened, ['all', 'unassigned', '2'], 'the Flows list is told whose failed Flows to show');
+// A failed report refresh is not in the Flows list: when those are all that failed, the HTML Reports tab opens.
+flowsOpened.length = 0;
+const before = state.data;
+state.data = data([], {failed_flows: {count: 2, flows: [{id: 1, name: 'Price watch', owner_id: 2, html_report: true}, {id: 2, name: 'Orders', owner_id: 1, html_report: false}]}});
+tile('flows');
+cards.owner = 'all';
+tile('flows');
+state.data = data([], {failed_flows: {count: 0, flows: []}});
+tile('flows');
+assert.deepEqual(flowsOpened, ['2 reports', 'all', 'all'], 'only report refreshes failed: the reports; any ordinary Flow, or none: the list');
+state.data = before;
+cards.owner = '2';
 tile('fixed');
 tile('open');
 assert.deepEqual(cards.shown, ['fixed', 'open']);
@@ -349,12 +364,13 @@ assert.ok(elements['data-issues'].scrolled);
 
 // So does each reason on a row. A view of mine can need someone because of another person's Flow:
 // then everyone's failed Flows, or everyone's cards, are shown, since mine would not hold it.
-const reason = (kind, flowOwner) => section({name: 'reason', dataset: {reason: kind, flowOwner}});
+const reason = (kind, flowOwner, report = '') => section({name: 'reason', dataset: {reason: kind, flowOwner, report}});
 flowsOpened.length = cards.shown.length = cards.owners.length = 0;
 reason('failed', '2');
 reason('failed', '1');
 reason('failed', '');
-assert.deepEqual(flowsOpened, ['2', 'all', 'all']);
+reason('failed', '2', '1');
+assert.deepEqual(flowsOpened, ['2', 'all', 'all', '2 reports'], 'a failed report refresh opens the HTML Reports tab');
 reason('fix', '2');
 assert.deepEqual([cards.shown, cards.owners, cards.owner], [['wrong'], [], '2'], 'my own Flow: my cards, on To fix');
 reason('review', '1');
@@ -416,7 +432,7 @@ assert.match(app, /if \(page === "dashboard"\) \{\s*window\.DataOverview\.bind\(
 assert.match(app, /window\.DataOverview\?\.dispose\(\);/);
 assert.match(app, /if \(\["dashboard", "flows", "users"\]\.includes\(currentPage\)\) navigate\(currentPage\);/,
     'once someone says who they are, the dashboard opens again on what is theirs');
-assert.match(app, /function _flowShowFailed\(owner\) \{/, 'the Flows list takes the hand-over from the failed-Flows number');
+assert.match(app, /function _flowShowFailed\(owner, reports = false\) \{/, 'the Flows list takes the hand-over from the failed-Flows number');
 assert.match(app, /if \(window\._flowOpenMatches\) \{[^}]*for \(const flow of _flowVisibleFlows\(\)\) opened\.add\(_flowSourceGroup\(flow\)\);/s,
     'and opens every source that holds one of them');
 

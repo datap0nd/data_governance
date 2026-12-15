@@ -228,8 +228,9 @@ window.DataValidation = (() => {
         const issue = issueOf(card);
         if (!issue || state.busy.has(issue.id)) return;
         state.asking = decision ? { id: issue.id, decision, text: "" } : null;
+        // Only this card changes. ``state.drawn`` stays what the list last showed, so anything
+        // that arrived while the words were being written is drawn at the next read.
         card.outerHTML = issueHtml(issue);
-        state.drawn = listHtml(state.data);
         const fresh = cardOf(issue.id);
         (fresh?.querySelector(decision ? "textarea" : "[data-decision]"))?.focus();
     }

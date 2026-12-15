@@ -99,7 +99,7 @@ def test_failed_flows_are_production_flows_whose_last_finished_run_failed(flow_d
     assert found["count"] == 1
     assert [(item["id"], item["name"]) for item in found["flows"]] == [(1, "Sales weekly")]
     assert found["flows"][0]["failed_at"] == "2026-12-02T05:30:00Z"
-    assert found["flows"][0]["owner_id"] is None
+    assert (found["flows"][0]["owner_id"], found["flows"][0]["html_report"]) == (None, False)
 
 
 # --- Whose ---------------------------------------------------------------------------------
@@ -220,6 +220,7 @@ def test_a_table_and_every_view_built_on_it_say_which_flow_behind_them_needs_som
     assert items["staging.untouched"]["attention"] == [] and items["reporting.mv_calendar"]["attention"] == []
     # Each reason says whose Flow it is, so the page can show that person's cards.
     assert [reason["owner_id"] for reason in items["reporting.mv_stock_cover"]["attention"]] == [omar, None]
+    assert items["staging.stock"]["attention"][0]["html_report"] is False, "an ordinary Flow is in the Flows list"
 
     # A valid issue still to fix keeps the mark, with its own word; fixed or invalid, it goes.
     [issue] = validation.listing("open")["issues"]
@@ -275,6 +276,9 @@ def test_an_html_report_shows_its_last_publish_how_far_its_data_goes_and_what_be
     assert inflow["data_up_to"] == "2026-11-30", "as current as the oldest thing it reads"
     assert _reasons(inflow) == [("review", "Sales weekly", 1)], "the Flow behind the view it reads"
     assert _reasons(found["Price watch"]) == [("failed", "Price watch", None)]
+    # A failed report refresh is shown on Flows > HTML Reports, so the page is told it is one.
+    assert found["Price watch"]["attention"][0]["html_report"] is True
+    assert [(item["name"], item["html_report"]) for item in overview.overview()["failed_flows"]["flows"]] == [("Price watch", True)]
     assert found["Price watch"]["last_refreshed"] == "2026-12-14T05:00:00Z", "the failed refresh published nothing"
     never = found["Never refreshed"]
     assert (never["last_refreshed"], never["data_up_to"], never["reads"], never["attention"], never["owner_ids"]) == (None, None, [], [], [])
