@@ -123,10 +123,15 @@ out by unticking **Monitored** on its row in Settings. Its query, if it has
 one, is kept and no longer run.
 
 Metronome never creates, refreshes or changes anything with these queries. Each
-runs in a read-only session (the Flow upload server, else the probe server),
-under **System > Settings > Scanner > Longest a single query may run** (180
-seconds unless changed). A query must return exactly one column and one row
-that is not empty; otherwise the row says which of these failed.
+is one statement with no semicolon inside it, and runs in a read-only
+transaction of its own that is rolled back, so a query can neither write nor
+change the session for the query after it. It is sent to the PostgreSQL server
+the table was scanned on, as the freshness check is: the probe account on the
+probe server, the Flow upload account on the Flow server. A table on a server
+that is not in **System > Settings > Connections** is not asked anywhere. The
+time limit is **System > Settings > Scanner > Longest a single query may run**
+(180 seconds unless changed). A query must return exactly one column and one
+row that is not empty; otherwise the row says which of these failed.
 
 ## Which databases are listed
 

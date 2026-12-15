@@ -3,7 +3,8 @@
 Synthetic fixtures only: a disposable SQLite database with fictional Flows,
 sources and probe results, and a stand-in for the read-only PostgreSQL
 session that answers each query from a table of made-up results. No
-PostgreSQL server is contacted.
+PostgreSQL server is contacted; ``test_data_overview_postgres.py`` asks a real,
+disposable one where one is offered.
 """
 from __future__ import annotations
 
@@ -22,14 +23,14 @@ from test_flow_validation import KB, MB, START, _make_flow, _run, _weeks, first_
 pytestmark = pytest.mark.usefixtures("skip_flow_files")
 
 
-def _relation(schema, relation, kind="table", *, last_write=None, database_name="analytics", archived=0):
+def _relation(schema, relation, kind="table", *, last_write=None, database_name="analytics", archived=0, server="bi-sql:5432"):
     """One relation as the PostgreSQL scan records it, with one freshness check result."""
     with database.get_db() as db:
         source = db.execute("INSERT INTO sources (name, type, discovered_by, archived) VALUES (?, 'postgresql', 'pg_deps', ?)",
                             (f"{database_name}.{schema}.{relation}", archived)).lastrowid
         db.execute(
             """INSERT INTO source_postgres_identities (source_id, server_name, database_name, schema_name, relation_name, relation_kind)
-               VALUES (?, 'bi-sql:5432', ?, ?, ?, ?)""", (source, database_name, schema, relation, kind))
+               VALUES (?, ?, ?, ?, ?, ?)""", (source, server, database_name, schema, relation, kind))
         if last_write:
             db.execute("INSERT INTO source_probes (source_id, probed_at, last_data_at, row_count, status) VALUES (?, ?, ?, 10, 'fresh')",
                        (source, "2026-12-14T06:00:00", last_write))
@@ -44,26 +45,34 @@ class _Postgres:
     """Read-only PostgreSQL sessions that answer each query from ``answers``.
 
     An answer is one value (one column, one row), a ``(columns, rows)`` pair,
-    or an exception PostgreSQL would raise. Every session opened and every
-    query sent is recorded.
+    or an exception PostgreSQL would raise. Every session opened, the server
+    it was opened on, every query and every statement sent are recorded.
+    ``stuck`` is a query after which the session cannot be rolled back.
     """
-    def __init__(self, answers=None, unreachable=False):
-        self.answers, self.unreachable = dict(answers or {}), unreachable
-        self.sessions, self.queries, self.closed = [], [], 0
+    def __init__(self, answers=None, unreachable=False, stuck=None):
+        self.answers, self.unreachable, self.stuck = dict(answers or {}), unreachable, stuck
+        self.sessions, self.servers, self.queries, self.statements, self.closed = [], [], [], [], 0
 
-    def __call__(self, database_name):
+    def __call__(self, server_name, database_name):
         self.sessions.append(database_name)
-        return None if self.unreachable else _Session(self, database_name)
+        self.servers.append(server_name)
+        return None if self.unreachable else _Session(self, database_name, len(self.sessions))
 
 
 class _Session:
-    def __init__(self, server, database_name):
-        self.server, self.database_name = server, database_name
+    def __init__(self, server, database_name, number=1):
+        self.server, self.database_name, self.number, self.last = server, database_name, number, None
 
     def cursor(self):
         return self
 
     def execute(self, query):
+        self.server.statements.append((self.number, query))
+        if query in ("BEGIN TRANSACTION READ ONLY", "ROLLBACK"):
+            if query == "ROLLBACK" and self.last == self.server.stuck:
+                raise RuntimeError("server closed the connection unexpectedly")
+            return
+        self.last = query
         self.server.queries.append((self.database_name, query))
         answer = self.server.answers[query]
         if isinstance(answer, Exception):
@@ -361,10 +370,18 @@ def test_two_databases_are_told_apart_by_name(flow_db):
 def test_a_query_is_one_select_and_nothing_else():
     assert overview.checked_query("  SELECT max(week_end) FROM staging.sales_raw;  ") == "SELECT max(week_end) FROM staging.sales_raw"
     assert overview.checked_query("-- newest week\nWITH w AS (SELECT 1) SELECT max(x) FROM w").startswith("-- newest week")
-    assert overview.checked_query("SELECT ';' || max(note) FROM t") == "SELECT ';' || max(note) FROM t", "a semicolon in quotes is text"
+    assert overview.checked_query("SELECT max(week_end) FROM staging.sales_raw ; ;\n") == "SELECT max(week_end) FROM staging.sales_raw"
     assert overview.checked_query("") is None and overview.checked_query("  -- nothing yet\n") is None
     for text, reason in (
             ("SELECT 1; DROP TABLE staging.sales_raw", "more than one statement"),
+            # PostgreSQL splits statements at a semicolon wherever this module's own reading of quotes
+            # and comments puts it, so none is let through: an identifier ending in $b$ is no quote to
+            # PostgreSQL, and a comment inside a comment ends later for PostgreSQL than it seems to.
+            ("SELECT ';' || max(note) FROM t", "cannot contain a semicolon"),
+            ("SELECT 1 AS a$b$; COMMIT; SET default_transaction_read_only = off; COMMIT; DELETE FROM t RETURNING 1 AS x$b$",
+             "cannot contain a semicolon"),
+            ("SELECT 1 /* /* */ ' */ ; COMMIT; DELETE FROM t; --'", "cannot contain a semicolon"),
+            ("SELECT max(week_end) FROM t; -- newest week", "cannot contain a semicolon"),
             ("UPDATE staging.sales_raw SET week_end = now()", "must be a SELECT"),
             ("REFRESH MATERIALIZED VIEW reporting.mv_sales", "must be a SELECT"),
             ("DROP TABLE staging.sales_raw", "must be a SELECT"),
@@ -429,7 +446,7 @@ def test_a_failed_read_keeps_the_last_value_and_says_why(flow_db):
     assert item["up_to_error"] == "PostgreSQL could not be reached. Check System > Settings > Connections."
     assert item["up_to_read_at"] >= first
 
-    def refused(_database):
+    def refused(_server, _database):
         raise RuntimeError("password authentication failed for user \"metronome_ro\"\nDETAIL: hidden")
     overview.read(connect=refused)
     assert _items()["staging.sales_raw"]["up_to_error"] == 'password authentication failed for user "metronome_ro"'
@@ -506,29 +523,110 @@ def test_a_query_can_be_tried_before_it_is_saved(flow_db):
                                          "error": None, "read_at": None}, "trying stores nothing"
 
 
-def test_queries_run_in_a_read_only_session_on_the_flow_sql_server_first(monkeypatch):
+def _two_servers(monkeypatch, probe=("bi-sql", "5432"), flow=("bi-load", "5433")):
+    """The probe server and the Flow upload server as Settings would name them; every session opened is recorded."""
+    opened = []
+    for name, value in (("PGHOST", probe[0]), ("PGPORT", probe[1]), ("UPLOAD_PGHOST", flow[0]), ("UPLOAD_PGPORT", flow[1])):
+        monkeypatch.setattr(prober, name, value)
+    monkeypatch.setattr(prober, "_get_pg_connection", lambda database_name=None: opened.append(("probe", database_name)) or "probe session")
+    monkeypatch.setattr(prober, "_get_flow_pg_connection", lambda database_name=None: opened.append(("flow", database_name)) or "flow session")
+    return opened
+
+
+def test_a_relation_is_read_on_the_server_it_was_scanned_on(monkeypatch):
     import inspect
     # Both helpers force the session read-only; the module opens no connection of its own.
     assert "psycopg2" not in inspect.getsource(overview)
     for helper in (prober._get_flow_pg_connection, prober._get_pg_connection):
         assert "set_session(readonly=True" in inspect.getsource(helper)
-    opened = []
-    monkeypatch.setattr(prober, "_get_flow_pg_connection", lambda database_name=None: opened.append(("flow", database_name)) or "flow session")
-    monkeypatch.setattr(prober, "_get_pg_connection", lambda database_name=None: opened.append(("probe", database_name)) or "probe session")
-    assert overview._connect("analytics") == "flow session" and opened == [("flow", "analytics")]
-    monkeypatch.setattr(prober, "_get_flow_pg_connection", lambda database_name=None: None)
-    assert overview._connect("analytics") == "probe session"
+
+    opened = _two_servers(monkeypatch)
+    assert overview._connect("bi-sql:5432", "analytics") == "probe session"
+    assert overview._connect("BI-SQL", "analytics") == "probe session", "the default port may be left out"
+    assert overview._connect("bi-load:5433", "analytics") == "flow session"
+    assert opened == [("probe", "analytics"), ("probe", "analytics"), ("flow", "analytics")]
+
+    # The same database name on both servers never sends one server's table to the other.
+    monkeypatch.setattr(prober, "_get_pg_connection", lambda database_name=None: None)
+    assert overview._connect("bi-sql:5432", "analytics") is None, "the probe server is down; the Flow server is another machine"
+    for server in ("elsewhere:5432", "bi-load:5432", "", None):
+        with pytest.raises(overview.QueryError, match="not one of the two in System > Settings > Connections"):
+            overview._connect(server, "analytics")
+    assert opened == [("probe", "analytics"), ("probe", "analytics"), ("flow", "analytics")], "no session for a server that is not set up"
+
+    # One machine set up as both: the probe account first, the Flow account when the probe account cannot sign in.
+    opened = _two_servers(monkeypatch, flow=("bi-sql", "5432"))
+    assert overview._connect("bi-sql:5432", "analytics") == "probe session" and opened == [("probe", "analytics")]
+    monkeypatch.setattr(prober, "_get_pg_connection", lambda database_name=None: None)
+    assert overview._connect("bi-sql:5432", "analytics") == "flow session"
 
 
-def test_each_database_is_asked_in_its_own_session(flow_db):
+def test_each_server_and_database_is_asked_in_its_own_session(flow_db):
     here = _relation("staging", "sales_raw")
     there = _relation("history", "sales_2019", database_name="archive")
+    other = _relation("staging", "sales_loaded", server="bi-load:5433")          # the same database name, another machine
     _saved(here, _query("staging.sales_raw"))
     _saved(there, _query("history.sales_2019"))
-    postgres = _Postgres({_query("staging.sales_raw"): date(2026, 12, 13), _query("history.sales_2019"): date(2019, 12, 29)})
+    _saved(other, _query("staging.sales_loaded"))
+    postgres = _Postgres({_query("staging.sales_raw"): date(2026, 12, 13), _query("history.sales_2019"): date(2019, 12, 29),
+                          _query("staging.sales_loaded"): date(2026, 12, 14)})
+    assert overview.read(connect=postgres) == {"read": 3, "failed": 0}
+    assert list(zip(postgres.servers, postgres.sessions)) == [
+        ("bi-load:5433", "analytics"), ("bi-sql", "analytics"), ("bi-sql", "archive")] and postgres.closed == 3   # 5432 is the default port
+    assert postgres.queries == [("analytics", _query("staging.sales_loaded")), ("analytics", _query("staging.sales_raw")),
+                                ("archive", _query("history.sales_2019"))]
+    assert overview.up_to_of(other)["data_up_to"] == "2026-12-14" and overview.up_to_of(here)["data_up_to"] == "2026-12-13"
+
+    tried = _Postgres({"SELECT 1": 1})
+    overview.try_query(other, "SELECT 1", connect=tried)
+    assert tried.servers == ["bi-load:5433"], "a query being tried goes to the same server"
+
+
+def test_a_table_on_a_server_that_is_not_set_up_is_not_asked_anywhere(flow_db, monkeypatch):
+    opened = _two_servers(monkeypatch)
+    source = _relation("staging", "sales_raw", server="old-sql:5432")
+    _saved(source, _query("staging.sales_raw"))
+    assert overview.read() == {"read": 1, "failed": 1} and opened == []
+    item = _items()["staging.sales_raw"]
+    assert item["up_to_error"] == "This table's PostgreSQL server is not one of the two in System > Settings > Connections."
+
+
+def test_each_query_runs_in_a_read_only_transaction_of_its_own_that_is_rolled_back(flow_db):
+    first, second, third = (_relation("staging", name) for name in ("a_first", "b_second", "c_third"))
+    switch = "SELECT set_config('default_transaction_read_only', 'off', false)"
+    broken = _query("staging.b_second", "week_endd")
+    _saved(first, switch)
+    _saved(second, broken)
+    _saved(third, _query("staging.c_third"))
+    postgres = _Postgres({switch: "off", broken: RuntimeError('column "week_endd" does not exist'),
+                          _query("staging.c_third"): date(2026, 12, 13)})
+    assert overview.read(connect=postgres) == {"read": 3, "failed": 1}
+    # What one query sets, the session's read-only default included, is undone before the next one starts.
+    assert postgres.statements == [
+        (1, "BEGIN TRANSACTION READ ONLY"), (1, switch), (1, "ROLLBACK"),
+        (1, "BEGIN TRANSACTION READ ONLY"), (1, broken), (1, "ROLLBACK"),
+        (1, "BEGIN TRANSACTION READ ONLY"), (1, _query("staging.c_third")), (1, "ROLLBACK")]
+    assert postgres.sessions == ["analytics"] and postgres.closed == 1
+
+
+def test_a_session_that_cannot_be_rolled_back_is_not_used_again(flow_db):
+    first, second = _relation("staging", "a_first"), _relation("staging", "b_second")
+    _saved(first, _query("staging.a_first"))
+    _saved(second, _query("staging.b_second"))
+    postgres = _Postgres({_query("staging.a_first"): date(2026, 12, 6), _query("staging.b_second"): date(2026, 12, 13)},
+                         stuck=_query("staging.a_first"))
     assert overview.read(connect=postgres) == {"read": 2, "failed": 0}
-    assert postgres.sessions == ["analytics", "archive"] and postgres.closed == 2
-    assert postgres.queries == [("analytics", _query("staging.sales_raw")), ("archive", _query("history.sales_2019"))]
+    assert [number for number, statement in postgres.statements if statement.startswith("SELECT")] == [1, 2]
+    assert postgres.sessions == ["analytics", "analytics"] and postgres.closed == 2
+    assert overview.up_to_of(second)["data_up_to"] == "2026-12-13"
+
+    class _NoTransaction(_Session):
+        def execute(self, query):
+            raise RuntimeError("terminating connection due to administrator command")
+    opened = []
+    assert overview.read(connect=lambda _server, name: opened.append(name) or _NoTransaction(postgres, name)) == {"read": 2, "failed": 2}
+    assert len(opened) == 2, "a session that cannot start a transaction runs nothing and is replaced"
+    assert _items()["staging.b_second"]["up_to_error"] == "terminating connection due to administrator command"
 
 
 # --- After a Flow run ------------------------------------------------------------------
@@ -606,7 +704,7 @@ def test_reading_after_a_run_can_be_switched_off_and_never_fails_the_run(flow_db
     monkeypatch.setattr(overview, "sources_of_run", lambda _db, _run_id: 1 / 0)
     overview.after_run(run)                                              # logged, not raised
     monkeypatch.setattr(overview, "sources_of_run", found)
-    monkeypatch.setattr(overview, "_connect", lambda _database: 1 / 0)
+    monkeypatch.setattr(overview, "_connect", lambda _server, _database: 1 / 0)
     overview.after_run(run)
     assert _items()["staging.sales_raw"]["up_to_error"] == "division by zero"
 

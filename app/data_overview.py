@@ -8,9 +8,10 @@ last refresh), or a later refresh Metronome ran itself.
 **Data up to** cannot be read from PostgreSQL's own bookkeeping: which column
 says how far the data really goes differs for every table. So each table or
 materialized view has its own query, one SELECT that returns one value. It is
-run in a read-only session when someone asks for it, and by default after a
-Flow run that wrote the table or refreshed the view. A relation that needs no
-such value, a static mapping table for instance, is marked as not monitored.
+run in a read-only transaction of its own, on the PostgreSQL server the
+relation was scanned on, when someone asks for it and by default after a Flow
+run that wrote the table or refreshed the view. A relation that needs no such
+value, a static mapping table for instance, is marked as not monitored.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from datetime import date, datetime
 
 from app import flow_validation, freshness, html_reports, settings_registry
 from app.database import get_db
+from app.source_identity import normalize_server, postgres_server_identity
 
 logger = logging.getLogger(__name__)
 
@@ -121,16 +123,32 @@ def checked_query(text: str | None) -> str | None:
         raise QueryError("Write one query. This holds more than one statement.")
     if not _QUERY.match(statements[0]):
         raise QueryError("The query must be a SELECT that returns one value.")
-    query = str(text).strip().rstrip(";").strip()
+    query = re.sub(r"[;\s]+$", "", str(text).strip())
+    # PostgreSQL starts a new statement only at a semicolon. With none left, what is sent is one
+    # statement whatever its quotes and comments hide, so it cannot end the transaction it runs in.
+    if ";" in query:
+        raise QueryError("The query cannot contain a semicolon, except at its end.")
     if len(query) > _MAX_QUERY:
         raise QueryError("The query is longer than 20,000 characters.")
     return query
 
 
-def _connect(database: str | None):
-    """A read-only session on the Flow SQL server, else on the probe server."""
+def _connect(server: str | None, database: str | None):
+    """A read-only session on the PostgreSQL server the relation was scanned on.
+
+    The same choice the freshness check makes: the probe account on the probe
+    server, the Flow upload account on the Flow server, and never one server
+    in place of the other. None when the server does not answer.
+    """
     from app.scanner import prober
-    return prober._get_flow_pg_connection(database) or prober._get_pg_connection(database)
+    server = normalize_server(server)
+    probe = postgres_server_identity(prober.PGHOST, prober.PGPORT)
+    flow = postgres_server_identity(prober.UPLOAD_PGHOST, prober.UPLOAD_PGPORT)
+    if server and server == probe:
+        return prober._get_pg_connection(database) or (prober._get_flow_pg_connection(database) if server == flow else None)
+    if server and server == flow:
+        return prober._get_flow_pg_connection(database)
+    raise QueryError("This table's PostgreSQL server is not one of the two in System > Settings > Connections.")
 
 
 _DATED = re.compile(r"\d{4}-\d\d-\d\d(?!\d)")
@@ -174,21 +192,40 @@ def _value(cursor) -> str:
     return _as_date(found) or str(found).strip()[:_MAX_VALUE]
 
 
-def _answer(connection, query: str) -> tuple[str | None, str | None]:
-    """``(value, error)`` of one query on an open session. Never raises."""
+def _said(exc: Exception) -> str:
+    """What PostgreSQL said, as it said it."""
+    return (str(exc).strip().splitlines() or [type(exc).__name__])[0][:300]
+
+
+def _answer(connection, query: str) -> tuple[tuple[str | None, str | None], bool]:
+    """``(value, error)`` of one query, and whether the session can take another. Never raises.
+
+    The query runs in a read-only transaction of its own that is rolled back,
+    so nothing it sets, the session's read-only default included, reaches the
+    next query. A session that cannot be rolled back is not used again.
+    """
     try:
         cursor = connection.cursor()
+        cursor.execute("BEGIN TRANSACTION READ ONLY")
+    except Exception as exc:
+        return (None, _said(exc)), False
+    try:
         cursor.execute(query)
-        return _value(cursor), None
+        answer = (_value(cursor), None)
     except QueryError as exc:
-        return None, str(exc)
+        answer = (None, str(exc))
     except Exception as exc:  # the database's own refusal, shown as it was given
-        return None, (str(exc).strip().splitlines() or [type(exc).__name__])[0][:300]
+        answer = (None, _said(exc))
+    try:
+        cursor.execute("ROLLBACK")
+    except Exception:
+        return answer, False
+    return answer, True
 
 
 def _relation(db, source_id: int):
     row = db.execute(
-        """SELECT s.id AS source_id, i.database_name, i.schema_name, i.relation_name, i.relation_kind,
+        """SELECT s.id AS source_id, i.server_name, i.database_name, i.schema_name, i.relation_name, i.relation_kind,
                   q.query, COALESCE(q.monitored, 1) AS monitored
              FROM sources s JOIN source_postgres_identities i ON i.source_id=s.id
              LEFT JOIN data_up_to_queries q ON q.source_id=s.id
@@ -243,27 +280,42 @@ def try_query(source_id: int, query: str | None, connect=None) -> dict:
         raise QueryError("Write the query first.")
     with get_db() as db:
         row = _relation(db, source_id)
-    value, error = _run_in(row["database_name"], [checked], connect)[0]
+    value, error = _run_in(row["server_name"], row["database_name"], [checked], connect)[0]
     return {"data_up_to": value, "error": error}
 
 
-def _run_in(database: str, queries: list[str], connect=None) -> list[tuple[str | None, str | None]]:
-    """Each query's ``(value, error)``, on one read-only session of that database."""
+def _close(connection) -> None:
     try:
-        connection = (connect or _connect)(database)
-    except Exception as exc:
-        connection, refused = None, (str(exc).strip().splitlines() or [type(exc).__name__])[0][:300]
-    else:
-        refused = "PostgreSQL could not be reached. Check System > Settings > Connections."
-    if connection is None:
-        return [(None, refused)] * len(queries)
+        connection.close()
+    except Exception:
+        pass
+
+
+def _run_in(server: str, database: str, queries: list[str], connect=None) -> list[tuple[str | None, str | None]]:
+    """Each query's ``(value, error)``, on a read-only session of that server and database."""
+    answers, connection, refused = [], None, None
     try:
-        return [_answer(connection, query) for query in queries]
+        for query in queries:
+            if connection is None and refused is None:
+                try:
+                    connection = (connect or _connect)(server, database)
+                except Exception as exc:
+                    refused = _said(exc)
+                else:
+                    refused = None if connection is not None else \
+                        "PostgreSQL could not be reached. Check System > Settings > Connections."
+            if connection is None:
+                answers.append((None, refused))
+                continue
+            answer, usable = _answer(connection, query)
+            answers.append(answer)
+            if not usable:  # the next query gets a session of its own
+                _close(connection)
+                connection = None
+        return answers
     finally:
-        try:
-            connection.close()
-        except Exception:
-            pass
+        if connection is not None:
+            _close(connection)
 
 
 def read(source_ids=None, connect=None) -> dict:
@@ -274,23 +326,23 @@ def read(source_ids=None, connect=None) -> dict:
     with _reading:
         with get_db() as db:
             rows = db.execute(
-                """SELECT q.source_id, q.query, i.database_name
+                """SELECT q.source_id, q.query, i.server_name, i.database_name
                      FROM data_up_to_queries q
                      JOIN sources s ON s.id=q.source_id AND COALESCE(s.archived, 0)=0
                      JOIN source_postgres_identities i ON i.source_id=q.source_id
                     WHERE q.monitored=1 AND q.query IS NOT NULL
-                    ORDER BY i.database_name, q.source_id""").fetchall()
+                    ORDER BY i.server_name, i.database_name, q.source_id""").fetchall()
         wanted = None if source_ids is None else {int(item) for item in source_ids}
         shown = shown_databases()
         rows = [row for row in rows if (row["source_id"] in wanted if wanted is not None
                                         else not shown or _key(row["database_name"]) in shown)]
-        by_database: dict[str, list] = {}
+        by_database: dict[tuple[str, str], list] = {}
         for row in rows:
-            by_database.setdefault(row["database_name"], []).append(row)
+            by_database.setdefault((normalize_server(row["server_name"]), row["database_name"]), []).append(row)
         failed = 0
-        for database, group in by_database.items():
+        for (server, database), group in by_database.items():
             started = _now()
-            answers = _run_in(database, [row["query"] for row in group], connect)
+            answers = _run_in(server, database, [row["query"] for row in group], connect)
             with get_db() as db:
                 for row, (value, error) in zip(group, answers):
                     failed += 1 if error else 0

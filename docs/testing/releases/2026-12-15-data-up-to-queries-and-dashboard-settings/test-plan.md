@@ -15,8 +15,10 @@
 - Intended environments: Linux, Python 3.13 checkout-owned `.venv`, Node 22,
   Chromium; synthetic fixtures only. The browser walk runs against a local
   preview with fictional users, Flows, tables and views and a stand-in for the
-  PostgreSQL session. No work PC, no PostgreSQL server and no real Flow is
-  used.
+  PostgreSQL session. What a query may do to the database is asked of a real,
+  disposable PostgreSQL holding one made-up table: a local PostgreSQL 16, and
+  versions 14 and 18 in CI. No work PC, none of the owner's PostgreSQL servers
+  and no real Flow is used.
 
 ## What changes
 
@@ -37,15 +39,21 @@
 - New: table `data_up_to_queries`; endpoints `GET /api/overview/up-to`,
   `PUT /api/overview/up-to/{source_id}`, `POST …/read`, `POST …/try`;
   settings `dashboard.databases` and `dashboard.up_to_after_flow`.
+- A query is one statement with no semicolon inside it. Each runs in a
+  read-only transaction of its own that is rolled back, on the PostgreSQL
+  server its table was scanned on: the probe account on the probe server, the
+  Flow upload account on the Flow server, no session for any other server.
+- CI's disposable-PostgreSQL job also runs
+  `tests/test_data_overview_postgres.py`, and runs when
+  `app/data_overview.py` or that file changes.
 - Unchanged: Last refreshed, who owns what, what needs attention, the data
-  issue cards and their checks, and the read-only PostgreSQL sessions the
-  queries run in.
+  issue cards and their checks.
 
 ## Test cases
 
 | ID | Prerequisites and exact actions | Expected result | Evidence |
 | --- | --- | --- | --- |
-| Q-01 | Texts offered as a query: a SELECT with a trailing semicolon, a WITH, a semicolon inside quotes, nothing, two statements, UPDATE, REFRESH, DROP, 20,001 characters | The first three are accepted; nothing means no query; each of the others is refused with its reason | `tests/test_data_overview.py::test_a_query_is_one_select_and_nothing_else` |
+| Q-01 | Texts offered as a query: a SELECT with one or several trailing semicolons, a WITH, nothing, two statements, UPDATE, REFRESH, DROP, 20,001 characters, a semicolon inside quotes, a semicolon before a closing comment, and two texts that hide further statements from a reader of quotes and comments (an identifier ending in `$b$`, a comment inside a comment) | The first two are accepted without their semicolons; nothing means no query; each of the others is refused with its reason, every text with a semicolon inside it among them | `tests/test_data_overview.py::test_a_query_is_one_select_and_nothing_else` |
 | Q-02 | Four relations with queries returning a date, a midnight timestamp, an instant with a zone and a week text; one relation without a query; read all | Date, date, UTC instant, the text as returned; "none" for the one without; one session for the database, closed again | `::test_each_table_and_view_gets_the_one_value_its_own_query_returns` |
 | Q-03 | A query returning two columns, two rows, no row, NULL, and one PostgreSQL refuses | Each is recorded as failed with the sentence that says which rule failed, or PostgreSQL's first line | `::test_a_query_that_does_not_return_one_value_says_why` |
 | Q-04 | A good read, then PostgreSQL unreachable, then a refused sign-in, then a good read | The last value stays with the reason beside it; the next good read clears the reason | `::test_a_failed_read_keeps_the_last_value_and_says_why` |
@@ -53,7 +61,15 @@
 | Q-06 | Mark a table not monitored, read all and read it by name, bring it back | Its query is not run either way; the dashboard shows it as left out; brought back it has its query and last value | `::test_a_table_that_needs_no_value_is_left_out_and_its_query_is_not_run` |
 | Q-07 | A plain view, an archived table and an unknown id | None can have or try a query | `::test_only_a_listed_table_or_materialized_view_can_have_a_query` |
 | Q-08 | Try a good query, a two-column one, an empty one and a TRUNCATE | Value; reason; refused; refused without opening a session; nothing stored | `::test_a_query_can_be_tried_before_it_is_saved` |
-| Q-09 | The session helpers; two databases | Read-only session on the Flow SQL server first, else the probe server; one session per database | `::test_queries_run_in_a_read_only_session_on_the_flow_sql_server_first`, `::test_each_database_is_asked_in_its_own_session` |
+| Q-09 | A probe server and a Flow server with a database of the same name; a table scanned on each, one on a third server, one with no server; the probe server down; one machine set up as both | Each table is asked on its own server, with or without the default port in its name; a server that is down is not replaced by the other; a server that is not set up gets no session and the row says so; on one machine the probe account is tried first | `::test_a_relation_is_read_on_the_server_it_was_scanned_on`, `::test_each_server_and_database_is_asked_in_its_own_session`, `::test_a_table_on_a_server_that_is_not_set_up_is_not_asked_anywhere` |
+| Q-10 | Three queries read in one pass, the first changing the session's read-only default, the second failing | Each is sent between `BEGIN TRANSACTION READ ONLY` and `ROLLBACK`, on one session | `::test_each_query_runs_in_a_read_only_transaction_of_its_own_that_is_rolled_back` |
+| Q-11 | A session whose rollback fails; a session that cannot start a transaction | It is closed and the next query gets a new session; a query is never sent outside a transaction | `::test_a_session_that_cannot_be_rolled_back_is_not_used_again` |
+| G-01 | Real PostgreSQL, sessions opened by the application as the Flow upload account: read `max(week_end)` of a real table | The date | `tests/test_data_overview_postgres.py::test_a_query_returns_the_value_of_a_real_table` |
+| G-02 | Real PostgreSQL, one pass: a query that sets `default_transaction_read_only` off, then one that deletes through `WITH … DELETE … RETURNING`, then one that reads the default, then a plain read | The delete is refused as a read-only transaction; the default reads `on` again; both rows are still there | `::test_a_query_cannot_make_the_session_writable_for_the_query_after_it` |
+| G-03 | Real PostgreSQL: a query that sets `transaction_read_only` off; an INSERT and an UPDATE inside `WITH`; `nextval`; `SELECT … FOR UPDATE` | Each is refused by PostgreSQL; the table is unchanged | `::test_a_query_cannot_write_or_leave_its_read_only_transaction` |
+| G-04 | Real PostgreSQL: a query that lifts `statement_timeout`, then one that reads it | The limit is back for the second query | `::test_a_time_limit_a_query_lifts_is_back_for_the_next_one` |
+| G-05 | Real PostgreSQL: the two texts of Q-01 that hide a COMMIT and a DELETE, saved and tried | Refused before anything is sent; the table is unchanged | `::test_text_that_hides_a_second_statement_is_refused_before_it_is_sent` |
+| W-01 | The CI workflow file after adding the new test file to its PostgreSQL job | The workflow's own contract tests pass | `tests/test_ci_sharding.py`, `tests/test_ci_browser_install.py`, `tests/test_setup_fast_path.py` |
 | F-01 | A run of a Flow that writes a table (found by name) and refreshed two views, one refresh failed, one view without a query; a Flow that names its table by source; a Flow without a SQL step | Only the table written and the view refreshed are read; the failed refresh and other tables are not | `::test_after_a_run_the_table_it_wrote_and_the_views_it_refreshed_are_read_again` |
 | F-02 | The setting off; a table not monitored; the lookup raising; PostgreSQL raising | Nothing is read; nothing is read; nothing is raised; the reason is recorded | `::test_reading_after_a_run_can_be_switched_off_and_never_fails_the_run` |
 | F-03 | A worker reports a failed run, then a succeeded one, through the worker endpoint | The read is started for the succeeded run only | `::test_a_worker_reporting_a_succeeded_run_starts_the_read_and_a_failed_one_does_not` |
@@ -85,7 +101,17 @@ python tools/check.py verify \
 python -m pytest tests/test_managed_flow_editor.py tests/test_flow_excel_ui.py \
   tests/test_auditor_browser.py tests/test_flow_list_browser.py
 for f in tests/test_*.mjs; do node "$f"; done
+METRONOME_TEST_POSTGRES_DSN=postgresql+psycopg2://postgres@127.0.0.1:<port>/metronome_test_upto \
+  python tools/check.py verify \
+  --test tests/test_data_overview.py --test tests/test_data_overview_postgres.py \
+  --test tests/test_ci_sharding.py --test tests/test_ci_browser_install.py \
+  --test tests/test_setup_fast_path.py --test tests/test_audit_flows_api.py \
+  --syntax app/data_overview.py
 ```
+
+The last command is the rerun after the review findings: the changed module,
+its real-PostgreSQL cases against a disposable local cluster, the tests that
+read the CI workflow file, and the worker endpoint that starts a read.
 
 The first command covers the changed modules and every settings suite; the
 second runs the browser files that load the page shell and cannot start their

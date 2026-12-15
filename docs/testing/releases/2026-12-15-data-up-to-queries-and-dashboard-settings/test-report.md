@@ -2,14 +2,18 @@
 
 - Plan: [test-plan.md](test-plan.md)
 - Change/PR: link in the PR's testing section
-- Evidence cutoff (UTC): 2026-12-15 11:52
+- Evidence cutoff (UTC): 2026-12-15 12:10
 - Tested code revision: the branch head that carries this file, on `main` at
   `fefff22`
 - Environment: Linux 6.18 (cloud container), Python 3.13.18 checkout-owned
-  `.venv`, Node 22.23, Playwright driving the container's Chromium. No work
-  PC, no PostgreSQL server, no real worker
-- Overall finding: every planned case passes (automated, synthetic). No query
-  has run against the owner's PostgreSQL server; see limitations.
+  `.venv`, Node 22.23, Playwright driving the container's Chromium, and a
+  disposable local PostgreSQL 16.15 cluster made for this run with one
+  made-up table. No work PC, none of the owner's PostgreSQL servers, no real
+  worker
+- Overall finding: every planned case passes (automated, synthetic). Two
+  review findings on the first head were real and are fixed; see "Review
+  findings". No query has run against the owner's PostgreSQL server; see
+  limitations.
 
 ## What was asked
 
@@ -49,6 +53,34 @@ dashboard"
   alerts, the timed re-read while a dashboard is open, and rows for names only
   the script knew.
 
+## Review findings on the first head, and their fixes
+
+The automated review of head `f4d8eb5` raised two findings. Both were
+reproduced before anything was changed.
+
+- **A query could make the session writable for the query after it.** The
+  queries of one database shared a session whose read-only state was a session
+  default. Reproduced on the local PostgreSQL: a first query
+  `SELECT set_config('default_transaction_read_only', 'off', false)` followed
+  by `WITH gone AS (DELETE … RETURNING 1) SELECT count(*) FROM gone` deleted
+  both rows of the made-up table. While reproducing it a second way in was
+  found that the review did not name: the check for "one statement" read
+  quotes and comments itself, and PostgreSQL reads two things differently (an
+  identifier ending in `$b$` is no quote to it, and a comment inside a comment
+  ends later), so one text could hide `; COMMIT; …; DELETE …` and delete rows
+  in a single read. Fix: a query may not contain a semicolon except at its
+  end, which leaves PostgreSQL nothing to split on; and each query runs
+  between `BEGIN TRANSACTION READ ONLY` and `ROLLBACK`, so whatever it sets is
+  undone and it cannot write. A session that cannot be rolled back is closed.
+  The same three attempts against the fixed code leave the table untouched
+  (G-02, G-03, G-05); run against the code before the fix, three of the five
+  real-PostgreSQL tests fail.
+- **A table could be asked on the wrong server.** Queries went to the Flow
+  upload server whenever it answered, whatever server the table was scanned
+  on. With a database of the same name on both servers a probe-server table
+  would have been given the other server's value. Fix: the same choice the
+  freshness check makes, by the server recorded for the table (Q-09).
+
 ## Executed checks
 
 | Check/case IDs | Command or procedure | Revision/environment | Result/counts/duration | Evidence |
@@ -56,6 +88,8 @@ dashboard"
 | Q-01 to Q-09, F-01 to F-03, D-01 to D-03, S-01, S-02, P-02, R-01 | The `python tools/check.py verify` command in the plan, with `PLAYWRIGHT_BROWSERS_PATH` pointing at links to the container's Chromium | Working tree committed as the branch head, Linux | PASS: 310 passed, 0 failed, 0 skipped, 72.4 s; all eleven syntax checks pass | `.test-runs/20261215T114938145Z-620-b465b110/result.json` |
 | R-01, pages with their own browser fixtures | The `python -m pytest` command in the plan, with a short temporary folder | The same tree | PASS: 15 passed, 2 deprecation warnings, 59.8 s. Through the verifier these cannot start the browser in this container (its temporary folder makes a socket path longer than the browser accepts); CI runs them normally | Console output |
 | P-01, R-01 | `for f in tests/test_*.mjs; do node "$f"; done` | The same tree, Node 22.23 | PASS: 33 of 34 files. `tests/test_gemini_extension.mjs` stops on a missing `pg` package in this container and does the same on unchanged `main` | Console output |
+| Q-01, Q-09 to Q-11, G-01 to G-05, W-01, and Q-02 to Q-08, F-01 to F-03, D-01 to D-03, S-01, S-02 again, after the review fixes | The last `python tools/check.py verify` command in the plan, with the DSN of the local disposable PostgreSQL 16.15 | Working tree committed as the branch head, Linux | PASS: 118 passed, 0 failed, 26 skipped (all in `tests/test_setup_fast_path.py`: "needs Windows PowerShell"; CI's Windows job runs them), 15.6 s. `tests/test_data_overview.py` now holds 32 tests; the five real-PostgreSQL tests ran, none skipped | `.test-runs/20261215T120114372Z-6521-34afe0cc/result.json` |
+| G-02, G-04, G-05 against the code before the fix | `python -m pytest tests/test_data_overview_postgres.py` with `app/data_overview.py` as it was at `f4d8eb5` | The same PostgreSQL | 3 failed, 2 passed, as expected: the tests see the fault they are there for | Console output |
 | U-01 | Playwright script (outside the repository) against `uvicorn` on `127.0.0.1` with a scratch database of three fictional users, Flows, twelve tables and views in one database and two tables in a second, HTML reports, and a stand-in PostgreSQL session that answers each query as PostgreSQL would (a value, several rows, an unknown column) | The same application files, Chromium, 1440 × 1000 | PASS: 35 of 35 checks, no script error, no refused request other than the two the walk provokes | Console output; screenshots outside the repository |
 
 ## Unperformed or blocked in-scope checks
@@ -63,6 +97,7 @@ dashboard"
 | IDs | Status | Reason | Next action |
 | --- | --- | --- | --- |
 | Full regression | NOT RUN | Final-head CI runs after this file is committed | Record the `Merge ready` run URL and head SHA in the PR before merging |
+| G-01 to G-05 on PostgreSQL 14 and 18 | NOT RUN | CI's disposable-PostgreSQL job runs them on the final head | The same record |
 
 ## Usability evidence
 
@@ -98,6 +133,18 @@ tables and views; the queries are answered by a stand-in for PostgreSQL.
   "Longest a single query may run" (180 seconds unless changed), so a query
   that scans a very large table without an index on its date column can be
   cancelled; the row then shows PostgreSQL's reason.
+- A query cannot contain a semicolon, not even inside quotes; one at the end
+  is dropped. A query that compares with the text `';'` has to be written
+  another way, `chr(59)` for instance.
+- A table is asked on the server it was scanned on. One scanned on a server
+  that is no longer in Settings > Connections reads "This table's PostgreSQL
+  server is not one of the two in System > Settings > Connections." until the
+  next scan or the setting is put right. Where the probe server and the Flow
+  server are the same machine, the probe account is used first, so that
+  account needs SELECT on the tables, as it already does for Last refreshed.
+- The browser walk (U-01) and the page tests were run on the first head and
+  not again: the review fixes change `app/data_overview.py` only, no page file
+  and no answer the pages receive.
 - "After the Flow that writes to it" uses the table of the Flow's SQL step and
   the materialized views the run reports as refreshed. A table a Python
   script Flow writes on its own, without the SQL step, is not known to
@@ -108,14 +155,17 @@ tables and views; the queries are answered by a stand-in for PostgreSQL.
   `tests/test_data_overview.py` (the ten tests of the script are replaced by
   nineteen tests of the queries; the tests of owners, reasons, reports and
   Last refreshed are unchanged apart from where the report test gets its
-  dates), `tests/test_data_overview_page.mjs` (the column, the note and the
+  dates; after the review, the test of which server is asked first is replaced
+  by three tests of asking the table's own server, two tests of the
+  transaction are added, and the line that expected a semicolon inside quotes
+  to be accepted now expects it refused), `tests/test_data_overview_page.mjs` (the column, the note and the
   button label), `tests/test_settings_flows.py` (the data issue checks are
   expected in the Dashboard section), `tests/test_flow_validation.py` (the
   message names the new tab), `tests/test_users_browser.py` (its fixture
   answer for `/api/overview`). No test was skipped or removed to pass.
-- All evidence is synthetic. Not observed: a query against the owner's
-  PostgreSQL server, the time real queries take, and a real worker finishing a
-  run.
+- All evidence is synthetic; the real PostgreSQL is a disposable local one
+  with a made-up table. Not observed: a query against the owner's PostgreSQL
+  server, the time real queries take, and a real worker finishing a run.
 
 ## Merge evidence
 
