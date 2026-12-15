@@ -26,9 +26,11 @@ Each issue is one card, top to bottom:
 there until someone marks it **Fixed**.
 
 **Undo** follows each decision, and **Closed** lists accepted and fixed issues,
-where **Reopen** puts one back. The page records who decided and when. Everyone
-sees every issue; the **Owner** box narrows the cards to one person's Flows. The
-count beside **Dashboard** in the menu is the number waiting for review.
+where **Reopen** puts one back. The page records who decided and when. The cards
+open on the Flows of the person using the browser; the dashboard's **Owner** box
+shows someone else's or **All**, and anyone can decide any card. The count
+beside **Dashboard** in the menu is the number waiting for review for the owner
+shown.
 
 A folder button opens the folder when the page is used on the Metronome computer
 itself. From another computer it copies the path, because a browser will not

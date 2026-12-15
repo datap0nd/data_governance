@@ -8,6 +8,7 @@ templates and the result vocabulary.
 
 | Release | What to test | Results |
 | --- | --- | --- |
+| 2026-12-15: Dashboard opens on the user's own Flows, tables and views; an Owner box shows others or All | [Test plan](releases/2026-12-15-dashboard-opens-on-the-user/test-plan.md) | [Test report](releases/2026-12-15-dashboard-opens-on-the-user/test-report.md) |
 | 2026-12-15: Dashboard shows failed Flows, every table and view with last refreshed and data up to, and the data issues | [Test plan](releases/2026-12-15-dashboard-tables-and-data-issues/test-plan.md) | [Test report](releases/2026-12-15-dashboard-tables-and-data-issues/test-report.md) |
 | 2026-12-14: The Flows page stays current without a reload; HTML Reports schedule controls answer at once | [Test plan](releases/2026-12-14-flows-page-stays-current/test-plan.md) | [Test report](releases/2026-12-14-flows-page-stays-current/test-report.md) |
 | 2026-12-14: Pipelines shows what each HTML report reads, down to the Flows | [Test plan](releases/2026-12-14-html-report-sources-in-pipelines/test-plan.md) | [Test report](releases/2026-12-14-html-report-sources-in-pipelines/test-report.md) |

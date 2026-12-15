@@ -590,11 +590,17 @@ def test_the_list_is_newest_run_first_with_counts_and_can_be_narrowed_to_one_own
     api.decide(everyone["issues"][1]["id"], api.Decision(decision="reopen"), _state())
     assert [(item["flow_name"], item["owner_name"]) for item in api.issues(owner="2")["issues"]] == [("Omar's stock", "Omar Haddad")]
     assert [item["flow_name"] for item in api.issues(owner="none")["issues"]] == ["Nobody's flow"]
-    assert api.issues(owner="2")["counts"]["open"] == 3       # the counts are for everyone
-    assert api.count() == {"open": 3}
-    with pytest.raises(HTTPException) as refused:
-        api.issues(owner="1; DROP")
-    assert refused.value.status_code == 400
+    # The counts are those of the owner shown, as is the number beside the menu entry.
+    api.decide(everyone["issues"][1]["id"], api.Decision(decision="wrong"), _state())
+    assert api.issues(owner="2")["counts"] == {"open": 0, "wrong": 1, "closed": 0}
+    assert api.issues(owner="none")["counts"] == {"open": 1, "wrong": 0, "closed": 0}
+    assert api.issues(owner="all")["counts"] == api.issues()["counts"] == {"open": 2, "wrong": 1, "closed": 0}
+    assert (api.count(), api.count(owner="all")) == ({"open": 2}, {"open": 2})
+    assert (api.count(owner="1"), api.count(owner="2"), api.count(owner="none")) == ({"open": 1}, {"open": 0}, {"open": 1})
+    for call in (api.issues, api.count):
+        with pytest.raises(HTTPException) as refused:
+            call(owner="1; DROP")
+        assert refused.value.status_code == 400
 
 
 def test_accept_wrong_fixed_and_reopen_move_an_issue_and_record_who_decided(flow_db):

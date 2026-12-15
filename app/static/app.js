@@ -16442,7 +16442,8 @@ async function _showRegistrationModal(me) {
         _showConnectedUser(user);
         _applyAccessUi(user);
         overlay.remove();
-        if (["flows", "users"].includes(currentPage)) navigate(currentPage);
+        // These pages show what belongs to the person just chosen.
+        if (["dashboard", "flows", "users"].includes(currentPage)) navigate(currentPage);
     };
     body.querySelector("#register-skip")?.addEventListener("click", () => {
         if (!me.person_id) try { localStorage.setItem(_HOST_WITHOUT_USER_KEY, "1"); } catch (_) {}

@@ -12,6 +12,26 @@ Metronome opens on the dashboard. From the top:
 4. **Power BI reports and sources**: reports, sources, health trend and alerts,
    as before.
 
+## Whose
+
+The first three parts open on what belongs to the person using the browser: their
+failed Flows, their tables and materialized views, the data issues of their
+Flows. The **Owner** box at the top shows someone else's instead, **All**, or
+**No owner**. The choice holds while the tab stays open; a new tab opens on the
+person again. The count beside **Dashboard** in the menu follows the same
+choice. On a browser where nobody has been chosen in Users, everything is shown.
+
+What belongs to a person:
+
+- a Flow they own;
+- a table loaded by a Flow they own;
+- a materialized view built on such a table, directly or through other views,
+  or refreshed by a Flow they own. A view built on two people's tables is in
+  both lists;
+- a table or view whose owner on the Sources page is their name.
+
+The **Owner** column names them. The Power BI part is not narrowed.
+
 When the first three cannot be loaded, the page says so with **Try again** and the
 Power BI part stays usable.
 

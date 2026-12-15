@@ -98,6 +98,76 @@ def test_failed_flows_are_production_flows_whose_last_finished_run_failed(flow_d
     assert found["count"] == 1
     assert [(item["id"], item["name"]) for item in found["flows"]] == [(1, "Sales weekly")]
     assert found["flows"][0]["failed_at"] == "2026-12-02T05:30:00Z"
+    assert found["flows"][0]["owner_id"] is None
+
+
+# --- Whose ---------------------------------------------------------------------------------
+
+def _people(*names):
+    with database.get_db() as db:
+        return [db.execute("INSERT INTO people (name, role) VALUES (?, 'BI')", (name,)).lastrowid for name in names]
+
+
+def _reads(view, *relations):
+    """The view is built on these relations, as the dependency scan records it."""
+    with database.get_db() as db:
+        db.executemany("INSERT INTO source_dependencies (source_id, depends_on_id) VALUES (?, ?)",
+                       [(view, relation) for relation in relations])
+
+
+def test_a_table_belongs_to_the_owner_of_its_flow_and_a_view_to_the_owners_of_what_it_reads(flow_db):
+    ana, omar, sara = _people("Ana Costa", "Omar Haddad", "Sara Nasser")
+    sales = _relation("staging", "sales_raw")
+    stock = _relation("staging", "stock")
+    _relation("staging", "untouched")
+    unowned = _relation("staging", "targets")
+    _make_flow(1, "Sales weekly", owner_person_id=ana, sql_target_source_id=sales)
+    _make_flow(2, "Stock daily", owner_person_id=omar, sql_table="stock")
+    _make_flow(3, "Targets", sql_table="targets")                                   # a Flow nobody owns
+    _make_flow(4, "Being built", owner_person_id=sara, sql_table="untouched", classification="draft")
+    mv_sales = _relation("reporting", "mv_sales", "materialized_view")
+    mv_cover = _relation("reporting", "mv_stock_cover", "materialized_view")
+    mv_top = _relation("reporting", "mv_board", "materialized_view")
+    mv_alone = _relation("reporting", "mv_calendar", "materialized_view")
+    _reads(mv_sales, sales)
+    _reads(mv_cover, sales, stock, unowned)
+    _reads(mv_top, mv_cover)                                                         # through another view
+    _reads(mv_alone, mv_alone)                                                       # a loop in the scan is harmless
+
+    owners = {name: item["owner_ids"] for name, item in _items().items()}
+    assert owners == {
+        "staging.sales_raw": [ana], "staging.stock": [omar], "staging.targets": [], "staging.untouched": [],
+        "reporting.mv_sales": [ana], "reporting.mv_stock_cover": [ana, omar], "reporting.mv_board": [ana, omar],
+        "reporting.mv_calendar": [],
+    }
+    data = overview.overview()
+    assert data["people"] == [{"id": ana, "name": "Ana Costa"}, {"id": omar, "name": "Omar Haddad"}, {"id": sara, "name": "Sara Nasser"}]
+
+
+def test_a_view_a_flow_refreshes_and_an_owner_named_on_the_sources_page_count_too(flow_db):
+    ana, omar = _people("Ana Costa", "Omar Haddad")
+    _relation("reporting", "mv_sales", "materialized_view")
+    named = _relation("staging", "manual_targets")
+    _relation("staging", "someone_else")
+    flow = _make_flow(1, "Sales weekly", owner_person_id=ana, sql_table="not_scanned")
+    run = _run(flow, check=False)
+    draft_run = _run(_make_flow(2, "Draft", owner_person_id=omar, classification="draft", sql_table="x"), check=False)
+    with database.get_db() as db:
+        for number, (run_id, status) in enumerate([(run, "succeeded"), (draft_run, "succeeded")]):
+            db.execute(
+                """INSERT INTO flow_run_view_refreshes (run_id, sequence_no, database_name, schema_name, view_name, status, finished_at)
+                   VALUES (?, ?, 'analytics', 'reporting', 'MV_Sales', ?, '2026-12-14T08:30:00')""", (run_id, number, status))
+        db.execute("UPDATE sources SET owner=' omar haddad ' WHERE id=?", (named,))
+        db.execute("UPDATE sources SET owner='Someone who is not a user' WHERE name='analytics.staging.someone_else'")
+
+    owners = {name: item["owner_ids"] for name, item in _items().items()}
+    assert owners == {"reporting.mv_sales": [ana], "staging.manual_targets": [omar], "staging.someone_else": []}
+
+
+def test_what_only_the_script_names_has_no_owner(flow_db, script, monkeypatch):
+    monkeypatch.setattr(overview, "_connect", lambda database_name: _Session(["object_name", "up_to"], [("staging.legacy", date(2026, 12, 1))]))
+    overview.read_up_to()
+    assert _items()["staging.legacy"]["owner_ids"] == []
 
 
 # --- Tables and materialized views ----------------------------------------------------
