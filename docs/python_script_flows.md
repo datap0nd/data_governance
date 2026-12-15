@@ -33,6 +33,9 @@ script name, step and a short output tail. `stdin` is closed, so a prompt fails
 immediately instead of hanging. `PYTHONUNBUFFERED=1` and
 `PYTHONIOENCODING=utf-8` support live Unicode output.
 
+Because such a run records no files, [data validation](data_validation.md)
+judges it from the files written under the script's own folder during the run.
+
 **Python to use** may hold an absolute path to a specific `python.exe` (such as
 a virtual environment). Otherwise `DG_PYTHON_EXE` is used, then the computer's
 `py` launcher, then a usable `python` on PATH. A missing configured interpreter

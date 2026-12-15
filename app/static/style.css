@@ -5786,6 +5786,14 @@ button.btn-danger-outline:hover {
     .ai-chat-panel { width: 340px; }
 }
 
+/* Between the wrapped layout below and about 1000px the menu bar is tightened,
+   so it still fits on one line with the Data validation entry. */
+@media (min-width: 769px) and (max-width: 1000px) {
+    nav { padding: 0 1rem; gap: 0; }
+    nav .logo { margin-right: 1rem; }
+    nav a, .nav-group-label { padding-left: 0.5rem; padding-right: 0.5rem; }
+}
+
 @media (max-width: 768px) {
     nav {
         flex-wrap: wrap;

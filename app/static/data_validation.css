@@ -1,0 +1,35 @@
+/* Data validation uses the app's fonts, colours and buttons; only its layout lives here. */
+.dv-page { max-width: 1080px; padding-bottom: var(--space-xl); }
+.dv-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-lg); flex-wrap: wrap; }
+.dv-owner { display: inline-flex; align-items: center; gap: var(--space-sm); font-size: .82rem; color: var(--text-muted); }
+.dv-owner select { padding: .4rem .6rem; font: inherit; font-size: .85rem; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 5px; }
+.dv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-lg); flex-wrap: wrap; border-bottom: 1px solid var(--border); margin-bottom: var(--space-lg); }
+.dv-tabs { display: flex; gap: var(--space-xs); }
+.dv-tabs button { background: transparent; color: var(--text-muted); border-radius: 0; padding: .5rem .85rem; font-size: .85rem; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.dv-tabs button:hover { color: var(--text); filter: none; }
+.dv-tabs button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.dv-count { font-variant-numeric: tabular-nums; font-size: .72rem; font-weight: 600; padding: .05rem .4rem; border-radius: 999px; background: var(--surface-2); color: var(--text-secondary); }
+.dv-notice { font-size: .82rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.dv-undo { background: transparent; color: var(--accent); padding: 0 .25rem; font-size: .82rem; text-decoration: underline; }
+.dv-issue { background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--red); border-radius: 8px; padding: var(--space-lg) var(--space-xl); margin-bottom: var(--space-md); transition: opacity .15s; }
+.dv-issue.dv-leaving { opacity: .45; }
+.dv-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-lg); flex-wrap: wrap; }
+.dv-head h2 { font-size: .95rem; font-weight: 700; color: var(--red); margin: 0; }
+.dv-meta { font-size: .76rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.dv-reason { font-size: .88rem; color: var(--text); margin: var(--space-sm) 0 var(--space-md); overflow-wrap: anywhere; }
+.dv-reason mark { background: var(--red-bg); color: var(--red); font-weight: 600; padding: .05rem .05rem .05rem .25rem; border-radius: 3px; }
+.dv-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-sm) var(--space-xl); font-size: .8rem; }
+.dv-folder { display: inline-flex; align-items: baseline; gap: var(--space-sm); min-width: 0; color: var(--text-muted); }
+.dv-path { background: transparent; color: var(--accent); padding: 0; font-size: .8rem; font-family: ui-monospace, Consolas, monospace; text-decoration: underline; text-align: left; overflow-wrap: anywhere; }
+.dv-links a { color: var(--accent); }
+.dv-query { display: flex; align-items: baseline; gap: var(--space-sm); margin-top: var(--space-sm); font-size: .8rem; color: var(--text-muted); }
+.dv-query pre { flex: 1; min-width: 0; margin: 0; padding: var(--space-xs) var(--space-md); background: var(--surface-2); border-radius: 5px; font-size: .78rem; font-family: ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary); }
+.dv-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-md); flex-wrap: wrap; margin-top: var(--space-md); }
+.dv-decided { margin-right: auto; font-size: .78rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.dv-error { font-size: .8rem; color: var(--red); }
+.dv-buttons { display: inline-flex; gap: var(--space-sm); }
+.dv-buttons button.btn-sm { padding: .4rem 1rem; font-size: .82rem; font-weight: 600; }
+.dv-buttons button.dv-accept { color: var(--green); border-color: var(--green-border); }
+.dv-buttons button.dv-accept:hover { background: var(--green-bg); color: var(--green); border-color: var(--green); }
+.nav-count { background: var(--red); color: #fff; border-radius: 999px; font-size: .64rem; font-weight: 700; line-height: 1; padding: .18rem .38rem; font-variant-numeric: tabular-nums; }
+.nav-count[hidden] { display: none; }

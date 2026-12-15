@@ -14745,6 +14745,7 @@ const pages = {
     settings: section => renderSettings(section),
     dataquality: renderDataQuality,
     dataauditor: () => window.DataAuditor.render(),
+    validation: () => window.DataValidation.render(),
     email: renderEmail,
     recurrences: renderRecurrences,
     export: renderExport,
@@ -14773,6 +14774,7 @@ function _setAddress(address, replace) {
 
 async function navigate(page) {
     window.DataAuditor?.dispose();
+    window.DataValidation?.dispose();
     _flowStopActivityMonitor();
     clearTimeout(window._flowCatalogMonitorTimer);
     // Resolve aliases for old routes
@@ -14912,6 +14914,7 @@ async function navigate(page) {
         if (page === "changelog") bindChangelogPage();
         if (page === "dataquality") bindDataQualityPage();
         if (page === "dataauditor") window.DataAuditor.bind();
+        if (page === "validation") window.DataValidation.bind();
         if (page === "email") bindEmailPage();
         if (page === "recurrences") bindRecurrencesPage();
         if (page === "export") bindExportPage();

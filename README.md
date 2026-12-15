@@ -564,6 +564,7 @@ owner's own SQL user or, for an unassigned Flow, the `DG_UPLOAD_PGUSER` account.
 - **Report Inventory**: Lists all reports with their upstream sources
 - **Lineage Map**: Shows which sources feed which reports
 - **Alerts**: Flags stale sources and broken references
+- **Data validation**: Checks every Flow run that succeeds for common-sense problems (a download far smaller than the others, far fewer rows than usual, missing or repeated files) and queues each one for a person to accept or mark wrong, with the folders and a starter query. See [docs/data_validation.md](docs/data_validation.md).
 - **AI data auditor**: Optional on-demand or overnight inspection for silent download/insertion inconsistencies, with restricted reads and evidence-backed alerts. Requires separate administrator setup; see [configuration and security boundaries](docs/data_auditor.md).
 
 See [PRODUCT.md](PRODUCT.md) for the product context and
