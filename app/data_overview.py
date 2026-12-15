@@ -283,32 +283,42 @@ def _key(name: str) -> str:
     return str(name).replace('"', "").strip().casefold()
 
 
-def _owners(db, rows, flow_of) -> dict[int, set[int]]:
-    """Who each table and view belongs to, by source id.
+def _owners(db, flows) -> dict[int, set[int]]:
+    """Who each PostgreSQL relation belongs to, by source id.
 
-    A table belongs to the owner of the Flow that loads it. A materialized view
-    belongs to the owners of the tables it is built on, through other views too,
-    and to the owner of a Flow that refreshes it. An owner named on the Sources
-    page counts as well.
+    A table belongs to the owner of every Flow that loads it. A view belongs to
+    the owners of what it is built on, through plain and materialized views
+    alike, and to the owner of a Flow that refreshes it. An owner named on the
+    Sources page counts as well. Every scanned relation takes part, so a plain
+    view between a table and a materialized view passes the owners on.
     """
     people = {str(row["name"]).strip().casefold(): row["id"] for row in db.execute("SELECT id, name FROM people")}
-    owners: dict[int, set[int]] = {row["source_id"]: set() for row in rows}
-    for row in rows:
-        flow = flow_of(row)
-        if flow is not None and flow["owner_person_id"]:
-            owners[row["source_id"]].add(flow["owner_person_id"])
+    relations = db.execute(
+        """SELECT s.id AS source_id, s.owner AS named_owner, i.database_name, i.schema_name, i.relation_name
+             FROM sources s JOIN source_postgres_identities i ON i.source_id=s.id""").fetchall()
+    owners: dict[int, set[int]] = {row["source_id"]: set() for row in relations}
+    by_relation: dict[tuple, list[int]] = {}
+    for row in relations:
+        by_relation.setdefault(
+            (_key(row["database_name"]), _key(row["schema_name"]), _key(row["relation_name"])), []).append(row["source_id"])
         named = people.get(str(row["named_owner"] or "").strip().casefold())
         if named:
             owners[row["source_id"]].add(named)
-    by_relation = {(_key(row["database_name"]), _key(row["schema_name"]), _key(row["relation_name"])): row["source_id"]
-                   for row in rows}
+    for flow in flows:
+        if not flow["owner_person_id"]:
+            continue
+        loads = set(by_relation.get(
+            (_key(flow["sql_database"] or ""), _key(flow["sql_schema"] or ""), _key(flow["sql_table"] or "")), ()))
+        if flow["sql_target_source_id"] in owners:
+            loads.add(flow["sql_target_source_id"])
+        for source in loads:
+            owners[source].add(flow["owner_person_id"])
     for row in db.execute(
             """SELECT DISTINCT v.database_name, v.schema_name, v.view_name, f.owner_person_id
                  FROM flow_run_view_refreshes v
                  JOIN flow_runs r ON r.id=v.run_id JOIN flows f ON f.id=r.flow_id
                 WHERE v.status='succeeded' AND f.classification='production' AND f.owner_person_id IS NOT NULL"""):
-        source = by_relation.get((_key(row["database_name"]), _key(row["schema_name"]), _key(row["view_name"])))
-        if source is not None:
+        for source in by_relation.get((_key(row["database_name"]), _key(row["schema_name"]), _key(row["view_name"])), ()):
             owners[source].add(row["owner_person_id"])
     reads: dict[int, set[int]] = {}
     for row in db.execute("SELECT source_id, depends_on_id FROM source_dependencies"):
@@ -329,7 +339,7 @@ def _owners(db, rows, flow_of) -> dict[int, set[int]]:
 def objects(db) -> list[dict]:
     """Every table and materialized view the scans know, with its Flow, its owners and what Metronome saw last."""
     rows = db.execute(
-        """SELECT s.id AS source_id, s.owner AS named_owner,
+        """SELECT s.id AS source_id,
                   i.server_name, i.database_name, i.schema_name, i.relation_name, i.relation_kind,
                   (SELECT last_data_at FROM source_probes
                     WHERE source_id=s.id AND last_data_at IS NOT NULL ORDER BY id DESC LIMIT 1) AS last_data_at,
@@ -358,7 +368,7 @@ def objects(db) -> list[dict]:
         return by_source.get(row["source_id"]) or by_name.get(
             (_key(row["database_name"]), _key(row["schema_name"]), _key(row["relation_name"])))
 
-    owners = _owners(db, rows, flow_of)
+    owners = _owners(db, flows)
     matched, items = set(), []
     for row in rows:
         database, schema, relation = row["database_name"], row["schema_name"], row["relation_name"]
@@ -379,7 +389,7 @@ def objects(db) -> list[dict]:
             "flow_id": flow["id"] if flow else None, "flow_name": flow["name"] if flow else None,
             "flow_failed": bool(flow and flow["id"] in failed),
             "issues": int(issues.get(flow["id"], 0)) if flow else 0,
-            "owner_ids": sorted(owners[row["source_id"]]),
+            "owner_ids": sorted(owners.get(row["source_id"], ())),
         })
     # What the script names and no scan has listed is still shown, so nothing it returns is hidden.
     for key, row in sorted(up_to.items()):

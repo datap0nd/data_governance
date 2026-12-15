@@ -17,9 +17,9 @@
   the tables and materialized views, the data issue cards and their counts. It
   opens on the person using the browser; **All**, another user or **No owner**
   can be chosen. The choice holds while the tab stays open.
-- A table belongs to the owner of the Flow that loads it; a materialized view
-  to the owners of the tables it is built on (through other views too) and of a
-  Flow that refreshes it; an owner named on the Sources page counts. The table
+- A table belongs to the owner of every Flow that loads it; a materialized view
+  to the owners of the tables it is built on (through plain and materialized
+  views alike) and of a Flow that refreshes it; an owner named on the Sources page counts. The table
   has an **Owner** column.
 - The Owner box that sat in the cards' heading is gone. The cards' counts and
   the count beside **Dashboard** are now those of the owner shown, where they
@@ -35,6 +35,7 @@
 | --- | --- | --- | --- |
 | O-01 | Tables loaded by Flows of two owners, by a Flow nobody owns and by a draft; views built on one, on several, through another view, and on nothing | Each table has its Flow's owner; a view has the owners of everything it reads; a draft Flow and an unowned Flow give no owner; the answer lists every user | `tests/test_data_overview.py::test_a_table_belongs_to_the_owner_of_its_flow_and_a_view_to_the_owners_of_what_it_reads` |
 | O-02 | A view a production Flow refreshed and a draft Flow refreshed; a table whose owner on the Sources page is a user's name, and one whose owner is not a user | The production Flow's owner and the named user count; the draft and the unknown name do not | `::test_a_view_a_flow_refreshes_and_an_owner_named_on_the_sources_page_count_too` |
+| O-07 | One table loaded by Flows of two owners and of nobody; a materialized view reading it through a plain view; a view reading an archived table whose owner is named on the Sources page | The table has both owners while the Flow column still names one Flow; the materialized view has both; the plain view is not listed; the archived table's owner passes on | `::test_every_flow_that_loads_a_table_gives_it_an_owner_and_a_plain_view_passes_owners_on` |
 | O-03 | A name only the super view script returns; a failed Flow | No owner; the failed Flow carries its owner | `::test_what_only_the_script_names_has_no_owner`, `::test_failed_flows_are_production_flows_whose_last_finished_run_failed` |
 | O-04 | Issues of two owners and of a Flow nobody owns; list and count asked for each owner, for nobody, for all, and with a malformed owner | The cards and all three counts are the owner's; the menu count likewise; a malformed owner is refused with 400 | `tests/test_flow_validation.py::test_the_list_is_newest_run_first_with_counts_and_can_be_narrowed_to_one_owner` |
 | O-05 | The cards script: the menu count with nobody chosen on the browser, with a stored choice, with a chosen person; opening; a new owner set | Everyone's, the stored one, the person's; the cards open on the person; no second Owner box; the choice is kept for the tab | `node tests/test_data_validation_page.mjs` |

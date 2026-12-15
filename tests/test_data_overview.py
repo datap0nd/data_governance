@@ -164,6 +164,30 @@ def test_a_view_a_flow_refreshes_and_an_owner_named_on_the_sources_page_count_to
     assert owners == {"reporting.mv_sales": [ana], "staging.manual_targets": [omar], "staging.someone_else": []}
 
 
+def test_every_flow_that_loads_a_table_gives_it_an_owner_and_a_plain_view_passes_owners_on(flow_db):
+    ana, omar, sara = _people("Ana Costa", "Omar Haddad", "Sara Nasser")
+    shared = _relation("staging", "sales_raw")
+    _make_flow(1, "Sales EU", owner_person_id=ana, sql_target_source_id=shared)
+    _make_flow(2, "Sales US", owner_person_id=omar)                                  # the same table, found by name
+    _make_flow(3, "Sales, nobody's")
+    plain = _relation("reporting", "v_sales_clean", "view")
+    through = _relation("reporting", "mv_sales_by_week", "materialized_view")
+    _reads(plain, shared)
+    _reads(through, plain)                                                           # table -> plain view -> materialized view
+    retired = _relation("staging", "old_targets", archived=1)
+    with database.get_db() as db:
+        db.execute("UPDATE sources SET owner='Sara Nasser' WHERE id=?", (retired,))
+    still = _relation("reporting", "mv_targets", "materialized_view")
+    _reads(still, retired)
+
+    items = _items()
+    assert sorted(items) == ["reporting.mv_sales_by_week", "reporting.mv_targets", "staging.sales_raw"]   # the plain view is not listed
+    assert items["staging.sales_raw"]["owner_ids"] == [ana, omar]
+    assert items["staging.sales_raw"]["flow_name"] == "Sales EU", "the Flow column still names one Flow"
+    assert items["reporting.mv_sales_by_week"]["owner_ids"] == [ana, omar]
+    assert items["reporting.mv_targets"]["owner_ids"] == [sara], "what a view reads counts even when that table is no longer listed"
+
+
 def test_what_only_the_script_names_has_no_owner(flow_db, script, monkeypatch):
     monkeypatch.setattr(overview, "_connect", lambda database_name: _Session(["object_name", "up_to"], [("staging.legacy", date(2026, 12, 1))]))
     overview.read_up_to()

@@ -24,10 +24,11 @@ choice. On a browser where nobody has been chosen in Users, everything is shown.
 What belongs to a person:
 
 - a Flow they own;
-- a table loaded by a Flow they own;
-- a materialized view built on such a table, directly or through other views,
-  or refreshed by a Flow they own. A view built on two people's tables is in
+- a table loaded by a Flow they own. A table two people's Flows load is in
   both lists;
+- a materialized view built on such a table, directly or through other views
+  (plain or materialized), or refreshed by a Flow they own. A view built on two
+  people's tables is in both lists;
 - a table or view whose owner on the Sources page is their name.
 
 The **Owner** column names them. The Power BI part is not narrowed.

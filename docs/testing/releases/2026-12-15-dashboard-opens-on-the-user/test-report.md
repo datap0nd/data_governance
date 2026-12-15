@@ -2,9 +2,11 @@
 
 - Plan: [test-plan.md](test-plan.md)
 - Change/PR: link in the PR's testing section
-- Evidence cutoff (UTC): 2026-12-15 07:32
+- Evidence cutoff (UTC): 2026-12-15 07:36
 - Tested code revision: the branch head that carries this file, on `main` at
-  `f2c48d3`
+  `f2c48d3`. The browser walk and the directly-run browser tests ran on the
+  first head, `0b2f8c2`; the only application change since is who owns a
+  relation (`app/data_overview.py`), covered by O-01, O-02 and O-07
 - Environment: Linux 6.18 (cloud container), Python 3.13.18 checkout-owned
   `.venv`, Node 22.23, Playwright driving the container's Chromium (build
   1243). No work PC, no PostgreSQL server, no real worker
@@ -27,7 +29,8 @@ user's tables and MVs. But it should allow to filter for other users or 'All'."
   tab opens on the person again. Where nobody has been chosen on the browser,
   everything is shown.
 - **What belongs to a person**: the Flows they own; the tables those Flows
-  load; the materialized views built on those tables, through other views too,
+  load; the materialized views built on those tables, through plain and
+  materialized views alike,
   or refreshed by their Flows; and anything whose owner on the Sources page is
   their name. The table has an **Owner** column.
 - A user with no table or view gets a line saying so, what "belongs" means, and
@@ -41,10 +44,11 @@ part. Anyone can still see and decide everything.
 
 | Check/case IDs | Command or procedure | Revision/environment | Result/counts/duration | Evidence |
 | --- | --- | --- | --- | --- |
-| O-01 to O-04, R-01 | The `python tools/check.py verify` command in the plan, with `PLAYWRIGHT_BROWSERS_PATH` pointing at links to the container's Chromium | Working tree committed as the branch head, Linux | PASS: 79 passed, 0 failed, 0 skipped, 53.2 s; all eight syntax checks pass | `.test-runs/20261215T072914013Z-1335-856be403/result.json` |
-| R-01, pages with their own browser fixtures | `python -m pytest tests/test_flow_excel_ui.py tests/test_auditor_browser.py tests/test_flow_list_browser.py` with a short temporary folder | The same tree | PASS: 12 passed, 2 deprecation warnings, 59.4 s. Through the verifier these cannot start the browser in this container (its temporary folder makes a socket path longer than the browser accepts); CI runs them normally | Console output |
+| O-01 to O-04, O-07, R-01 | The `python tools/check.py verify` command in the plan, with `PLAYWRIGHT_BROWSERS_PATH` pointing at links to the container's Chromium | Working tree committed as the branch head, Linux | PASS: 80 passed, 0 failed, 0 skipped, 52.6 s; all eight syntax checks pass | `.test-runs/20261215T073459898Z-7601-dd0814a3/result.json` |
+| O-01 to O-04, R-01, first head | The same command | `0b2f8c2` | PASS: 79 passed, 0 failed, 53.2 s | `.test-runs/20261215T072914013Z-1335-856be403/result.json` |
+| R-01, pages with their own browser fixtures | `python -m pytest tests/test_flow_excel_ui.py tests/test_auditor_browser.py tests/test_flow_list_browser.py` with a short temporary folder | `0b2f8c2` | PASS: 12 passed, 2 deprecation warnings, 59.4 s. Through the verifier these cannot start the browser in this container (its temporary folder makes a socket path longer than the browser accepts); CI runs them normally | Console output |
 | O-05, O-06, R-01 | `for f in tests/*.mjs; do node "$f"; done` | The same tree, Node 22.23 | PASS: 34 of 35 files. `tests/test_gemini_extension.mjs` stops on a missing `pg` package in this container and does the same on unchanged `main` | Console output |
-| U-01 | Playwright script (outside the repository) against `uvicorn` on `127.0.0.1` with a scratch database of three fictional users, their Flows, runs, tables and views with recorded dependencies; issues come from the real checks | The same application files, Chromium, 1440 × 1000 and 1000 × 900 | PASS: 36 of 36 checks, no script errors | Console output; screenshots outside the repository |
+| U-01 | Playwright script (outside the repository) against `uvicorn` on `127.0.0.1` with a scratch database of three fictional users, their Flows, runs, tables and views with recorded dependencies; issues come from the real checks | The application files of `0b2f8c2`, Chromium, 1440 × 1000 and 1000 × 900 | PASS: 36 of 36 checks, no script errors | Console output; screenshots outside the repository |
 
 ## Unperformed or blocked in-scope checks
 
@@ -72,12 +76,19 @@ and views.
 
 ## Findings, limitations and retests
 
+- Automated review of the first head found two real gaps in who owns a
+  relation, both fixed with O-07: a table loaded by Flows of several owners
+  got only one of them, and a materialized view that reads a table through a
+  plain view got none, because plain views were left out of the dependency
+  walk. Every Flow that loads a table now counts, and every scanned relation
+  takes part in the walk; only tables and materialized views are listed.
+
 - `tests/test_flow_validation.py::test_the_list_is_newest_run_first_with_counts_and_can_be_narrowed_to_one_owner`
   asserted that the counts under an owner filter were everyone's. That is the
   behaviour this change replaces on purpose, so the assertion now states the
   new rule (the counts are the shown owner's) and is extended to the menu count
   and to a malformed owner on both endpoints. Nothing else in the suite was
-  changed; three tests were added to `tests/test_data_overview.py`.
+  changed; four tests were added to `tests/test_data_overview.py`.
 - The fixture of `tests/test_users_browser.py` answers `/api/overview`; its
   answer gained the new `people` list.
 - The choice is kept per browser tab on purpose, so the dashboard "defaults to
