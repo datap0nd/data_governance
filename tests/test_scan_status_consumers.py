@@ -20,19 +20,23 @@ def test_scheduled_scan_keeps_probe_inside_scan_lifecycle(monkeypatch):
     temp_dir = _fresh_database(monkeypatch)
     submitted = []
     try:
+        stop_result = {"scanner": {"generation": 17}}
+        monkeypatch.setattr(
+            scanner, "stop_scanner_work", lambda *args, **kwargs: stop_result
+        )
         monkeypatch.setattr(
             scanner,
             "_submit_job",
             lambda job_id, worker, *args: submitted.append((job_id, worker, args)),
         )
 
-        result = main._scheduled_scan(cancel_generation=17, stop_existing=False)
+        result = main._start_overall_refresh()
 
         assert result["accepted"] is True
-        assert result["job"]["trigger_source"] == "scheduled_scan"
-        assert result["job"]["context"] == {"includes_pbi_sync": False}
-        assert submitted[0][1] is scanner._execute_scan_only_job
-        assert submitted[0][2] == (17,)
+        assert result["job"]["trigger_source"] == "scheduled"
+        assert result["job"]["context"] == {}
+        assert submitted[0][1] is scanner._execute_full_scan_job
+        assert submitted[0][2] == (17, stop_result)
     finally:
         temp_dir.cleanup()
 
@@ -47,8 +51,8 @@ def test_scheduled_scan_reuses_global_lane_instead_of_overlapping(monkeypatch):
             lambda job_id, worker, *args: submitted.append((job_id, worker, args)),
         )
 
-        first = main._scheduled_scan(cancel_generation=18, stop_existing=False)
-        second = main._scheduled_scan(cancel_generation=19, stop_existing=False)
+        first = main._start_overall_refresh()
+        second = main._start_overall_refresh()
 
         assert first["accepted"] is True
         assert second["accepted"] is False
@@ -98,7 +102,7 @@ def test_manual_scan_keeps_probe_inside_scan_lifecycle(monkeypatch):
         monkeypatch.setattr(scanner, "_require_scan_access", lambda request: None)
         monkeypatch.setattr(
             scanner,
-            "stop_pbi_sync_processes",
+            "stop_scanner_work",
             lambda *args, **kwargs: {"scanner": {"generation": 31}},
         )
         monkeypatch.setattr(
@@ -127,7 +131,7 @@ def test_manual_scan_redacts_unexpected_error(monkeypatch):
             lambda **kwargs: (_ for _ in ()).throw(RuntimeError("password=api-secret")),
         )
 
-        scanner._execute_scan_only_job(job_id, 32)
+        scanner._execute_full_scan_job(job_id, 32)
         result = jobs.get_job(job_id)
 
         assert result["status"] == "failed"

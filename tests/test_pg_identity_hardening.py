@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -14,8 +13,8 @@ import app.database as database
 from app.database import get_db, init_db
 from app.routers import materialized_views
 from app.scanner import pg_deps, prober, runner
-from app.scanner.tmdl_parser import ParsedTable, SourceInfo, _parse_m_expression
-from app.scanner.walker import DiscoveredReport
+from app.scanner.report_source_identities import reconcile_report_postgres_identities
+from app.scanner.tmdl_parser import SourceInfo, _parse_m_expression, resolve_parameters
 from app.source_identity import (
     exact_identity_rows,
     normalize_server,
@@ -484,13 +483,11 @@ def test_pg_scan_rolls_back_when_a_tracked_mv_identity_is_ambiguous(
         assert [tuple(row) for row in edges] == [(1, 3)]
 
 
-def _stub_runner_followups(monkeypatch, reports=None) -> None:
-    from app import usage
+def _stub_runner_followups(monkeypatch) -> None:
     from app.routers import documentation, schedules
     from app.scanner import pg_cron
 
     monkeypatch.setattr(runner, "_backup_db", lambda: None)
-    monkeypatch.setattr(runner, "walk_reports_root", lambda _root: reports or [])
     monkeypatch.setattr(
         pg_deps,
         "scan_pg_dependencies",
@@ -501,11 +498,6 @@ def _stub_runner_followups(monkeypatch, reports=None) -> None:
         },
     )
     monkeypatch.setattr(pg_cron, "scan_pg_cron", lambda: {"status": "completed"})
-    monkeypatch.setattr(
-        usage,
-        "sync_usage_from_csv_if_configured",
-        lambda _db: {"status": "not_requested"},
-    )
     monkeypatch.setattr(
         schedules,
         "run_schedule_discrepancy_scan",
@@ -518,6 +510,68 @@ def _stub_runner_followups(monkeypatch, reports=None) -> None:
     )
 
 
+# The full scan no longer reads report files: that step went with Power BI. What
+# it stored - a report table, its M expression and the source the parser named
+# for it - is still read by the report identity repair of the PostgreSQL lineage
+# scan (app.scanner.report_source_identities), which is where an expression is
+# now turned into a physical identity or refused. The tests below keep their
+# parser checks and seat the stored rows on that repair.
+
+
+def _stored_report_table(
+    db,
+    name: str,
+    expression: str,
+    *,
+    source_id: int | None,
+    table_name: str = "Model",
+) -> int:
+    """One report table with its M expression and source link; returns the report id."""
+    report = db.execute("SELECT id FROM reports WHERE name=?", (name,)).fetchone()
+    report_id = (
+        report["id"]
+        if report
+        else db.execute(
+            "INSERT INTO reports(name, archived) VALUES (?, 0)", (name,)
+        ).lastrowid
+    )
+    db.execute(
+        """INSERT INTO report_tables
+               (report_id, table_name, source_id, source_expression)
+           VALUES (?, ?, ?, ?)""",
+        (report_id, table_name, source_id, expression),
+    )
+    return int(report_id)
+
+
+def _repair_report(name: str, expression: str, *, table_name: str = "Model") -> dict:
+    """Repair one report table linked to the source the parser names for it.
+
+    The source carries the parser's name and connection text for the
+    expression and no physical identity yet.
+    """
+    parsed = _parse_m_expression(expression)
+    with get_db() as db:
+        source_id = db.execute(
+            """INSERT INTO sources
+                   (name, type, connection_info, source_query, discovered_by,
+                    archived, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 'scan', 0, ?, ?)""",
+            (
+                parsed.display_name,
+                parsed.source_type,
+                parsed.connection_info,
+                expression,
+                NOW,
+                NOW,
+            ),
+        ).lastrowid
+        report_id = _stored_report_table(
+            db, name, expression, source_id=source_id, table_name=table_name
+        )
+    return reconcile_report_postgres_identities(report_id)
+
+
 def test_full_scan_reparses_quoted_native_query_and_remaps_generic_report_source(
     identity_db, monkeypatch
 ):
@@ -528,35 +582,26 @@ def test_full_scan_reparses_quoted_native_query_and_remaps_generic_report_source
     )
     parsed = _parse_m_expression(expression)
     assert parsed.sql_table == "bi_reporting.inflow_outflow_mv"
-    report = DiscoveredReport(
-        name="Inflow outflow",
-        tmdl_path="C:/Inflow outflow",
-        tables=[
-            ParsedTable(
-                table_name="Model",
-                m_expression=expression,
-                source=parsed,
-            )
-        ],
+    other_expression = (
+        'let Source = PostgreSQL.Database("db.internal", "warehouse"), '
+        'Rows = Source{[Schema="bi_reporting", Item="stock_mv"]}[Data] in Rows'
     )
-    _stub_runner_followups(monkeypatch, [report])
-    monkeypatch.setattr(runner, "PGHOST", "db.internal")
-    monkeypatch.setattr(runner, "PGDATABASE", "warehouse")
 
     with get_db() as db:
         # This represents the pre-fix parse: the report was attached to a
         # generic PostgreSQL connection with no physical relation identity.
+        # One connection served every relation read through it, so a second
+        # table of the report shares the source.
         _source(db, 1, "unresolved_pg_query_legacy")
         db.execute(
             "INSERT INTO reports(id, name, archived) VALUES (1, 'Inflow outflow', 0)"
         )
-        db.execute(
-            """INSERT INTO report_tables
-                   (report_id, table_name, source_id, source_expression)
-               VALUES (1, 'Model', 1, 'legacy truncated query')"""
+        _stored_report_table(db, "Inflow outflow", expression, source_id=1)
+        _stored_report_table(
+            db, "Inflow outflow", other_expression, table_name="Stock", source_id=1
         )
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = reconcile_report_postgres_identities(1)
 
     assert result["status"] == "completed"
     with get_db() as db:
@@ -583,7 +628,7 @@ def test_full_scan_reparses_quoted_native_query_and_remaps_generic_report_source
         "bi_reporting",
         "inflow_outflow_mv",
     )
-    # A full scan safely remaps this report table; it does not need to delete
+    # The repair safely remaps this report table; it does not need to delete
     # the old generic source to repair current lineage.
     assert old_source is not None
 
@@ -601,22 +646,11 @@ def test_full_scan_never_assumes_public_for_unqualified_native_postgres_sql(
     assert parsed.sql_table == "inflow_outflow_mv"
     assert parsed.postgres_relation_exact is False
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Search path report",
-        tmdl_path="C:/Search path report",
-        tables=[
-            ParsedTable(
-                table_name="Model",
-                m_expression=expression,
-                source=parsed,
-            )
-        ],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Search path report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, s.connection_info, spi.source_id,
@@ -646,22 +680,11 @@ def test_full_scan_never_assumes_public_for_unqualified_postgres_navigation(
     assert parsed.sql_query is None
     assert parsed.postgres_relation_exact is False
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Bare navigation report",
-        tmdl_path="C:/Bare navigation report",
-        tables=[
-            ParsedTable(
-                table_name="Model",
-                m_expression=expression,
-                source=parsed,
-            )
-        ],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Bare navigation report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -689,16 +712,11 @@ def test_full_scan_never_chooses_one_of_multiple_native_postgres_queries(
     assert parsed.postgres_single_native_query is False
     assert parsed.postgres_identity_is_exact is False
     assert parsed.sql_table is None
-    report = DiscoveredReport(
-        name="Branched native report",
-        tmdl_path="C:/Branched native report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Branched native report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -727,16 +745,11 @@ def test_full_scan_never_uses_navigation_fallback_for_dynamic_connector_query(
     assert parsed.sql_table is None
     assert parsed.postgres_native_query_exact is False
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Dynamic connector query report",
-        tmdl_path="C:/Dynamic connector query report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Dynamic connector query report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -764,14 +777,8 @@ def test_full_scan_reads_query_after_another_connector_option(
     assert parsed.sql_query == "SELECT * FROM sales.orders"
     assert parsed.sql_table == "sales.orders"
     assert parsed.postgres_identity_is_exact is True
-    report = DiscoveredReport(
-        name="Multi-option query report",
-        tmdl_path="C:/Multi-option query report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Multi-option query report", expression)
 
     assert result["status"] == "completed"
     with get_db() as db:
@@ -795,14 +802,8 @@ def test_full_scan_ignores_commented_navigation_target(identity_db, monkeypatch)
     parsed = _parse_m_expression(expression)
     assert parsed.sql_table == "sales.orders"
     assert parsed.postgres_identity_is_exact is True
-    report = DiscoveredReport(
-        name="Commented navigation report",
-        tmdl_path="C:/Commented navigation report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Commented navigation report", expression)
 
     assert result["status"] == "completed"
     with get_db() as db:
@@ -829,16 +830,11 @@ def test_full_scan_leaves_conditional_navigation_targets_unresolved(
     parsed = _parse_m_expression(expression)
     assert parsed.sql_table is None
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Conditional navigation report",
-        tmdl_path="C:/Conditional navigation report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Conditional navigation report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -865,16 +861,11 @@ def test_full_scan_leaves_dynamic_navigation_branch_unresolved(
     parsed = _parse_m_expression(expression)
     assert parsed.sql_table is None
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Dynamic navigation branch report",
-        tmdl_path="C:/Dynamic navigation branch report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Dynamic navigation branch report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -901,16 +892,11 @@ def test_full_scan_leaves_dynamic_navigation_key_unresolved(
     parsed = _parse_m_expression(expression)
     assert parsed.sql_table is None
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Dynamic navigation key report",
-        tmdl_path="C:/Dynamic navigation key report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Dynamic navigation key report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -937,14 +923,8 @@ def test_full_scan_ignores_commented_connector_when_selecting_postgres(
     parsed = _parse_m_expression(expression)
     assert parsed.source_type == "postgresql"
     assert parsed.postgres_identity_is_exact is True
-    report = DiscoveredReport(
-        name="Commented connector report",
-        tmdl_path="C:/Commented connector report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Commented connector report", expression)
 
     assert result["status"] == "completed"
     with get_db() as db:
@@ -970,16 +950,11 @@ def test_full_scan_never_treats_commented_plain_sql_as_live(identity_db, monkeyp
     assert parsed.sql_query is None
     assert parsed.sql_table is None
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Commented SQL report",
-        tmdl_path="C:/Commented SQL report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Commented SQL report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -1006,14 +981,8 @@ def test_full_scan_native_postgres_sql_wins_over_navigation_step(
     assert parsed.sql_query == "SELECT * FROM sales.orders"
     assert parsed.sql_table == "sales.orders"
     assert parsed.postgres_identity_is_exact is True
-    report = DiscoveredReport(
-        name="Mixed navigation report",
-        tmdl_path="C:/Mixed navigation report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Mixed navigation report", expression)
 
     assert result["status"] == "completed"
     with get_db() as db:
@@ -1041,16 +1010,11 @@ def test_full_scan_leaves_conditional_native_and_navigation_unresolved(
     assert parsed.postgres_native_query_exact is False
     assert parsed.sql_table is None
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Mixed query mechanism report",
-        tmdl_path="C:/Mixed query mechanism report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Mixed query mechanism report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -1077,16 +1041,11 @@ def test_full_scan_leaves_assigned_conditional_query_mechanisms_unresolved(
     parsed = _parse_m_expression(expression)
     assert parsed.postgres_native_query_exact is False
     assert parsed.sql_table is None
-    report = DiscoveredReport(
-        name="Assigned mixed mechanism report",
-        tmdl_path="C:/Assigned mixed mechanism report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Assigned mixed mechanism report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -1113,16 +1072,11 @@ def test_full_scan_leaves_try_fallback_query_mechanisms_unresolved(
     parsed = _parse_m_expression(expression)
     assert parsed.postgres_native_query_exact is False
     assert parsed.sql_table is None
-    report = DiscoveredReport(
-        name="Try fallback mechanism report",
-        tmdl_path="C:/Try fallback mechanism report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Try fallback mechanism report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -1149,16 +1103,11 @@ def test_full_scan_leaves_try_catch_query_mechanisms_unresolved(
     parsed = _parse_m_expression(expression)
     assert parsed.postgres_native_query_exact is False
     assert parsed.sql_table is None
-    report = DiscoveredReport(
-        name="Try catch mechanism report",
-        tmdl_path="C:/Try catch mechanism report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Try catch mechanism report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -1185,14 +1134,8 @@ def test_full_scan_ignores_query_decoys_outside_connector_options(
     parsed = _parse_m_expression(expression)
     assert parsed.sql_query is None
     assert parsed.sql_table == "sales.orders"
-    report = DiscoveredReport(
-        name="Comment decoy report",
-        tmdl_path="C:/Comment decoy report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Comment decoy report", expression)
 
     assert result["status"] == "completed"
     with get_db() as db:
@@ -1206,11 +1149,11 @@ def test_full_scan_ignores_query_decoys_outside_connector_options(
     assert tuple(identity) == ("sales", "orders")
 
 
-@pytest.mark.parametrize("resolve_parameters", [False, True])
+@pytest.mark.parametrize("with_parameters", [False, True])
 def test_full_scan_never_persists_unresolved_postgres_parameters_as_identity(
     identity_db,
     monkeypatch,
-    resolve_parameters,
+    with_parameters,
 ):
     expression = (
         "let Source = PostgreSQL.Database(ServerParameter, DatabaseParameter), "
@@ -1218,30 +1161,23 @@ def test_full_scan_never_persists_unresolved_postgres_parameters_as_identity(
     )
     parsed = _parse_m_expression(expression)
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Parameterized report",
-        tmdl_path="C:/Parameterized report",
-        expressions=(
+    if with_parameters:
+        # The report's own parameter values make the parsed source exact.
+        resolve_parameters(
+            parsed,
             {
                 "ServerParameter": "db.internal",
                 "DatabaseParameter": "warehouse",
-            }
-            if resolve_parameters
-            else {}
-        ),
-        tables=[
-            ParsedTable(
-                table_name="Orders",
-                m_expression=expression,
-                source=parsed,
-            )
-        ],
-    )
-    _stub_runner_followups(monkeypatch, [report])
+            },
+        )
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    # The stored expression still names the parameters either way, and that
+    # expression is all the repair reads.
 
-    assert result["status"] == "completed"
+    result = _repair_report("Parameterized report", expression, table_name="Orders")
+
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, s.connection_info, spi.server_name,
@@ -1253,23 +1189,18 @@ def test_full_scan_never_persists_unresolved_postgres_parameters_as_identity(
                 WHERE r.name='Parameterized report'"""
         ).fetchone()
 
-    if resolve_parameters:
+    if with_parameters:
         assert parsed.postgres_identity_is_exact is True
-        assert tuple(row) == (
+        assert (parsed.display_name, parsed.connection_info) == (
             "sales.orders",
             "db.internal/warehouse/sales.orders",
-            "db.internal",
-            "warehouse",
-            "sales",
-            "orders",
         )
-    else:
-        assert row["name"].startswith("unresolved_pg_query_")
-        assert row["connection_info"].startswith("unresolved/")
-        assert row["server_name"] is None
-        assert row["database_name"] is None
-        assert row["schema_name"] is None
-        assert row["relation_name"] is None
+    assert row["name"].startswith("unresolved_pg_query_")
+    assert row["connection_info"].startswith("unresolved/")
+    assert row["server_name"] is None
+    assert row["database_name"] is None
+    assert row["schema_name"] is None
+    assert row["relation_name"] is None
 
 
 @pytest.mark.parametrize(
@@ -1302,23 +1233,15 @@ def test_full_scan_never_chooses_one_branch_of_conditional_postgres_connection(
 ):
     parsed = _parse_m_expression(expression)
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Conditional endpoint report",
-        tmdl_path="C:/Conditional endpoint report",
-        expressions=parameters,
-        tables=[
-            ParsedTable(
-                table_name="Orders",
-                m_expression=expression,
-                source=parsed,
-            )
-        ],
+    # The report's own parameter values never pick a branch either.
+    assert resolve_parameters(parsed, parameters).postgres_identity_is_exact is False
+
+    result = _repair_report(
+        "Conditional endpoint report", expression, table_name="Orders"
     )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
-
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -1336,8 +1259,6 @@ def test_runner_legacy_cleanup_preserves_identified_database_sources(
     identity_db, monkeypatch
 ):
     _stub_runner_followups(monkeypatch)
-    monkeypatch.setattr(runner, "PGHOST", "db.internal")
-    monkeypatch.setattr(runner, "PGDATABASE", "warehouse")
 
     expected_names = {
         1: "warehouse.sales.orders",
@@ -1379,7 +1300,7 @@ def test_runner_legacy_cleanup_preserves_identified_database_sources(
                VALUES (1, 'Inventory', 6)"""
         )
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = runner.run_scan(run_followup_probe=False)
 
     assert result["status"] == "completed"
     with get_db() as db:
@@ -1426,24 +1347,14 @@ def test_postgres_connection_key_preserves_identifiers_and_normalizes_only_host(
     assert '"Sales"."Orders"' in first.connection_key
 
 
-def _pg_report(name: str, database_name: str) -> DiscoveredReport:
-    source = SourceInfo(
-        source_type="postgresql",
-        server="db.internal",
-        database=database_name,
-        sql_table="sales.orders",
-        raw_expression=f"PostgreSQL.Database db.internal {database_name}",
+def _pg_report(db, name: str, database_name: str, *, source_id: int | None) -> int:
+    """A stored report whose Orders table reads sales.orders in one database."""
+    expression = (
+        f'let Source = PostgreSQL.Database("db.internal", "{database_name}"), '
+        'Rows = Source{[Schema="sales", Item="orders"]}[Data] in Rows'
     )
-    return DiscoveredReport(
-        name=name,
-        tmdl_path=f"C:/{name}",
-        tables=[
-            ParsedTable(
-                table_name="Orders",
-                m_expression=source.raw_expression,
-                source=source,
-            )
-        ],
+    return _stored_report_table(
+        db, name, expression, table_name="Orders", source_id=source_id
     )
 
 
@@ -1451,8 +1362,7 @@ def test_full_scan_metadata_refresh_preserves_mv_kind_when_catalog_fails(
     identity_db,
     monkeypatch,
 ):
-    reports = [_pg_report("MV report", "warehouse")]
-    _stub_runner_followups(monkeypatch, reports)
+    _stub_runner_followups(monkeypatch)
     monkeypatch.setattr(
         pg_deps,
         "scan_pg_dependencies",
@@ -1482,9 +1392,14 @@ def test_full_scan_metadata_refresh_preserves_mv_kind_when_catalog_fails(
                VALUES (1, 2, 'pg_matviews', ?)""",
             (NOW,),
         )
+        report_id = _pg_report(db, "MV report", "warehouse", source_id=1)
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    # The report's metadata is refreshed by the identity repair, which records
+    # a relation it claims as a table; the view it already knows stays a view.
+    repair = reconcile_report_postgres_identities(report_id)
+    result = runner.run_scan(run_followup_probe=False)
 
+    assert (repair["status"], repair["confirmed"]) == ("completed", 1)
     assert result["components"]["postgres_dependencies"]["status"] == "failed"
     with get_db() as db:
         kind = db.execute(
@@ -1502,24 +1417,20 @@ def test_full_scan_metadata_refresh_preserves_mv_kind_when_catalog_fails(
 def test_tmdl_scan_does_not_claim_unidentified_same_display_source(
     identity_db, monkeypatch
 ):
-    reports = [
-        _pg_report("Warehouse report", "warehouse"),
-        _pg_report("Staging report", "staging"),
-    ]
-    _stub_runner_followups(monkeypatch, reports)
-    monkeypatch.setattr(runner, "PGHOST", "db.internal")
-    monkeypatch.setattr(runner, "PGDATABASE", "warehouse")
-
     with get_db() as db:
         _source(db, 1, "sales.orders")
+        report_ids = [
+            _pg_report(db, "Warehouse report", "warehouse", source_id=None),
+            _pg_report(db, "Staging report", "staging", source_id=None),
+        ]
 
-    first = runner.run_scan("unused", run_followup_probe=False)
-    second = runner.run_scan("unused", run_followup_probe=False)
+    first = [reconcile_report_postgres_identities(report_id) for report_id in report_ids]
+    second = [reconcile_report_postgres_identities(report_id) for report_id in report_ids]
 
-    assert first["status"] == "completed"
-    assert first["new_sources"] == 2
-    assert second["status"] == "completed"
-    assert second["new_sources"] == 0
+    assert [item["status"] for item in first] == ["completed", "completed"]
+    assert sum(item["created"] for item in first) == 2
+    assert [item["status"] for item in second] == ["completed", "completed"]
+    assert sum(item["created"] for item in second) == 0
     with get_db() as db:
         legacy_identity = db.execute(
             "SELECT 1 FROM source_postgres_identities WHERE source_id=1"
@@ -1554,46 +1465,6 @@ def test_tmdl_scan_does_not_claim_unidentified_same_display_source(
     assert source_count == 3
 
 
-def test_tmdl_scan_uses_lowest_source_for_ambiguous_exact_identity(
-    identity_db, monkeypatch
-):
-    # Two active rows for one relation are the same physical table. Aborting
-    # here made every later scan fail once an install reached this state, so
-    # the scan now picks the lowest id, says so in its log, and carries on.
-    reports = [_pg_report("Warehouse report", "warehouse")]
-    _stub_runner_followups(monkeypatch, reports)
-
-    with get_db() as db:
-        _source(db, 1, "Orders one")
-        _source(db, 2, "Orders two")
-        for source_id in (1, 2):
-            _identity(db, source_id, database_name="warehouse")
-
-    result = runner.run_scan("unused", run_followup_probe=False)
-
-    assert result["status"] == "completed"
-    assert "error" not in result
-    assert result["components"]["core"]["status"] == "completed"
-    assert "error" not in result["components"]["core"]
-    with get_db() as db:
-        assert db.execute("SELECT COUNT(*) FROM reports").fetchone()[0] == 1
-        assert db.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 2
-        linked = db.execute("SELECT source_id FROM report_tables").fetchall()
-        scan = db.execute(
-            "SELECT status, components_json, log FROM scan_runs WHERE id=?",
-            (result["scan_id"],),
-        ).fetchone()
-    persisted_components = json.loads(scan["components_json"])
-    assert [int(row["source_id"]) for row in linked] == [1]
-    assert scan["status"] == "completed"
-    assert (
-        "WARNING: Ambiguous PostgreSQL identity for warehouse.sales.orders: "
-        "sources 1, 2; using source 1"
-    ) in scan["log"]
-    assert persisted_components["core"]["status"] == "completed"
-    assert "error" not in persisted_components["core"]
-
-
 @pytest.mark.parametrize(
     "expression",
     [
@@ -1619,16 +1490,11 @@ def test_full_scan_leaves_postgres_or_local_output_unresolved(
     parsed = _parse_m_expression(expression)
     assert parsed.postgres_conditional_output_exact is False
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Postgres or local report",
-        tmdl_path="C:/Postgres or local report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Postgres or local report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -1656,14 +1522,8 @@ def test_full_scan_keeps_lineage_for_conditional_row_transform(
     assert parsed.sql_table == "sales.orders"
     assert parsed.postgres_conditional_output_exact is True
     assert parsed.postgres_identity_is_exact is True
-    report = DiscoveredReport(
-        name="Conditional column report",
-        tmdl_path="C:/Conditional column report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Conditional column report", expression)
 
     assert result["status"] == "completed"
     with get_db() as db:
@@ -1690,16 +1550,11 @@ def test_full_scan_leaves_wrapped_postgres_or_local_conditional_unresolved(
     parsed = _parse_m_expression(expression)
     assert parsed.postgres_conditional_output_exact is False
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Wrapped conditional report",
-        tmdl_path="C:/Wrapped conditional report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Wrapped conditional report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -1727,16 +1582,11 @@ def test_full_scan_leaves_invoked_table_lambda_conditional_unresolved(
     parsed = _parse_m_expression(expression)
     assert parsed.postgres_conditional_output_exact is False
     assert parsed.postgres_identity_is_exact is False
-    report = DiscoveredReport(
-        name="Invoked table lambda report",
-        tmdl_path="C:/Invoked table lambda report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Invoked table lambda report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id
@@ -1764,16 +1614,11 @@ def test_full_scan_leaves_conditional_table_input_unresolved(
     )
     parsed = _parse_m_expression(expression)
     assert parsed.postgres_conditional_output_exact is False
-    report = DiscoveredReport(
-        name="Conditional table input report",
-        tmdl_path="C:/Conditional table input report",
-        tables=[ParsedTable(table_name="Model", m_expression=expression, source=parsed)],
-    )
-    _stub_runner_followups(monkeypatch, [report])
 
-    result = runner.run_scan("unused", run_followup_probe=False)
+    result = _repair_report("Conditional table input report", expression)
 
-    assert result["status"] == "completed"
+    assert result["status"] == "completed_with_warnings"
+    assert result["unresolved"] == 1
     with get_db() as db:
         row = db.execute(
             """SELECT s.name, spi.source_id

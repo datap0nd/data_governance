@@ -329,7 +329,7 @@ def test_users_load_failure_empty_directory_and_navigation(users_browser):
     assert page.locator('nav a[data-page="bestpractices"]').count() == 0
     page.evaluate("navigate('create')")
     expect(page.get_by_role("heading", name="Create Artifacts", exact=True)).to_be_visible()
-    for label in ["Report", "Data Source", "Upstream System"]:
+    for label in ["Data Source", "Upstream System"]:
         expect(page.get_by_role("button", name=label, exact=True)).to_be_visible()
     expect(page.locator('.create-tab, #people-name-input')).to_have_count(0)
     page.evaluate("navigate('dataquality')")
@@ -339,8 +339,8 @@ def test_users_load_failure_empty_directory_and_navigation(users_browser):
     expect(page.get_by_role("heading", name="Users", exact=True)).to_be_visible()
     # Old checker links fall back through the existing unknown-route behavior.
     page.goto(base + "?legacy=checker#bestpractices")
-    expect(page.locator('.stat-label').filter(has_text="Active Alerts")).to_be_visible()
-    expect(page.locator('#dashboard-alerts')).to_be_visible()
+    expect(page.locator('#ov-tiles')).to_be_visible()
+    expect(page.locator('#ov-objects')).to_be_visible()
     assert not any("best-practices" in path for _method, path in state["calls"])
 
 

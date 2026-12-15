@@ -26,8 +26,8 @@ vm.runInContext(
 
 assert.deepEqual(
     Array.from(context.lineageCols, col => col.key),
-    ["upstreams", "flows", "mv_upstream", "sources", "tables", "visuals"],
-    "Pipeline columns must run from upstream producers on the left to report visuals on the right",
+    ["upstreams", "flows", "mv_upstream", "sources"],
+    "Pipeline columns must run from upstream producers on the left to the sources a report reads on the right",
 );
 
 const orderedColumns = context.buildColumnDefs(
@@ -39,36 +39,37 @@ const orderedColumns = context.buildColumnDefs(
 );
 assert.deepEqual(
     Array.from(orderedColumns, col => col.key),
-    ["upstreams", "flows", "mv_upstream_2", "mv_upstream_1", "sources", "tables", "visuals"],
+    ["upstreams", "flows", "mv_upstream_2", "mv_upstream_1", "sources"],
     "Deep source dependencies must be placed before their consumers",
 );
 
 const defaults = context.getLineageCols();
-assert.equal(defaults.visuals, false, "Visuals must be hidden by default");
-assert.equal(defaults.tables, false, "Power BI tables must be hidden by default");
 assert.equal(defaults.sources, true, "Sources must remain visible by default");
 assert.equal(defaults.flows, true, "Flows must remain visible by default");
 
-context.setLineageCols({ ...defaults, visuals: true });
-assert.equal(context.getLineageCols().visuals, true, "A user's toggle choice must persist for the session");
+context.setLineageCols({ ...defaults, upstreams: false });
+assert.equal(context.getLineageCols().upstreams, false, "A user's toggle choice must persist for the session");
 assert.equal(stored.has("lineage_cols_v2"), true, "The new defaults must use a versioned preference key");
 
 const graphStart = source.indexOf("function _buildLinGraph");
 const graphEnd = source.indexOf("\n// Edge routing constants.", graphStart);
 assert.notEqual(graphStart, -1, "Pipeline graph builder must exist");
 assert.notEqual(graphEnd, -1, "Pipeline graph builder must end before edge routing");
+// The edge into the report is explained by where the relation was found.
+const evidenceStart = source.indexOf("function _lineageHtmlSourceEvidence");
+const evidenceEnd = source.indexOf("\nfunction ", evidenceStart + 1);
+assert.notEqual(evidenceStart, -1, "The report edge's evidence helper must exist");
 vm.runInContext(
-    `${source.slice(graphStart, graphEnd)}\nthis.window = {}; this.buildGraph = _buildLinGraph;`,
+    `${source.slice(evidenceStart, evidenceEnd)}\n${source.slice(graphStart, graphEnd)}\nthis.window = {}; this.buildGraph = _buildLinGraph;`,
     context,
 );
 vm.runInContext(`
     buildGraph(
         {
+            report: { name: "Orders report", kind: "html" },
             source_deps: [{ source_id: 10, depends_on_id: 11 }],
             flows: [{ id: 30, target_source_ids: [10] }],
         },
-        [{ id: "visual-1", fields: ["Model.Field"], page: "Overview" }],
-        new Map([["Model", [{ id: "field-Model.Field" }]]]),
         [{ name: "Model", source_id: 10 }],
         [{ id: 10, upstream_id: 20 }, { id: 11 }],
         [{ id: 20 }],
@@ -80,13 +81,12 @@ for (const expected of [
     "upstream-20->source-10",
     "flow-30->source-10",
     "source-11->source-10",
-    "source-10->table-Model",
-    "table-Model->page-Overview",
+    "source-10->html-report",
 ]) {
     assert.equal(edgeKeys.has(expected), true, `Pipeline edge must follow left-to-right data flow: ${expected}`);
 }
 
-for (const selector of ["lin-card-lbl", "lin-subrow-label"]) {
+for (const selector of ["lin-card-lbl"]) {
     const block = style.match(new RegExp(`\\.${selector}\\s*\\{([^}]*)\\}`))?.[1] || "";
     assert.match(block, /white-space:\s*normal/, `${selector} must allow wrapping`);
     assert.match(block, /overflow-wrap:\s*anywhere/, `${selector} must wrap unbroken names`);

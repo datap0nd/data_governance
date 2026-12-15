@@ -202,47 +202,6 @@ def test_new_commit_launches_setup_bridge_even_while_work_is_active(
     assert not main._AUTO_UPDATE_DRAIN_EVENT.is_set()
 
 
-def test_nonterminal_pipeline_stage_is_busy(update_env):
-    with database.get_db() as db:
-        report_id = db.execute(
-            "INSERT INTO reports(name) VALUES ('Updater pipeline')"
-        ).lastrowid
-        db.execute(
-            """INSERT INTO pipeline_runs
-                   (report_id, status, stage, plan_hash, plan_json)
-               VALUES (?, 'refreshing_powerbi', 'refreshing_powerbi', 'hash', '{}')""",
-            (report_id,),
-        )
-        active = main._active_update_work(db)
-
-    assert active["pipeline_runs"] == 1
-
-
-def test_deferred_pbi_retry_is_not_active_and_does_not_start_during_drain(
-    update_env, monkeypatch
-):
-    from app.scanner import pbi_sync
-
-    with database.get_db() as db:
-        db.execute(
-            """INSERT INTO pbi_sync_runs(sync_type, status, message)
-               VALUES ('refresh', 'pending', 'Waiting for desktop')"""
-        )
-        assert "pbi_sync_runs" not in main._active_update_work(db)
-
-    monkeypatch.setattr(
-        pbi_sync,
-        "retry_pending_pbi_sync",
-        lambda: pytest.fail("deferred Power BI sync started during drain"),
-    )
-    main._request_update_drain()
-
-    result = main._scheduled_pending_pbi_sync_retry()
-
-    assert result == {"status": "update_draining"}
-    assert main._AUTO_UPDATE_ACTIVE_STARTS == 0
-
-
 def test_scheduled_update_does_not_wait_for_a_tests_gate(update_env, monkeypatch):
     latest_calls = []
 
@@ -497,7 +456,6 @@ def test_lifespan_reconciles_and_drains_active_update_before_runtime_start(
         ),
     )
     monkeypatch.setattr(jobs, "recover_interrupted_jobs", lambda: 0)
-    monkeypatch.setattr(main, "_recover_startup_pbi_syncs", lambda: 0)
     monkeypatch.setattr(main, "_recover_startup_scan_runs", lambda: 0)
     monkeypatch.setattr(
         main,
@@ -515,12 +473,10 @@ def test_lifespan_reconciles_and_drains_active_update_before_runtime_start(
     )
     monkeypatch.setattr(main, "_scheduler", Scheduler())
     monkeypatch.setattr(main.flows, "ensure_local_worker", lambda: calls.append("worker_start"))
-    monkeypatch.setattr(main.pipelines, "pipeline_tick", lambda: calls.append("pipeline_tick"))
     monkeypatch.setattr(operations_agent, "recover_and_start", lambda: 0)
     monkeypatch.setattr(main, "_scheduled_alert_ai_enrichment", lambda: None)
     monkeypatch.setattr(main.scanner, "shutdown_scanner_executor", lambda: None)
     monkeypatch.setattr(operations_agent, "shutdown_executor", lambda: None)
-    monkeypatch.setattr(main.pipelines, "shutdown_pipeline_executor", lambda: None)
     catch_ups = _record_flow_catch_up(monkeypatch)
 
     async def run_lifespan():
@@ -564,17 +520,14 @@ def test_lifespan_keeps_web_available_when_optional_startup_repairs_fail(
         ),
     )
     monkeypatch.setattr(jobs, "recover_interrupted_jobs", fail("scanner recovery"))
-    monkeypatch.setattr(main, "_recover_startup_pbi_syncs", fail("pbi recovery"))
     monkeypatch.setattr(main, "_recover_startup_scan_runs", fail("scan recovery"))
     monkeypatch.setattr(main, "_reconcile_startup_flow_targets", fail("flow targets"))
     monkeypatch.setattr(main, "_configure_scheduler_jobs", fail("scheduler config"))
     monkeypatch.setattr(main.flows, "ensure_local_worker", fail("worker"))
-    monkeypatch.setattr(main.pipelines, "pipeline_tick", fail("pipelines"))
     monkeypatch.setattr(operations_agent, "recover_and_start", fail("ai recovery"))
     monkeypatch.setattr(main, "_scheduled_alert_ai_enrichment", fail("alert ai"))
     monkeypatch.setattr(main.scanner, "shutdown_scanner_executor", lambda: None)
     monkeypatch.setattr(operations_agent, "shutdown_executor", lambda: None)
-    monkeypatch.setattr(main.pipelines, "shutdown_pipeline_executor", lambda: None)
     catch_ups = _record_flow_catch_up(monkeypatch)
 
     async def run_lifespan():
@@ -622,17 +575,14 @@ def test_lifespan_opens_web_before_flow_files_are_refreshed(update_env, monkeypa
         ),
     )
     monkeypatch.setattr(jobs, "recover_interrupted_jobs", lambda: 0)
-    monkeypatch.setattr(main, "_recover_startup_pbi_syncs", lambda: 0)
     monkeypatch.setattr(main, "_recover_startup_scan_runs", lambda: 0)
     monkeypatch.setattr(main, "_reconcile_startup_flow_targets", startup_commit)
     monkeypatch.setattr(main, "_configure_scheduler_jobs", lambda: None)
     monkeypatch.setattr(main.flows, "ensure_local_worker", lambda: None)
-    monkeypatch.setattr(main.pipelines, "pipeline_tick", lambda: None)
     monkeypatch.setattr(operations_agent, "recover_and_start", lambda: 0)
     monkeypatch.setattr(main, "_scheduled_alert_ai_enrichment", lambda: None)
     monkeypatch.setattr(main.scanner, "shutdown_scanner_executor", lambda: None)
     monkeypatch.setattr(operations_agent, "shutdown_executor", lambda: None)
-    monkeypatch.setattr(main.pipelines, "shutdown_pipeline_executor", lambda: None)
     catch_ups = _record_flow_catch_up(monkeypatch)
 
     async def run_lifespan():

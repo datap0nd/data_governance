@@ -79,10 +79,5 @@ assert.match(
     /apiPost\("\/api\/scanner\/jobs\/full-scan"\)/,
     "The manual scan must start a durable background job instead of holding one request open",
 );
-assert.match(
-    source,
-    /_scanRunStatusHtml\(scan\).*scan\.reports_scanned/s,
-    "The Dashboard last-scan card must expose the warning status",
-);
 
 console.log("scan status display tests passed");

@@ -96,8 +96,8 @@ class LineageDepthTests(unittest.TestCase):
     def _seed_report_graph(self, source_ids, edges):
         with get_db() as db:
             db.execute(
-                """INSERT INTO reports (id, name, owner, archived)
-                   VALUES (1, 'Deep Lineage Report', 'Report Owner', 0)"""
+                """INSERT INTO reports (id, name, owner, archived, report_kind)
+                   VALUES (1, 'Deep Lineage Report', 'Report Owner', 0, 'html')"""
             )
             for source_id in source_ids:
                 source_type = "excel" if source_id == max(source_ids) else "postgresql"
@@ -117,18 +117,6 @@ class LineageDepthTests(unittest.TestCase):
                    (report_id, table_name, source_id, source_expression)
                    VALUES (1, 'ReportTable', ?, 'source expression')""",
                 (source_ids[0],),
-            )
-            db.execute(
-                "INSERT INTO report_pages (id, report_id, page_name, page_ordinal) VALUES (100, 1, 'Overview', 0)"
-            )
-            db.execute(
-                """INSERT INTO report_visuals
-                   (id, page_id, visual_id, visual_type, title)
-                   VALUES (200, 100, 'visual-1', 'table', 'Deep lineage visual')"""
-            )
-            db.execute(
-                """INSERT INTO visual_fields (visual_id, table_name, field_name)
-                   VALUES (200, 'ReportTable', 'Amount')"""
             )
             for source_id, depends_on_id in edges:
                 db.execute(
@@ -206,11 +194,6 @@ class LineageDepthTests(unittest.TestCase):
         self._seed_report_graph([10], [])
         with get_db() as db:
             db.execute(
-                """UPDATE reports
-                   SET pbi_dataset_id='33333333-3333-3333-3333-333333333333'
-                   WHERE id=1"""
-            )
-            db.execute(
                 """UPDATE sources
                    SET name='bi_reporting.asap_fota_output',
                        connection_info='warehouse/postgres/bi_reporting.asap_fota_output'
@@ -248,7 +231,6 @@ class LineageDepthTests(unittest.TestCase):
 
         result = get_lineage_diagram(1)
 
-        self.assertTrue(result["report"]["can_refresh"])
         self.assertEqual(len(result["flows"]), 1)
         self.assertEqual(result["flows"][0]["name"], "FOTA")
         self.assertEqual(result["flows"][0]["target_source_ids"], [10])

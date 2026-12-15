@@ -20,7 +20,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app import database, freshness, main, pipeline_insights_settings, settings, settings_registry as registry
-from app.routers import pipeline_insights, pipelines
+from app.routers import pipeline_insights
 from app.routers import scanner as scanner_router
 from app.scanner import runner
 
@@ -445,7 +445,6 @@ INSIGHTS = {
     "samples_scheduled": True, "explanations_scheduled": False, "weekday": "friday", "time": "09:30",
     "exclusions": [],
 }
-FULL_REFRESH = {"enabled": True, "report_allowlist": [7, "Orders"]}
 
 
 def _app_wide_settings():
@@ -454,7 +453,6 @@ def _app_wide_settings():
     return {
         "refresh": settings.get_overall_refresh_time()["time"],
         "insights": pipeline_insights_settings.get_pipeline_insights_settings().public_dict(),
-        "full_refresh": pipelines.pipeline_settings(),
         "events": events,
     }
 
@@ -473,8 +471,6 @@ def test_older_settings_routes_refuse_another_computer_and_change_nothing(app_db
          "Only the host PC can change the daily refresh time."),
         ("/api/pipeline-insights/settings", INSIGHTS,
          "Only the host PC can change the pipeline insights settings."),
-        ("/api/pipelines/settings", FULL_REFRESH,
-         "Only the host PC can change the full pipeline refresh settings."),
     ):
         response = colleague.put(route, json=body)
         assert response.status_code == 403, (route, response.text)
@@ -485,7 +481,6 @@ def test_older_settings_routes_refuse_another_computer_and_change_nothing(app_db
     # Everyone may still read what these routes change.
     assert colleague.get("/api/system/refresh-schedule").json()["refresh_time"] == "07:00"
     assert colleague.get("/api/pipeline-insights/settings").json()["weekday"] == before["insights"]["weekday"]
-    assert colleague.get("/api/pipelines/settings").json() == before["full_refresh"]
 
 
 def test_older_settings_routes_still_work_from_the_host_pc(app_db, monkeypatch):
@@ -495,14 +490,12 @@ def test_older_settings_routes_still_work_from_the_host_pc(app_db, monkeypatch):
 
     refresh = host.put("/api/system/refresh-schedule", json={"refresh_time": "05:05"})
     insights = host.put("/api/pipeline-insights/settings", json=INSIGHTS)
-    full_refresh = host.put("/api/pipelines/settings", json=FULL_REFRESH)
 
-    assert (refresh.status_code, insights.status_code, full_refresh.status_code) == (200, 200, 200)
+    assert (refresh.status_code, insights.status_code) == (200, 200)
     assert refresh.json()["refresh_time"] == "05:05" and "reschedule_error" not in refresh.json()
     assert (insights.json()["weekday"], insights.json()["time"]) == ("friday", "09:30")
-    assert full_refresh.json() == FULL_REFRESH
     saved = _app_wide_settings()
-    assert saved["refresh"] == "05:05" and saved["full_refresh"] == FULL_REFRESH
+    assert saved["refresh"] == "05:05"
     assert saved["insights"]["explanations_scheduled"] is False
     # And each route still reschedules its own job, as before.
     assert recording.added == ["daily_overall_refresh", "weekly_pipeline_insights"]
@@ -518,7 +511,6 @@ def test_the_same_rule_holds_when_the_routes_are_called_directly(app_db, monkeyp
     calls = (
         (main.update_refresh_schedule, main.RefreshScheduleRequest(refresh_time="05:05")),
         (pipeline_insights.put_settings, pipeline_insights.PipelineInsightsSettingsRequest(**INSIGHTS)),
-        (pipelines.update_pipeline_settings, pipelines.PipelineSettingsWrite(**FULL_REFRESH)),
     )
 
     for route, body in calls:
@@ -530,4 +522,3 @@ def test_the_same_rule_holds_when_the_routes_are_called_directly(app_db, monkeyp
     for route, body in calls:
         route(body, host)
     assert _app_wide_settings()["refresh"] == "05:05"
-    assert pipelines.pipeline_settings() == FULL_REFRESH

@@ -10,7 +10,7 @@ from app import (
     database, flow_capacity, log_housekeeping, logging_setup, settings, settings_catalog,  # noqa: F401
     settings_registry as registry,
 )
-from app.routers import email_schedules, pipelines, system_flows, system_settings
+from app.routers import system_flows, system_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,8 +21,7 @@ def app_db(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DB_PATH", str(path))
     monkeypatch.setattr(settings, "DB_PATH", str(path))
     database.init_db()
-    for name in ("DG_EMAIL_REQUIRE_FRESH_PBI", "DG_EMAIL_MAX_PBI_SYNC_AGE_HOURS",
-                 "DG_EMAIL_PBI_SYNC_GRACE_MINUTES", "DG_EMAIL_PBI_STALE_RETRY_MINUTES"):
+    for name in ("DG_SCANNER_STALE_AFTER_SECONDS", "DG_FLOW_REPLAY"):
         monkeypatch.delenv(name, raising=False)
     return path
 
@@ -83,7 +82,9 @@ def test_numbers_are_whole_in_range_and_explain_the_range():
         with pytest.raises(registry.SettingError) as refused:
             registry.validate(keep, bad)
         assert str(refused.value) == "Enter a whole number from 1 to 365."
-    age = registry.definition("email.pbi_sync_max_age_hours")
+    # No catalogued setting is a decimal number any more; the kind is still validated.
+    age = registry.Setting(key="sample.max_age_hours", section="email", group="Sample", label="Sample age",
+                           kind="float", default=24.0, minimum=1, maximum=168, unit="hours")
     assert registry.validate(age, 12.5) == 12.5
     with pytest.raises(registry.SettingError) as refused:
         registry.validate(age, 500)
@@ -112,25 +113,25 @@ def test_other_kinds_accept_only_their_own_shape():
 # --- Where a value comes from --------------------------------------------------
 
 def test_saved_value_beats_environment_which_beats_the_default(app_db, monkeypatch):
-    key = "email.pbi_sync_grace_minutes"
-    assert registry.get(key) == 30.0
-    monkeypatch.setenv("DG_EMAIL_PBI_SYNC_GRACE_MINUTES", "45")
-    assert registry.get(key) == 45.0
-    registry.save({key: 10})
-    assert registry.get(key) == 10.0
+    key = "scan.stalled_after_seconds"
+    assert registry.get(key) == 600
+    monkeypatch.setenv("DG_SCANNER_STALE_AFTER_SECONDS", "900")
+    assert registry.get(key) == 900
+    registry.save({key: 120})
+    assert registry.get(key) == 120
     registry.save({key: None})  # reset: back to the environment, not the built-in default
-    assert registry.get(key) == 45.0
-    monkeypatch.delenv("DG_EMAIL_PBI_SYNC_GRACE_MINUTES")
-    assert registry.get(key) == 30.0
+    assert registry.get(key) == 900
+    monkeypatch.delenv("DG_SCANNER_STALE_AFTER_SECONDS")
+    assert registry.get(key) == 600
 
 
 def test_unusable_environment_and_stored_values_do_not_break_reads(app_db, monkeypatch):
-    monkeypatch.setenv("DG_EMAIL_PBI_SYNC_GRACE_MINUTES", "soon")
-    assert registry.get("email.pbi_sync_grace_minutes") == 30.0
-    monkeypatch.setenv("DG_EMAIL_PBI_SYNC_GRACE_MINUTES", "100000")  # clamped, as the old variable was
-    assert registry.get("email.pbi_sync_grace_minutes") == 240.0
-    monkeypatch.setenv("DG_EMAIL_REQUIRE_FRESH_PBI", "off")
-    assert registry.get("email.require_fresh_pbi") is False
+    monkeypatch.setenv("DG_SCANNER_STALE_AFTER_SECONDS", "soon")
+    assert registry.get("scan.stalled_after_seconds") == 600
+    monkeypatch.setenv("DG_SCANNER_STALE_AFTER_SECONDS", "100000")  # clamped, as the old variable was
+    assert registry.get("scan.stalled_after_seconds") == 3600
+    monkeypatch.setenv("DG_FLOW_REPLAY", "off")
+    assert registry.get("flows.network_replay") is False
     settings.set_setting("logs.keep_days", "not a number")
     assert registry.get("logs.keep_days") == 14
     settings.set_setting("logs.keep_days", "9999")
@@ -216,31 +217,6 @@ def test_snapshot_reads_several_settings_together(app_db):
     }
     with pytest.raises(KeyError):
         registry.snapshot(["logs.keep_days", "nope"])
-
-
-# --- The settings are what the code uses ---------------------------------------
-
-def test_scheduled_email_gate_follows_the_setting_without_a_restart(app_db, monkeypatch):
-    asked = []
-    monkeypatch.setattr(email_schedules, "pbi_sync_freshness",
-                        lambda hours, kind: asked.append(hours) or {"fresh": True})
-    monkeypatch.setattr(email_schedules, "_required_pbi_sync_after", lambda: None)
-    schedule = {"schedule_key": email_schedules.TASK_SUMMARY_KEY, "content_types": None}
-
-    email_schedules._require_fresh_pbi_for_scheduled_email(schedule)
-    assert asked == [24.0]
-    registry.save({"email.pbi_sync_max_age_hours": 6})
-    email_schedules._require_fresh_pbi_for_scheduled_email(schedule)
-    assert asked == [24.0, 6.0]
-    registry.save({"email.require_fresh_pbi": False})
-    email_schedules._require_fresh_pbi_for_scheduled_email(schedule)
-    assert asked == [24.0, 6.0]  # the gate is off: Power BI is not consulted
-
-
-def test_pipeline_scan_age_follows_the_setting(app_db):
-    assert pipelines._identity_max_age().total_seconds() == 48 * 3600
-    registry.save({"pipelines.scan_max_age_hours": 72})
-    assert pipelines._identity_max_age().total_seconds() == 72 * 3600
 
 
 # --- The page's API ------------------------------------------------------------

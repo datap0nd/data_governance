@@ -4,8 +4,13 @@ from datetime import datetime, timezone
 import app.database as database
 import app.settings as settings
 from app.database import get_db
-from app.flow_diagnostics import build_flow_diagnostics, diagnostic_blocker_messages
-from app.routers import lineage, pipelines
+from app.flow_diagnostics import (
+    build_flow_diagnostics,
+    diagnostic_blocker_messages,
+    included_flow_ids,
+    legacy_flow_suggestions,
+)
+from app.routers import lineage
 from app.scanner.lifecycle import serialize_components
 from app.source_identity import upsert_postgres_identity
 
@@ -55,14 +60,9 @@ def _seed_diagnostic_matrix(tmp_path, monkeypatch):
     server = "upload.example.test"
     now = datetime.now(timezone.utc).isoformat()
     with get_db() as db:
-        db.execute("UPDATE app_settings SET value='1' WHERE key='pipeline_full_refresh_enabled'")
         db.execute(
-            "INSERT INTO people(id, name, role, email) VALUES (1, 'Owner', 'owner', 'owner@example.test')"
-        )
-        db.execute(
-            """INSERT INTO reports(id, name, owner, pbi_dataset_id)
-               VALUES (1, 'Flow Diagnostic Report', 'Owner',
-                       '33333333-3333-3333-3333-333333333333')"""
+            """INSERT INTO reports(id, name, owner, report_kind)
+               VALUES (1, 'Flow Diagnostic Report', 'Owner', 'html')"""
         )
         db.execute(
             "INSERT INTO flow_sites(id, name, adapter) VALUES (100, 'Portal', 'web_export')"
@@ -142,32 +142,6 @@ def _seed_diagnostic_matrix(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(lineage, "UPLOAD_PGHOST", server)
-    monkeypatch.setattr(pipelines, "UPLOAD_PGHOST", server)
-    monkeypatch.setattr(
-        pipelines,
-        "configuration_status",
-        lambda: {
-            "configured": True,
-            "missing": [],
-            "host": server,
-            "default_database": "analytics",
-        },
-    )
-    monkeypatch.setattr(pipelines, "_probe_materialized_views", lambda _mvs: ([], []))
-    monkeypatch.setattr(
-        pipelines,
-        "resolve_report_dataset",
-        lambda _workspace, name: {
-            "workspace": {
-                "id": "11111111-1111-1111-1111-111111111111",
-                "name": "Workspace",
-            },
-            "report_id": "22222222-2222-2222-2222-222222222222",
-            "report_name": name,
-            "dataset_id": "33333333-3333-3333-3333-333333333333",
-            "web_url": "https://app.powerbi.test/report",
-        },
-    )
     return server
 
 
@@ -249,21 +223,28 @@ def test_flow_diagnostics_classify_exact_invalid_legacy_and_scope(tmp_path, monk
     }
 
 
-def test_lineage_and_refresh_plan_share_diagnostics_and_legacy_is_not_blocking(
+def test_lineage_shares_diagnostics_and_legacy_is_not_blocking(
     tmp_path, monkeypatch
 ):
-    _seed_diagnostic_matrix(tmp_path, monkeypatch)
+    server = _seed_diagnostic_matrix(tmp_path, monkeypatch)
 
     diagram = lineage.get_lineage_diagram(1)
-    plan = pipelines.build_refresh_plan(1, "Requester", probe_mvs=False)
+    with get_db() as db:
+        diagnostics = build_flow_diagnostics(
+            db,
+            range(10, 20),
+            server=server,
+            report_root_source_ids=[10],
+            report_id=1,
+        )
 
-    assert diagram["flow_diagnostics"] == plan["flow_diagnostics"]
+    assert diagram["flow_diagnostics"] == diagnostics
     assert [flow["name"] for flow in diagram["flows"]] == ["Connected"]
-    assert [flow["name"] for flow in plan["flows"]] == ["Connected"]
+    assert included_flow_ids(diagnostics) == {101}
     assert [item["name"] for item in diagram["legacy_flow_suggestions"]] == ["Legacy"]
-    assert diagram["legacy_flow_suggestions"] == plan["legacy_flow_suggestions"]
+    assert diagram["legacy_flow_suggestions"] == legacy_flow_suggestions(diagnostics)
 
-    blockers = "\n".join(plan["blockers"])
+    blockers = "\n".join(diagnostic_blocker_messages(diagnostics))
     assert "Ambiguous" in blockers
     assert "Stale" in blockers
     assert "Changed" in blockers
@@ -284,16 +265,8 @@ def test_report_scoped_server_alias_gap_is_visible_but_never_auto_merged(
 
     with get_db() as db:
         db.execute(
-            "UPDATE app_settings SET value='1' WHERE key='pipeline_full_refresh_enabled'"
-        )
-        db.execute(
-            "INSERT INTO people(id, name, role, email) "
-            "VALUES (1, 'Owner', 'owner', 'owner@example.test')"
-        )
-        db.execute(
-            """INSERT INTO reports(id, name, owner, pbi_dataset_id)
-               VALUES (1, 'Alias Gap Report', 'Owner',
-                       '33333333-3333-3333-3333-333333333333')"""
+            """INSERT INTO reports(id, name, owner, report_kind)
+               VALUES (1, 'Alias Gap Report', 'Owner', 'html')"""
         )
         _insert_source(db, 1, "inflow_outflow_mv")
         _insert_source(db, 2, "inflow_outflow_mv catalog")
@@ -341,47 +314,20 @@ def test_report_scoped_server_alias_gap_is_visible_but_never_auto_merged(
         "schema": "reporting",
         "table": "inflow_outflow_mv",
     }
-    assert "Power BI connection and PGHOST" in gap["message"]
+    assert "report's connection and PGHOST" in gap["message"]
     assert "did not merge them automatically" in gap["message"]
     assert diagnostic_blocker_messages(diagnostics) == [gap["message"]]
 
-    # The synthetic diagnostic has no Flow ID. Both consumers must preserve it
+    # The synthetic diagnostic has no Flow ID. The diagram must preserve it
     # as a visible blocker without trying to coerce its null ID to an integer.
     monkeypatch.setattr(lineage, "UPLOAD_PGHOST", "10.20.30.40")
-    monkeypatch.setattr(pipelines, "UPLOAD_PGHOST", "10.20.30.40")
-    monkeypatch.setattr(
-        pipelines,
-        "configuration_status",
-        lambda: {
-            "configured": True,
-            "missing": [],
-            "host": "10.20.30.40",
-            "default_database": "warehouse",
-        },
-    )
-    monkeypatch.setattr(
-        pipelines,
-        "resolve_report_dataset",
-        lambda _workspace, name: {
-            "workspace": {
-                "id": "11111111-1111-1111-1111-111111111111",
-                "name": "Workspace",
-            },
-            "report_id": "22222222-2222-2222-2222-222222222222",
-            "report_name": name,
-            "dataset_id": "33333333-3333-3333-3333-333333333333",
-            "web_url": "https://app.powerbi.test/report",
-        },
-    )
 
     diagram = lineage.get_lineage_diagram(1)
-    plan = pipelines.build_refresh_plan(1, "Requester", probe_mvs=False)
 
     assert diagram["flow_diagnostics"]["items"] == [gap]
-    assert plan["flow_diagnostics"]["items"] == [gap]
     assert diagram["flows"] == []
-    assert plan["flows"] == []
-    assert gap["message"] in plan["blockers"]
+    assert included_flow_ids(diagram["flow_diagnostics"]) == set()
+    assert diagnostic_blocker_messages(diagram["flow_diagnostics"]) == [gap["message"]]
 
 
 def test_server_alias_gap_ignores_upstream_leaves_archived_catalog_and_other_hosts(

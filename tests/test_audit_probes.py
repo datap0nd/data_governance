@@ -1,7 +1,7 @@
-"""Regression tests for the scanner/probe audit findings (S-04 to S-19, F-23).
+"""Regression tests for the scanner/probe audit findings (S-10 to S-19, F-23).
 
 Every test uses synthetic fixtures: a disposable SQLite database and fake
-Power BI / PostgreSQL clients. Nothing here reaches a live system.
+PostgreSQL clients. Nothing here reaches a live system.
 """
 from __future__ import annotations
 
@@ -10,16 +10,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app import database
-from app.scanner import control, pbi_fetch, pbi_sync
 
 
 @pytest.fixture
 def audit_db(tmp_path, monkeypatch):
-    control.clear_pbi_callback_fence()
     monkeypatch.setattr(database, "DB_PATH", str(tmp_path / "governance.db"))
     database.init_db()
     yield
-    control.clear_pbi_callback_fence()
 
 
 def _iso(delta: timedelta = timedelta(0)) -> str:
@@ -27,448 +24,34 @@ def _iso(delta: timedelta = timedelta(0)) -> str:
 
 
 # ---------------------------------------------------------------------------
-# S-04: "could not be read this time" is not "there is none"
+# S-19: proxy credentials, pg_cron run-history bound
 # ---------------------------------------------------------------------------
-
-DAILY = {
-    "enabled": True,
-    "days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
-    "times": ["06:00"],
-}
-DAILY_TEXT = "Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday @ 06:00"
-NO_SCHEDULE = {"enabled": False, "days": [], "times": [], "timezone": ""}
-
-
-class _FakeHttpClient:
-    def __init__(self, *, timeout, proxy):
-        pass
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, traceback):
-        return False
-
-
-def _fake_refresh_api(monkeypatch, responses: dict):
-    """Serve workspace REST calls from ``responses`` keyed by URL suffix."""
-    monkeypatch.setattr(pbi_fetch, "get_access_token", lambda: {"access_token": "token"})
-    monkeypatch.setattr(pbi_fetch, "resolve_proxy", lambda _url: None)
-    monkeypatch.setattr(pbi_fetch.httpx, "Client", _FakeHttpClient)
-    monkeypatch.setattr(
-        pbi_fetch,
-        "_find_workspace",
-        lambda _client, _token, _name: {"id": "ws-1", "name": "Governed Workspace"},
-    )
-
-    def fake_get_json(_client, _token, url, params=None):
-        for suffix, value in responses.items():
-            if url.endswith(suffix):
-                if isinstance(value, Exception):
-                    raise value
-                return value
-        raise AssertionError(f"Unexpected Power BI call: {url}")
-
-    monkeypatch.setattr(pbi_fetch, "_get_json", fake_get_json)
-
-
-def _refresh_entry(report_name="Alpha", **overrides):
-    entry = {
-        "report_name": report_name,
-        "dataset_id": "dataset-1",
-        "web_url": "https://app.powerbi.test/reports/alpha",
-        "schedule": dict(DAILY),
-        "last_refresh": {"end_time": _iso(timedelta(hours=2)), "status": "Completed"},
-    }
-    entry.update(overrides)
-    return entry
-
-
-def _refresh_payload(*entries, **extra):
-    return {
-        "workspace": "Governed Workspace",
-        "synced_at": _iso(),
-        "reports": list(entries),
-        **extra,
-    }
-
-
-def _seed_report(report_id=1, name="Alpha", archived=0, **fields):
-    columns = ["id", "name", "archived", *fields]
-    values = [report_id, name, archived, *fields.values()]
-    with database.get_db() as db:
-        db.execute(
-            f"INSERT INTO reports ({', '.join(columns)}) "
-            f"VALUES ({', '.join('?' for _ in values)})",
-            values,
-        )
-
-
-def _report_row(report_id=1) -> dict:
-    with database.get_db() as db:
-        return dict(db.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone())
-
-
-def _refresh_actions(report_id=1) -> list[tuple[str, str]]:
-    with database.get_db() as db:
-        rows = db.execute(
-            """SELECT type, status FROM actions
-               WHERE report_id = ? AND type IN ('refresh_failed', 'refresh_overdue')
-               ORDER BY id""",
-            (report_id,),
-        ).fetchall()
-    return [(row["type"], row["status"]) for row in rows]
-
-
-def test_s04_fetch_flags_unreadable_schedule_and_history_separately(monkeypatch):
-    throttled = pbi_fetch.PbiFetchError("Power BI API error 429")
-    _fake_refresh_api(
-        monkeypatch,
-        {
-            "/groups/ws-1/reports": {
-                "value": [
-                    {"name": "No Schedule Read", "datasetId": "d1", "webUrl": "u1"},
-                    {"name": "No History Read", "datasetId": "d2", "webUrl": "u2"},
-                    {"name": "Never Refreshable", "datasetId": "d3", "webUrl": "u3"},
-                    {"name": "Genuinely Empty", "datasetId": "d4", "webUrl": "u4"},
-                ]
-            },
-            "/groups/ws-1/datasets": {
-                "value": [
-                    {"id": "d1", "name": "One", "isRefreshable": True},
-                    {"id": "d2", "name": "Two"},
-                    {"id": "d3", "name": "Three", "isRefreshable": False},
-                    {"id": "d4", "name": "Four", "isRefreshable": True},
-                ]
-            },
-            "/datasets/d1/refreshSchedule": throttled,
-            "/datasets/d1/refreshes": {
-                "value": [{"status": "Completed", "endTime": "2026-08-28T09:00:00Z"}]
-            },
-            "/datasets/d2/refreshSchedule": {"enabled": True, "days": ["Monday"], "times": ["08:00"]},
-            "/datasets/d2/refreshes": throttled,
-            "/datasets/d3/refreshSchedule": throttled,
-            "/datasets/d3/refreshes": throttled,
-            "/datasets/d4/refreshSchedule": {"enabled": False, "days": [], "times": []},
-            "/datasets/d4/refreshes": {"value": []},
-        },
-    )
-
-    payload = pbi_fetch.fetch_refresh_payload("Governed Workspace")
-    by_name = {entry["report_name"]: entry for entry in payload["reports"]}
-
-    assert by_name["No Schedule Read"]["schedule_unreadable"] is True
-    assert by_name["No Schedule Read"]["last_refresh_unreadable"] is False
-    assert by_name["No Schedule Read"]["last_refresh"]["status"] == "Completed"
-
-    assert by_name["No History Read"]["schedule_unreadable"] is False
-    assert by_name["No History Read"]["last_refresh_unreadable"] is True
-    assert by_name["No History Read"]["schedule"]["days"] == ["Monday"]
-
-    # Power BI reports this dataset as never refreshed and unscheduled, so a
-    # rejected read still means "there is none", exactly as before.
-    assert by_name["Never Refreshable"]["schedule_unreadable"] is False
-    assert by_name["Never Refreshable"]["last_refresh_unreadable"] is False
-
-    # A readable, empty answer is "there is none" too.
-    assert by_name["Genuinely Empty"]["schedule_unreadable"] is False
-    assert by_name["Genuinely Empty"]["last_refresh_unreadable"] is False
-    assert by_name["Genuinely Empty"]["last_refresh"] is None
-
-
-def test_s04_unreadable_refresh_data_keeps_values_and_open_failed_alert(audit_db):
-    _seed_report()
-    failed_at = _iso(timedelta(hours=3))
-    first = pbi_sync.import_pbi_data(
-        _refresh_payload(
-            _refresh_entry(
-                last_refresh={
-                    "end_time": failed_at,
-                    "status": "Failed",
-                    "error": "Gateway could not reach the source.",
-                }
-            )
-        )
-    )
-    assert first["status"] == "completed"
-    assert _refresh_actions() == [("refresh_failed", "open")]
-
-    # One failed Power BI call for each part: the fetch could read neither.
-    second = pbi_sync.import_pbi_data(
-        _refresh_payload(
-            _refresh_entry(
-                schedule=dict(NO_SCHEDULE),
-                last_refresh=None,
-                schedule_unreadable=True,
-                last_refresh_unreadable=True,
-            )
-        )
-    )
-
-    row = _report_row()
-    assert row["pbi_refresh_schedule"] == DAILY_TEXT
-    assert row["pbi_last_refresh_at"] == failed_at
-    assert row["pbi_refresh_status"] == "Failed"
-    assert row["pbi_refresh_error"] == "Gateway could not reach the source."
-    assert row["archived"] == 0
-    # The open failure is neither "recovered" nor replaced by an overdue alert.
-    assert _refresh_actions() == [("refresh_failed", "open")]
-    assert second["overdue_alerts"] == 0
-    assert "UNREAD: Alpha - refresh schedule and refresh history could not be read" in second["log"]
-    assert "OK: Alpha" not in second["log"]
-
-
-def test_s04_unreadable_history_opens_no_overdue_or_never_refreshed_alert(audit_db):
-    # Stored evidence is old enough that judging it again would say "overdue".
-    stale_at = _iso(timedelta(days=10))
-    _seed_report(
-        pbi_refresh_schedule=DAILY_TEXT,
-        pbi_last_refresh_at=stale_at,
-        pbi_refresh_status="Completed",
-    )
-
-    result = pbi_sync.import_pbi_data(
-        _refresh_payload(_refresh_entry(last_refresh=None, last_refresh_unreadable=True))
-    )
-
-    row = _report_row()
-    assert row["pbi_last_refresh_at"] == stale_at
-    assert row["pbi_refresh_status"] == "Completed"
-    assert _refresh_actions() == []
-    with database.get_db() as db:
-        assert db.execute(
-            "SELECT COUNT(*) FROM alerts WHERE message LIKE 'PBI refresh %'"
-        ).fetchone()[0] == 0
-    assert "UNREAD: Alpha - refresh history could not be read" in result["log"]
-
-    # Once the history is readable again the same evidence is judged normally.
-    readable = pbi_sync.import_pbi_data(
-        _refresh_payload(
-            _refresh_entry(last_refresh={"end_time": stale_at, "status": "Completed"})
-        )
-    )
-    assert readable["overdue_alerts"] == 1
-    assert _refresh_actions() == [("refresh_overdue", "open")]
-
-
-def test_s04_unreadable_schedule_keeps_schedule_and_still_reports_a_failed_refresh(audit_db):
-    _seed_report(
-        pbi_refresh_schedule=DAILY_TEXT,
-        pbi_last_refresh_at=_iso(timedelta(hours=5)),
-        pbi_refresh_status="Completed",
-    )
-    failed_at = _iso(timedelta(hours=1))
-
-    result = pbi_sync.import_pbi_data(
-        _refresh_payload(
-            _refresh_entry(
-                schedule=dict(NO_SCHEDULE),
-                schedule_unreadable=True,
-                last_refresh={"end_time": failed_at, "status": "Failed", "error": "boom"},
-            )
-        )
-    )
-
-    row = _report_row()
-    assert row["pbi_refresh_schedule"] == DAILY_TEXT
-    assert row["pbi_last_refresh_at"] == failed_at
-    assert row["pbi_refresh_status"] == "Failed"
-    assert _refresh_actions() == [("refresh_failed", "open")]
-    assert "UNREAD: Alpha - refresh schedule could not be read" in result["log"]
-
-
-def test_s04_unreadable_schedule_opens_no_overdue_alert_from_the_stored_schedule(audit_db):
-    stale_at = _iso(timedelta(days=10))
-    _seed_report(pbi_refresh_schedule=DAILY_TEXT)
-
-    pbi_sync.import_pbi_data(
-        _refresh_payload(
-            _refresh_entry(
-                schedule=dict(NO_SCHEDULE),
-                schedule_unreadable=True,
-                last_refresh={"end_time": stale_at, "status": "Completed"},
-            )
-        )
-    )
-
-    assert _report_row()["pbi_refresh_schedule"] == DAILY_TEXT
-    assert _refresh_actions() == []
-
-
-def test_s04_dataset_that_genuinely_has_no_schedule_or_history_behaves_as_before(audit_db):
-    _seed_report()
-    pbi_sync.import_pbi_data(
-        _refresh_payload(
-            _refresh_entry(last_refresh={"end_time": _iso(timedelta(hours=3)), "status": "Failed"})
-        )
-    )
-    assert _refresh_actions() == [("refresh_failed", "open")]
-
-    # Readable and empty: the schedule was removed and there is no history.
-    result = pbi_sync.import_pbi_data(
-        _refresh_payload(_refresh_entry(schedule=dict(NO_SCHEDULE), last_refresh=None))
-    )
-
-    row = _report_row()
-    assert row["pbi_refresh_schedule"] is None
-    assert row["pbi_last_refresh_at"] is None
-    assert row["pbi_refresh_status"] is None
-    assert _refresh_actions() == [("refresh_failed", "resolved")]
-    assert "OK: Alpha - no history (no schedule)" in result["log"]
-
-
-# ---------------------------------------------------------------------------
-# S-17: a report the workspace lists is present even without a local dataset
-# ---------------------------------------------------------------------------
-
-def test_s17_fetch_names_every_report_the_workspace_lists(monkeypatch):
-    _fake_refresh_api(
-        monkeypatch,
-        {
-            "/groups/ws-1/reports": {
-                "value": [
-                    {"name": "Local Model", "datasetId": "d1", "webUrl": "u1"},
-                    {"name": "Shared Model", "datasetId": "other-workspace-dataset", "webUrl": "u2"},
-                    {"name": "No Model", "webUrl": "u3"},
-                ]
-            },
-            "/groups/ws-1/datasets": {"value": [{"id": "d1", "name": "One"}]},
-            "/datasets/d1/refreshSchedule": {"enabled": False, "days": [], "times": []},
-            "/datasets/d1/refreshes": {"value": []},
-        },
-    )
-
-    payload = pbi_fetch.fetch_refresh_payload("Governed Workspace")
-
-    assert [entry["report_name"] for entry in payload["reports"]] == ["Local Model"]
-    assert payload["workspace_report_names"] == ["Local Model", "Shared Model", "No Model"]
-
-
-def test_s17_report_listed_in_workspace_is_not_archived_without_its_dataset(audit_db):
-    stored_at = _iso(timedelta(days=40))
-    _seed_report(1, "Alpha")
-    # Archived by every earlier sync because its dataset is in another workspace.
-    _seed_report(
-        2,
-        "Shared Model",
-        archived=1,
-        pbi_dataset_id="stored-dataset",
-        pbi_refresh_schedule=DAILY_TEXT,
-        pbi_last_refresh_at=stored_at,
-        pbi_refresh_status="Completed",
-    )
-    _seed_report(3, "Gone From Workspace")
-
-    result = pbi_sync.import_pbi_data(
-        _refresh_payload(
-            _refresh_entry("Alpha"),
-            workspace_report_names=["Alpha", " shared model ", "Not In Catalogue"],
-        )
-    )
-
-    shared = _report_row(2)
-    assert shared["archived"] == 0
-    # No refresh information is written for it ...
-    assert shared["pbi_dataset_id"] == "stored-dataset"
-    assert shared["pbi_refresh_schedule"] == DAILY_TEXT
-    assert shared["pbi_last_refresh_at"] == stored_at
-    assert shared["pbi_refresh_status"] == "Completed"
-    # ... and none is judged: the old stored refresh raises no overdue alert.
-    assert _refresh_actions(2) == []
-    assert "PRESENT: Shared Model (in PBI workspace" in result["log"]
-
-    assert _report_row(1)["archived"] == 0
-    # A report that is genuinely absent from the workspace is archived as before.
-    assert _report_row(3)["archived"] == 1
-    assert "ARCHIVE: Gone From Workspace (not in PBI workspace)" in result["log"]
-    assert result["matched"] == 1
-    assert result["unmatched"] == []
-
-
-def test_s17_payload_without_workspace_list_archives_as_before(audit_db):
-    # tools/pbi_refresh_sync.ps1 posts no workspace report list.
-    _seed_report(1, "Alpha")
-    _seed_report(2, "Shared Model")
-
-    pbi_sync.import_pbi_data(_refresh_payload(_refresh_entry("Alpha")))
-
-    assert _report_row(1)["archived"] == 0
-    assert _report_row(2)["archived"] == 1
-
-
-# ---------------------------------------------------------------------------
-# S-19: archive count, proxy credentials, pg_cron run-history bound
-# ---------------------------------------------------------------------------
-
-def test_s19a_archive_count_and_log_cover_only_newly_archived_reports(audit_db):
-    _seed_report(1, "Alpha")
-    _seed_report(2, "Newly Gone")
-    _seed_report(3, "Archived Earlier", archived=1)
-
-    first = pbi_sync.import_pbi_data(_refresh_payload(_refresh_entry("Alpha")))
-
-    assert first["archived"] == 1
-    assert "ARCHIVE: Newly Gone (not in PBI workspace)" in first["log"]
-    assert "Archived Earlier" not in first["log"]
-
-    second = pbi_sync.import_pbi_data(_refresh_payload(_refresh_entry("Alpha")))
-
-    assert second["archived"] == 0
-    assert "ARCHIVE:" not in second["log"]
-    assert _report_row(2)["archived"] == 1
-    assert _report_row(3)["archived"] == 1
-
-
-def test_s19b_connectivity_probe_never_shows_proxy_credentials(monkeypatch):
-    from app.scanner import pbi_auth
-
-    connected_to = []
-
-    def refuse(address, timeout=None):
-        connected_to.append(address)
-        raise OSError("connection refused")
-
-    monkeypatch.setattr(
-        pbi_auth,
-        "resolve_proxy",
-        lambda _url: "http://svc-user:s3cr3t-p%40ss@proxy.internal:8080",
-    )
-    monkeypatch.setattr("socket.create_connection", refuse)
-
-    findings = pbi_auth.probe_connectivity()
-
-    assert findings.startswith("via proxy http://proxy.internal:8080;")
-    assert "svc-user" not in findings
-    assert "s3cr3t" not in findings
-    # The credentials are only hidden from display; the probe still dials the proxy.
-    assert connected_to == [("proxy.internal", 8080)]
-
 
 def test_s19b_resolved_system_proxy_is_logged_without_credentials(monkeypatch, caplog):
     import logging
     from types import SimpleNamespace
 
-    from app.scanner import pbi_auth
+    from app import outbound_proxy
 
-    monkeypatch.setattr(pbi_auth, "PBI_PROXY", "")
+    monkeypatch.setattr(outbound_proxy, "OUTBOUND_PROXY", "")
     for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(pbi_auth, "_PROXY_CACHE", {})
-    monkeypatch.setattr(pbi_auth.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(outbound_proxy, "_PROXY_CACHE", {})
+    monkeypatch.setattr(outbound_proxy.platform, "system", lambda: "Windows")
     monkeypatch.setattr(
-        pbi_auth.subprocess,
+        outbound_proxy.subprocess,
         "run",
         lambda *_args, **_kwargs: SimpleNamespace(
             stdout="http://svc-user:s3cr3t@proxy.internal:8080/\n"
         ),
     )
 
-    with caplog.at_level(logging.INFO, logger=pbi_auth.logger.name):
-        proxy = pbi_auth.resolve_proxy("https://api.powerbi.com/v1.0/myorg")
+    with caplog.at_level(logging.INFO, logger=outbound_proxy.logger.name):
+        proxy = outbound_proxy.resolve_proxy("https://api.github.com/repos")
 
     # The caller still gets the working address, credentials included.
     assert proxy == "http://svc-user:s3cr3t@proxy.internal:8080"
-    assert "Outbound proxy for api.powerbi.com: http://proxy.internal:8080" in caplog.text
+    assert "Outbound proxy for api.github.com: http://proxy.internal:8080" in caplog.text
     assert "s3cr3t" not in caplog.text
     assert "svc-user" not in caplog.text
 
@@ -495,9 +78,9 @@ def test_s19b_resolved_system_proxy_is_logged_without_credentials(monkeypatch, c
     ],
 )
 def test_s19b_proxy_display_strips_only_the_userinfo(proxy, shown):
-    from app.scanner import pbi_auth
+    from app import outbound_proxy
 
-    assert pbi_auth._proxy_for_display(proxy) == shown
+    assert outbound_proxy._proxy_for_display(proxy) == shown
 
 
 def test_s19c_pg_cron_run_history_query_is_bounded_and_read_only(audit_db, monkeypatch):
@@ -706,27 +289,6 @@ def test_s10_postgres_probe_message_shows_dubai_time_not_the_session_zone(audit_
     assert probe["last_data_at"] == last_write.isoformat()
 
 
-def test_s10_report_behind_source_message_shows_dubai_time(audit_db):
-    from app.scanner import prober
-
-    _seed_report(pbi_last_refresh_at="2026-09-05T20:00:00Z")
-    with database.get_db() as db:
-        _seed_source(db, 1, "primary.internal/warehouse/sales.orders")
-        db.execute("INSERT INTO report_tables (report_id, table_name, source_id) VALUES (1, 'Orders', 1)")
-        _seed_probe(db, 1, "2026-09-05T23:30:00+00:00")
-        prober._check_report_source_schedule(db, PROBE_NOW, [])
-        notes = db.execute(
-            "SELECT notes FROM actions WHERE type = 'schedule_mismatch'"
-        ).fetchone()["notes"]
-        stored = db.execute("SELECT pbi_last_refresh_at FROM reports WHERE id = 1").fetchone()[0]
-
-    assert notes == (
-        "Report last refreshed 2026-09-06 00:00 but source sales.orders has data from "
-        "2026-09-06 03:30 (Dubai time, 3h behind)"
-    )
-    assert stored == "2026-09-05T20:00:00Z"
-
-
 def test_s10_dependency_alert_shows_dubai_time_and_still_dedupes_and_resolves(audit_db):
     from app.scanner import prober
 
@@ -756,32 +318,6 @@ def test_s10_dependency_alert_shows_dubai_time_and_still_dedupes_and_resolves(au
         _seed_probe(db, 1, "2026-09-06T00:30:00+00:00", probed_at="2026-09-06T03:00:00+00:00")
         prober._check_dependency_freshness(db, "2026-09-06T03:00:00+00:00", [])
         assert db.execute("SELECT resolution_status FROM alerts").fetchone()[0] == "resolved"
-
-
-def test_s10_overdue_alert_shows_last_refresh_in_dubai_time(audit_db):
-    _seed_report(
-        1,
-        "Alpha",
-        pbi_refresh_schedule=DAILY_TEXT,
-        pbi_last_refresh_at="2026-09-05T21:30:00Z",
-        pbi_refresh_status="Completed",
-    )
-    _seed_report(2, "Never Refreshed", pbi_refresh_schedule=DAILY_TEXT)
-
-    with database.get_db() as db:
-        assert pbi_sync._check_refresh_alerts(db, _iso()) == 2
-        notes = {
-            row["report_id"]: row["notes"]
-            for row in db.execute("SELECT report_id, notes FROM actions").fetchall()
-        }
-        stored = db.execute("SELECT pbi_last_refresh_at FROM reports WHERE id = 1").fetchone()[0]
-
-    assert notes[1] == (
-        f"PBI refresh overdue: Alpha (schedule: {DAILY_TEXT}, "
-        "last refresh: 2026-09-06 01:30 Dubai time)"
-    )
-    assert notes[2].endswith("last refresh: never)")
-    assert stored == "2026-09-05T21:30:00Z"
 
 
 # ---------------------------------------------------------------------------
@@ -1169,170 +705,6 @@ def test_s12_other_refresh_failures_keep_the_existing_502_message(refreshable_vi
     assert raised.value.status_code == 502
     assert raised.value.detail.startswith("Materialized view refresh failed: ")
     assert "permission denied" in raised.value.detail
-
-
-# ---------------------------------------------------------------------------
-# S-16: usage numbers
-# ---------------------------------------------------------------------------
-
-def test_s16a_usage_day_cut_off_at_the_page_cap_is_not_marked_synced(monkeypatch, caplog):
-    import logging
-
-    today = datetime.now(timezone.utc).date()
-    busy_day = (today - timedelta(days=1)).isoformat()
-    exact_day = (today - timedelta(days=2)).isoformat()
-    quiet_day = (today - timedelta(days=3)).isoformat()
-    pages_served = {busy_day: 0, exact_day: 0, quiet_day: 0}
-
-    def view(report):
-        return {"Activity": "ViewReport", "ReportName": report, "UserId": "analyst@example.test"}
-
-    def fake_get_json(_client, _token, url, params=None):
-        day = url.rsplit("day=", 1)[1] if params is None else params["startDateTime"][1:11]
-        pages_served[day] += 1
-        more = {"continuationToken": "next", "continuationUri": f"https://api.test/next?day={day}"}
-        if day == busy_day:
-            # Power BI always has another page for this day.
-            return {"activityEventEntities": [view("Busy")], **more}
-        if day == exact_day and pages_served[day] < 3:
-            return {"activityEventEntities": [view("Exact")], **more}
-        return {"activityEventEntities": [view("Exact" if day == exact_day else "Quiet")], "lastResultSet": True}
-
-    monkeypatch.setattr(pbi_fetch, "MAX_ACTIVITY_PAGES_PER_DAY", 3)
-    monkeypatch.setattr(pbi_fetch, "get_access_token", lambda: {"access_token": "token"})
-    monkeypatch.setattr(pbi_fetch, "_already_synced_usage_days", lambda: set())
-    monkeypatch.setattr(pbi_fetch, "resolve_proxy", lambda _url: None)
-    monkeypatch.setattr(pbi_fetch.httpx, "Client", _FakeHttpClient)
-    monkeypatch.setattr(pbi_fetch, "_get_json", fake_get_json)
-
-    with caplog.at_level(logging.WARNING, logger=pbi_fetch.logger.name):
-        result = pbi_fetch.fetch_usage_payload(days_back=3)
-
-    assert pages_served == {busy_day: 3, exact_day: 3, quiet_day: 1}
-    # The cut-off day is not recorded as synced, so the next sync fetches it again.
-    assert busy_day not in result["days_synced"]
-    # A day whose last page is exactly the cap page is complete.
-    assert sorted(result["days_synced"]) == [quiet_day, exact_day]
-    assert result["status"] == "completed_with_warnings"
-    assert result["successful_days"] == 2
-    assert result["failed_days"] == 1
-    assert f"Usage fetch for {busy_day} stopped at the 3-page limit" in caplog.text
-    # What was read for the cut-off day is still reported.
-    assert {"report_name": "Busy", "date": busy_day, "view_count": 3, "unique_users": 1} in result["entries"]
-
-
-def _write_usage_csv(folder, rows):
-    folder.mkdir(exist_ok=True)
-    lines = ["Date,ReportName,UserId", *(",".join(row) for row in rows)]
-    (folder / "Report_views.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def _usage_tables(db) -> dict:
-    return {
-        "days": [row[0] for row in db.execute("SELECT date FROM pbi_usage_days ORDER BY date")],
-        "views": [
-            tuple(row)
-            for row in db.execute(
-                """SELECT report_name, view_date, view_count, unique_users
-                     FROM pbi_report_views ORDER BY view_date, report_name"""
-            )
-        ],
-        "user_views": db.execute("SELECT COUNT(*) FROM pbi_report_user_views").fetchone()[0],
-    }
-
-
-@pytest.fixture
-def usage_csv(audit_db, tmp_path, monkeypatch):
-    from app import usage
-
-    folder = tmp_path / "usage-files"
-    monkeypatch.setattr(usage, "USAGE_FILES_PATH", str(folder))
-    monkeypatch.setattr(usage, "_LAST_CSV_SIGNATURE", None)
-    return folder
-
-
-def test_s16b_csv_import_keeps_days_and_rows_the_power_bi_api_sync_stored(usage_csv):
-    from app import usage
-
-    _seed_report(1, "Alpha")
-    _seed_report(2, "Beta")
-    with database.get_db() as db:
-        # Stored by the Power BI API usage sync, which never writes per-user rows.
-        for day in ("2026-09-10", "2026-09-12"):
-            db.execute("INSERT INTO pbi_usage_days (date, synced_at) VALUES (?, ?)", (day, PROBE_NOW))
-        db.executemany(
-            """INSERT INTO pbi_report_views (report_name, report_id, view_date, view_count, unique_users)
-               VALUES (?, ?, ?, ?, ?)""",
-            [
-                ("Alpha", 1, "2026-09-10", 99, 9),
-                ("Beta", 2, "2026-09-10", 4, 1),
-                ("Alpha", 1, "2026-09-12", 5, 2),
-            ],
-        )
-
-    _write_usage_csv(
-        usage_csv,
-        [
-            ("2026-09-09", "Alpha", "ana@example.test"),
-            ("2026-09-10", "Alpha", "ana@example.test"),
-            ("2026-09-10", "Alpha", "ben@example.test"),
-        ],
-    )
-    with database.get_db() as db:
-        first = usage.sync_usage_from_csv(db, force=True)
-        tables = _usage_tables(db)
-
-    assert first["status"] == "completed"
-    # 12 September came from the API only: still synced, so it is not refetched.
-    assert tables["days"] == ["2026-09-09", "2026-09-10", "2026-09-12"]
-    assert tables["views"] == [
-        ("Alpha", "2026-09-09", 1, 1),
-        ("Alpha", "2026-09-10", 2, 2),  # the CSV wins for a report and day both have
-        ("Beta", "2026-09-10", 4, 1),
-        ("Alpha", "2026-09-12", 5, 2),
-    ]
-
-    # A newer export replaces the rows the previous CSV import stored, and only those.
-    _write_usage_csv(usage_csv, [("2026-09-11", "Alpha", "ana@example.test")])
-    with database.get_db() as db:
-        usage.sync_usage_from_csv(db, force=True)
-        tables = _usage_tables(db)
-
-    assert tables["days"] == ["2026-09-11", "2026-09-12"]
-    assert tables["views"] == [
-        ("Beta", "2026-09-10", 4, 1),
-        ("Alpha", "2026-09-11", 1, 1),
-        ("Alpha", "2026-09-12", 5, 2),
-    ]
-    assert tables["user_views"] == 1
-
-
-def test_s16b_csv_only_install_still_replaces_everything_on_each_import(usage_csv):
-    from app import usage
-
-    _seed_report(1, "Alpha")
-    _write_usage_csv(
-        usage_csv,
-        [
-            ("2026-09-01", "Alpha", "ana@example.test"),
-            ("2026-09-02", "Alpha", "ana@example.test"),
-            ("2026-09-02", "Unlisted", "ben@example.test"),
-        ],
-    )
-    with database.get_db() as db:
-        usage.sync_usage_from_csv(db, force=True)
-        assert _usage_tables(db)["days"] == ["2026-09-01", "2026-09-02"]
-
-    _write_usage_csv(usage_csv, [("2026-09-03", "Alpha", "cara@example.test")])
-    with database.get_db() as db:
-        usage.sync_usage_from_csv(db, force=True)
-        tables = _usage_tables(db)
-
-    assert tables == {
-        "days": ["2026-09-03"],
-        "views": [("Alpha", "2026-09-03", 1, 1)],
-        "user_views": 1,
-    }
 
 
 # ---------------------------------------------------------------------------

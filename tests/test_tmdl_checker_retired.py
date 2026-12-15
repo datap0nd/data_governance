@@ -5,7 +5,6 @@ from types import SimpleNamespace
 import pytest
 
 from app import database
-from app.checks import best_practices as legacy_checker
 from app.routers import actions, documentation, email, scanner, schedules
 from app.scanner import runner
 from test_scan_lifecycle import _stub_scan_components
@@ -15,9 +14,6 @@ from test_scan_lifecycle import _stub_scan_components
 def checker_db(tmp_path, monkeypatch):
     monkeypatch.setattr(database, 'DB_PATH', str(tmp_path / 'checker-retirement.db'))
     database.init_db()
-    # A retired API or scan must never execute the old report checker.
-    monkeypatch.setattr(legacy_checker, 'scan_all', lambda *args, **kwargs:
-                        pytest.fail('Retired TMDL Checker executed'))
     with database.get_db() as db:
         db.execute("""INSERT INTO actions (id,type,status,fingerprint,notes,created_at,updated_at)
                       VALUES (90,'best_practice','resolved','best_practice:old',
@@ -64,7 +60,7 @@ def test_standalone_governance_keeps_remaining_checks_and_failure_isolation(chec
 
 def test_full_scan_omits_checker_but_keeps_governance_and_history(checker_db, monkeypatch):
     observations = _stub_scan_components(monkeypatch, {'status': 'completed'})
-    result = runner.run_scan('unused', run_followup_probe=False)
+    result = runner.run_scan(run_followup_probe=False)
     assert result['status'] == 'completed'
     governance = result['components']['governance']
     assert governance['status'] == 'completed'

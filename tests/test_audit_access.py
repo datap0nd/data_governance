@@ -164,18 +164,12 @@ def app_db(tmp_path, monkeypatch):
 
 
 def test_changes_that_belong_to_the_host_pc_are_refused_from_another_computer(app_db, monkeypatch):
-    from app.scanner import pbi_auth
-
     reached = []
     monkeypatch.setattr(main, "_apply_latest_update", lambda: reached.append("update") or {"status": "started"})
-    monkeypatch.setattr(pbi_auth, "start_device_flow", lambda: reached.append("connect") or {"status": "pending"})
-    monkeypatch.setattr(pbi_auth, "disconnect", lambda: reached.append("disconnect") or {"status": "disconnected"})
     calls = [
         ("post", "/api/system/updates/apply", None, "Only the host PC can install an update."),
         ("post", "/api/update", None, "Only the host PC can install an update."),
         ("put", "/api/system/updates", {"enabled": False}, "Only the host PC can turn automatic updates on or off."),
-        ("post", "/api/scanner/pbi-auth/connect", None, "Only the host PC can connect the Power BI account."),
-        ("post", "/api/scanner/pbi-auth/disconnect", None, "Only the host PC can disconnect the Power BI account."),
         ("put", "/api/scanner/notification-settings", {"recipients": ["someone@example.com"]},
          "Only the host PC can change who is told about failed scans."),
     ]
@@ -188,14 +182,11 @@ def test_changes_that_belong_to_the_host_pc_are_refused_from_another_computer(ap
     assert reached == []
     assert settings.get_setting("automatic_main_updates_enabled") == before
     # Anyone may still read the state these routes change.
-    assert colleague.get("/api/scanner/pbi-auth/status").status_code == 200
     assert colleague.get("/api/scanner/notification-settings").status_code == 200
 
     host = TestClient(main.app)
     assert host.post("/api/system/updates/apply").status_code == 202
-    assert host.post("/api/scanner/pbi-auth/connect").json() == {"status": "pending"}
-    assert host.post("/api/scanner/pbi-auth/disconnect").json() == {"status": "disconnected"}
-    assert reached == ["update", "connect", "disconnect"]
+    assert reached == ["update"]
 
 
 def test_remote_flow_control_needs_more_than_an_address_on_this_pc(app_db):

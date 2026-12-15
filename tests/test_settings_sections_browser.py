@@ -1,4 +1,4 @@
-"""AI, Paths, Flow workers and Premium Viewers as sections of System > Settings.
+"""AI, Paths and Flow workers as sections of System > Settings.
 
 Synthetic: the production page in a real browser, with fictional HTTP
 responses. No live app, database, portal or SQL access.
@@ -25,7 +25,6 @@ MOVED = [
     ("ai", "AI", "#ai-settings-form"),
     ("paths", "Paths", "#paths-form"),
     ("flow-settings", "Flow workers", "#flow-capacity-form"),
-    ("premiumviewers", "Premium Viewers", "#premium-viewers-input"),
 ]
 
 
@@ -69,7 +68,6 @@ def _fresh_state(me):
                   "slots": [_slot(1, True), _slot(2, True), _slot(3, False)], "headed_slots": [_slot(1, True)],
                   "browser_channel": "chrome", "recording_wait_seconds": 10,
                   "portals": [{"id": 7, "name": "Fixture portal", "adapter": "asap_portal", "capacity": 4, "gscm_discovery": {}}]},
-        "viewers": ["ana@example.test"],
         "portal": {"configured": False, "updated_at": None, "available": False, "source": None, "paused": False,
                    "paused_at": None, "paused_portal": None, "paused_refused": False, "failed_attempts": 0},
         "ai": {"mode": "preview", "effective_state": "deterministic_preview", "endpoint": "http://ai.example.test/v1/chat/completions",
@@ -128,11 +126,6 @@ def _respond(state, route):
         payload = state["flows"]
     elif path == "/api/system/flows/start":
         payload = {"slots": [{"worker_id": "fixture-1", "status": "starting"}]}
-    elif path == "/api/usage/premium-viewers" and method == "GET":
-        payload = {"weight": 5, "viewers": [{"email": email} for email in state["viewers"]]}
-    elif path == "/api/usage/premium-viewers" and method == "PUT":
-        state["viewers"] = list(body["emails"])
-        payload = {"status": "saved", "count": len(state["viewers"]), "weight": 5}
     elif path == "/api/ai/settings" and method == "GET":
         payload = state["ai"]
     elif path == "/api/ai/settings" and method == "PUT":
@@ -256,11 +249,11 @@ def test_system_menu_no_longer_offers_the_moved_pages(settings_browser):
 def test_settings_rail_offers_the_moved_pages_as_sections(settings_browser):
     page, state = settings_browser("#settings")
     expect(page.locator("#st-rail button")).to_have_text([
-        "Folders", "Flows", "Updates, backups and logs", "AI", "Paths", "Flow workers", "Premium Viewers"])
+        "Folders", "Flows", "Updates, backups and logs", "AI", "Paths", "Flow workers"])
     # The moved pages sit in their own labelled group, below the registry sections.
     order = page.locator("#st-rail > *").evaluate_all(
         "nodes => nodes.map(node => node.matches('button') ? node.dataset.stSection : node.textContent.trim())")
-    assert order == ["folders", "flows", "updates", "More settings", "ai", "paths", "flow-settings", "premiumviewers"]
+    assert order == ["folders", "flows", "updates", "More settings", "ai", "paths", "flow-settings"]
     # Plain #settings opens the first registry section; no moved page is fetched until asked for.
     expect(_rail(page, "folders")).to_have_attribute("aria-current", "true")
     _expect_address(page, "#settings/folders")
@@ -274,7 +267,7 @@ def test_settings_rail_offers_the_moved_pages_as_sections(settings_browser):
     _rail(page, "flows").click()
     expect(page.locator("#st-panel").get_by_role("heading", level=2, name="Flows", exact=True)).to_be_visible()
     expect(page.locator("#st-embed")).to_be_hidden()
-    expect(page.locator("#premium-viewers-input")).to_have_count(0)
+    expect(page.locator("#flow-capacity-form")).to_have_count(0)
     _expect_address(page, "#settings/flows")
 
 
@@ -489,40 +482,6 @@ def test_flows_page_keeps_its_own_settings_view(settings_browser):
     expect(page.locator("#st-page")).to_have_count(0)
 
 
-def test_premium_viewers_saves_through_its_api(settings_browser):
-    page, state = settings_browser("#premiumviewers")
-    _expect_section(page, "premiumviewers", "Premium Viewers", "#premium-viewers-input")
-    expect(page.locator("#st-embed .page-header")).to_contain_text("1 premium viewer - 5x impact weight")
-    page.locator("#premium-viewers-input").fill("ana@example.test\nben@example.test")
-
-    state["fail"][("PUT", "/api/usage/premium-viewers")] = (503, "Connection interrupted. Try again.")
-    page.get_by_role("button", name="Save Premium Viewers").click()
-    expect(page.locator(".toast")).to_have_text("Save failed: Connection interrupted. Try again.")
-    expect(page.locator("#premium-viewers-input")).to_have_value("ana@example.test\nben@example.test")
-    expect(page.get_by_role("button", name="Save Premium Viewers")).to_be_enabled()
-
-    page.get_by_role("button", name="Save Premium Viewers").click()
-    expect(page.locator(".toast").filter(has_text="Saved 2 premium viewers")).to_be_visible()
-    assert _calls(state, "PUT", "/api/usage/premium-viewers")[-1] == {"emails": ["ana@example.test", "ben@example.test"]}
-    _expect_section(page, "premiumviewers", "Premium Viewers", "#premium-viewers-input")
-    expect(page.locator("#st-embed .page-header")).to_contain_text("2 premium viewers - 5x impact weight")
-
-
-def test_premium_viewers_is_redrawn_once_the_user_is_known(settings_browser):
-    """The menu entry's page was redrawn when this browser's user became known; the section still is."""
-    page, state = settings_browser("#premiumviewers", me={**HOST, "person_id": None, "name": None})
-    expect(page.locator(".register-modal")).to_be_visible()
-    expect(page.locator("#premium-viewers-input")).to_be_attached()
-    page.wait_for_load_state("networkidle")
-    before = len(_calls(state, "GET", "/api/usage/premium-viewers"))
-    state["viewers"] = ["ana@example.test", "dev@example.test"]
-    page.get_by_role("button", name="Continue as host PC").click()
-    expect(page.locator(".register-modal")).to_have_count(0)
-    expect(page.locator("#premium-viewers-input")).to_have_value("ana@example.test\ndev@example.test")
-    assert len(_calls(state, "GET", "/api/usage/premium-viewers")) == before + 1
-    _expect_section(page, "premiumviewers", "Premium Viewers", "#premium-viewers-input")
-
-
 def test_ai_saves_through_its_api(settings_browser):
     page, state = settings_browser("#ai")
     _expect_section(page, "ai", "AI", "#ai-settings-form")
@@ -570,14 +529,6 @@ def test_another_computer_is_told_what_holds_for_each_section(settings_browser):
     for section in ("ai", "flow-settings"):
         _rail(page, section).click()
         expect(page.locator(".st-notice")).to_contain_text("Only the host PC can save changes to")
-    # Premium Viewers can be saved from any computer, as before: no notice, and the save goes through.
-    _rail(page, "premiumviewers").click()
-    _expect_section(page, "premiumviewers", "Premium Viewers", "#premium-viewers-input")
-    expect(page.locator(".st-notice")).to_have_count(0)
-    page.locator("#premium-viewers-input").fill("cara@example.test")
-    page.get_by_role("button", name="Save Premium Viewers").click()
-    expect(page.locator(".toast")).to_have_text("Saved 1 premium viewer")
-    assert _calls(state, "PUT", "/api/usage/premium-viewers") == [{"emails": ["cara@example.test"]}]
 
 
 def test_search_finds_a_moved_page_and_unsaved_work_survives(settings_browser):
@@ -597,7 +548,7 @@ def test_search_finds_a_moved_page_and_unsaved_work_survives(settings_browser):
     expect(page.locator("#paths-form")).to_be_hidden()
     result = page.locator("#st-panel").get_by_role("link", name="Flow workers", exact=True)
     expect(result).to_be_visible()
-    expect(page.locator("#st-panel").get_by_role("link", name="Premium Viewers")).to_have_count(0)
+    expect(page.locator("#st-panel").get_by_role("link", name="AI", exact=True)).to_have_count(0)
     page.locator("#st-search").fill("")
     expect(page.locator("#paths-root")).to_have_value("E:\\Half typed")
     _expect_section(page, "paths", "Paths", "#paths-form")
@@ -622,7 +573,7 @@ def test_a_moved_page_that_cannot_load_leaves_settings_usable(settings_browser):
     problem = page.locator("#st-embed [role='alert']")
     expect(problem.get_by_role("heading", level=2)).to_have_text("Could not load Paths")
     expect(problem).to_contain_text("The paths could not be read.")
-    expect(page.locator("#st-rail button")).to_have_count(7)
+    expect(page.locator("#st-rail button")).to_have_count(6)
     expect(_rail(page, "paths")).to_have_attribute("aria-current", "true")
     _shot(page, "paths-could-not-load")
 

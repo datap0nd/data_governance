@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from app import database, flow_activity, flow_standalone as standalone, flow_worker
 from app import flow_view_refresh as executor
 from app import flow_view_refresh_discovery as discovery
-from app.routers import flows, pipelines
+from app.routers import flows
 from app.source_identity import upsert_postgres_identity
 from test_flows import flow_db, _flow, _request, _seed_catalog, _mark_discovered
 from test_flow_standalone import local_job
@@ -537,24 +537,10 @@ def test_recorded_script_dry_run_lists_refresh_views_and_no_sql_hides_them(flow_
 
 # ---------------------------------------------------------------- pipelines --
 
-def test_pipeline_plan_includes_flow_views_once_and_child_runs_defer(flow_db, monkeypatch):
+def test_pipeline_child_runs_defer_flow_views_and_a_view_lock_blocks_direct_runs(flow_db, monkeypatch):
     from test_pipelines import _seed_pipeline
     _seed_pipeline(flow_db, monkeypatch)
     monkeypatch.setattr(flows, "UPLOAD_PGHOST", SERVER)
-    with database.get_db() as db:
-        db.execute("INSERT INTO sources(id, name, type, archived) VALUES (30, 'bi_reporting.extra_mv', 'postgresql', 0)")
-        upsert_postgres_identity(db, source_id=30, server=SERVER, database="analytics", schema="bi_reporting",
-                                 relation="extra_mv", relation_kind="materialized_view", verified_at=NOW)
-        db.execute("INSERT INTO source_dependencies(source_id, depends_on_id) VALUES (30, 10)")
-        # Flow 20 (inflow) asks for the pipeline's own MV plus a downstream one.
-        db.execute("UPDATE flows SET post_sql_refresh_json=? WHERE id=20", (json.dumps({"mode": "manual", "views": [
-            view("bi_reporting", "extra_mv"), view("bi_reporting", "inflow_outflow_mv")]}),))
-        db.execute("UPDATE flows SET post_sql_refresh_json=? WHERE id=21", (json.dumps({"mode": "manual", "views": [view("bi_reporting", "inflow_outflow_mv")]}),))
-    plan = pipelines.build_refresh_plan(1, "Report Owner", probe_mvs=False)
-    names = [mv["relation"] for mv in plan["materialized_views"]]
-    assert names == ["inflow_outflow_mv", "extra_mv"]
-    assert plan["materialized_views"][1]["requested_by_flow"] == "inflow"
-    assert ("mv", f"{SERVER}|analytics|bi_reporting|extra_mv") in pipelines._resource_specs(plan)
     # A child run queued by the pipeline defers its configured views to the parent.
     child = _sql_flow(post_sql_refresh={"mode": "manual", "views": [view("bi_reporting", "extra_mv")]})
     with database.get_db() as db:
@@ -572,13 +558,15 @@ def test_pipeline_plan_includes_flow_views_once_and_child_runs_defer(flow_db, mo
             flows._assert_refresh_plan_runnable(db, job)
 
 
-def test_active_flow_view_refresh_blocks_pipeline_preview(flow_db, monkeypatch):
+def test_active_flow_view_refresh_is_found_by_its_exact_view(flow_db, monkeypatch):
     from test_pipelines import _seed_pipeline
     _seed_pipeline(flow_db, monkeypatch)
     monkeypatch.setattr(flows, "UPLOAD_PGHOST", SERVER)
     with database.get_db() as db:
         job = {"flow": {"id": 22, "name": "unrelated"}, "sql_handoff": {"enabled": True, "database": "analytics", "schema": "bi_reporting", "table": "unrelated"},
                "post_sql_refresh": {"mode": "manual", "server": SERVER, "views": [view("bi_reporting", "inflow_outflow_mv")]}}
-        db.execute("INSERT INTO flow_runs(flow_id, trigger_type, status, job_json, created_at) VALUES (22, 'manual', 'running', ?, ?)", (json.dumps(job), NOW))
-    plan = pipelines.build_refresh_plan(1, "Report Owner", probe_mvs=False)
-    assert any("is being refreshed by Flow 'unrelated'" in item for item in plan["blockers"])
+        run_id = db.execute("INSERT INTO flow_runs(flow_id, trigger_type, status, job_json, created_at) VALUES (22, 'manual', 'running', ?, ?)", (json.dumps(job), NOW)).lastrowid
+        active = flows.active_view_refresh_run(db, f"{SERVER}|analytics|bi_reporting|inflow_outflow_mv")
+        other = flows.active_view_refresh_run(db, f"{SERVER}|analytics|bi_reporting|extra_mv")
+    assert active == {"id": run_id, "flow_id": 22, "flow_name": "unrelated"}
+    assert other is None

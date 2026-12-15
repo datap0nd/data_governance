@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app import config, database, flow_clock
-from app.routers import flows, recurrences, email_schedules
+from app.routers import flows, email_schedules
 from app.time_policy_migration import MARKER, initialize_time_policy
 
 
@@ -13,7 +13,7 @@ def test_saved_clock_times_use_dubai_and_store_utc(monkeypatch):
     assert config.FLOW_TIMEZONE == 'Asia/Dubai'
     monkeypatch.setattr(flows, '_now', lambda: datetime(2026, 9, 5, 4, 30))
     assert flows._schedule_next('daily', '09:00', []) == datetime(2026, 9, 5, 5)
-    for calculate in (recurrences.calculate_next_run, email_schedules._calculate_next_run):
+    for calculate in (email_schedules._calculate_next_run,):
         assert calculate('daily', '09:00', [], None, datetime(2026, 9, 5, 4, 30)) == datetime(2026, 9, 5, 5)
         assert calculate('daily', '09:00', [], None, datetime(2026, 9, 5, 5)) == datetime(2026, 9, 6, 5)
 

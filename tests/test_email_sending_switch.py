@@ -11,11 +11,10 @@ from fastapi import HTTPException
 
 from app import database, settings, settings_registry as registry
 from app.routers import email as email_router
-from app.routers import email_schedules, flows, pipelines, recurrences
+from app.routers import email_schedules, flows
 from app.scanner import notifications
 from test_flow_email_delivery import _events, _finish, _log_actions, _run_row, _saved_flow, outlook  # noqa: F401
 from test_flows import _request, flow_db  # noqa: F401
-from test_recurrences import _seed_owner_data
 
 OFF = email_router.SENDING_OFF
 MESSAGE = {"to": "owner@example.test", "subject": "Synthetic", "html_body": "<p>synthetic</p>"}
@@ -162,75 +161,6 @@ def test_flow_owner_notices_are_recorded_as_not_sent(app_db, monkeypatch, outloo
     assert actions == [("owner_alert_skipped", f"run #41: {OFF}"), ("owner_change_notice_skipped", OFF)]
 
 
-def test_an_alert_email_run_exports_and_sends_nothing(app_db, monkeypatch):
-    _seed_owner_data()
-    with database.get_db() as db:
-        recurrence_id = db.execute(
-            """INSERT INTO pbi_recurrences
-               (name, enabled, workspace_id, workspace_name, report_id, report_name, report_url,
-                embed_url, dataset_id, page_name, page_display_name, visual_name, visual_title,
-                visual_type, owner_name, group_column, subject_template, recurrence, weekdays,
-                send_time, next_run_at)
-               VALUES ('Weekly exceptions', 1, 'w', 'Analytics', 'r', 'Operations',
-                       'https://app.powerbi.com/groups/w/reports/r',
-                       'https://app.powerbi.com/reportEmbed?reportId=r', 'd', 'Page', 'Summary',
-                       'visual', 'Exceptions', 'tableEx', 'Report Owner', 'Subsidiary', '{recurrence}',
-                       'weekly', 'monday', '08:00', '2026-01-05T08:00:00')"""
-        ).lastrowid
-    monkeypatch.setattr(recurrences, "get_db", database.get_db)
-
-    def no_export(*args, **kwargs):
-        raise AssertionError("Power BI must not be read while sending is off")
-
-    monkeypatch.setattr(recurrences, "export_visual_data", no_export)
-    launched = []
-    monkeypatch.setattr(recurrences, "_launch_outlook_payload", lambda messages, mode: launched.append(mode) or 1)
-    _sending(False)
-
-    result = recurrences.run_recurrence(recurrence_id, mode="send", trigger_type="scheduled")
-    assert result["status"] == "not_sent" and result["reason"] == OFF and result["email_count"] == 0
-    assert launched == []
-    with database.get_db() as db:
-        run = db.execute("SELECT status, error FROM pbi_recurrence_runs WHERE recurrence_id=?", (recurrence_id,)).fetchone()
-        parent = db.execute("SELECT last_status, last_error, last_sent_at, next_run_at FROM pbi_recurrences WHERE id=?",
-                            (recurrence_id,)).fetchone()
-    assert tuple(run) == ("not_sent", OFF)
-    assert (parent["last_status"], parent["last_error"], parent["last_sent_at"]) == ("not_sent", OFF, None)
-    assert parent["next_run_at"] != "2026-01-05T08:00:00"  # a scheduled alert moves on
-
-    # A failure notice to the owner is suppressed the same way, never reported as a failure.
-    owner = {"name": "Report Owner", "email": "owner@example.com"}
-    monkeypatch.setattr(recurrences, "_launch_outlook_payload", email_router._launch_outlook_payload)
-    monkeypatch.setattr(recurrences, "_failure_notification_message", lambda *args: dict(MESSAGE))
-    assert recurrences._notify_owner_of_failure({}, owner, "boom") == {
-        "status": "not_sent", "owner_name": "Report Owner", "reason": OFF,
-    }
-
-
-def test_a_pipeline_summary_is_not_sent_and_stays_resendable(app_db, monkeypatch):
-    with database.get_db() as db:
-        report_id = db.execute("INSERT INTO reports(name) VALUES ('Operations')").lastrowid
-        run_id = db.execute(
-            """INSERT INTO pipeline_runs (report_id, status, stage, plan_hash, plan_json)
-               VALUES (?, 'succeeded', 'complete', 'hash', ?)""",
-            (report_id, '{"report": {"name": "Operations"}, "recipient": {"email": "owner@example.test"}}'),
-        ).lastrowid
-        db.execute(
-            "INSERT INTO pipeline_run_steps (run_id, step_type, sequence_no, status) VALUES (?, 'notification', 9, 'pending')",
-            (run_id,),
-        )
-    monkeypatch.setattr(pipelines, "_summary_html", lambda run: "<p>synthetic</p>")
-    _sending(False)
-
-    pipelines._submit_summary(run_id)
-
-    run = pipelines.get_pipeline_run(run_id)
-    assert (run["notification_status"], run["notification_error"]) == ("not_sent", OFF)
-    step = next(item for item in run["steps"] if item["step_type"] == "notification")
-    assert (step["status"], step["error"]) == ("skipped", OFF)
-    assert _dispatch_count() == 0
-
-
 def test_scanner_failure_notices_are_not_queued_while_off(app_db, monkeypatch):
     notifications.save_notification_settings(["ops@example.test"])
     marked = []
@@ -257,6 +187,3 @@ def test_the_email_page_shows_the_notice_and_disables_only_sending():
     assert 'email-server-send" data-owner="${esc(s.owner_name)}" ${missingEmail || !sendingOn ? "disabled" : ""}' in page
     assert 'id="email-alert-send-selected" ${sendingOn ? "" : "disabled"}' in page
     assert 'id="email-alert-draft-selected">' in page  # drafts are never disabled by the switch
-    run_now = source[source.index('document.querySelectorAll(".rec-run")'):]
-    run_now = run_now[:run_now.index("}));")]
-    assert 'result.status === "not_sent" ? result.reason' in run_now  # never "No matching rows"
