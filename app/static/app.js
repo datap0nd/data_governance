@@ -482,6 +482,7 @@ function actionTypeBadge(type, neutral = false) {
         dependency_stale: "Upstream Newer",
         schedule_discrepancy: "Schedule Mismatch",
         flow_failed: "Flow Failed",
+        flow_waiting: "Flow Waiting",
         best_practice: "Model Quality",
         documentation_missing: "Documentation",
     };
@@ -500,6 +501,7 @@ function actionTypeBadge(type, neutral = false) {
         dependency_stale: "badge-yellow",
         schedule_discrepancy: "badge-yellow",
         flow_failed: "badge-red",
+        flow_waiting: "badge-yellow",
         best_practice: "badge-yellow",
         documentation_missing: "badge-yellow",
     };
@@ -7838,6 +7840,24 @@ function _flowSourceGroup(flow) {
     return flow.html_report ? "HTML" : flow.source_type === "file" ? "Local" : flow.source_type === "outlook" ? "Outlook" : flow.source_type === "python" ? "Python" : ({asap_portal: "ASAP", gscm_portal: "GSCM"}[flow.source_adapter] || "Web");
 }
 
+// A due schedule can be waiting even when the last run succeeded or no run exists yet.
+function _flowScheduleWaitText(flow) {
+    const reason = flow.schedule_wait_reason?.trim();
+    return reason ? `Waiting · ${reason}` : "";
+}
+
+function _flowScheduleWaitHtml(flow) {
+    return `<div id="flow-wait-${flow.id}" class="flow-schedule-wait flow-html-warning" role="status">${esc(_flowScheduleWaitText(flow))}</div>`;
+}
+
+function _flowPatchScheduleWait(flow, latest) {
+    flow.schedule_wait_reason = latest?.schedule_wait_reason || null;
+    const note = document.getElementById(`flow-wait-${flow.id}`);
+    if (!note) return;
+    const text = _flowScheduleWaitText(flow);
+    if (note.textContent !== text) note.textContent = text;
+}
+
 function _flowRowModel(flow, runs = [], catalog = {}) {
     const group = _flowSourceGroup(flow);
     const scripts = _flowPythonScriptNames(flow);
@@ -7878,7 +7898,7 @@ function _flowRowHtml(row) {
         <td class="flow-path-cell">${esc(row.source || "—")}${flow.html_report ? _flowHtmlLinksHtml(flow.html_report) : ""}</td>
         <td>${flow.html_report ? "HTML report refresh" : flow.source_type === "python" ? flow.python_run_mode === "run" ? `Runs ${_flowPythonScriptNames(flow).length} script(s)<small>No output file</small>` : `${_flowPythonScriptNames(flow).length} Python script(s)<small>${flow.sql_handoff_enabled ? "Final CSV → SQL" : `Final ${esc(String(flow.file_format || "csv").toUpperCase())} file`}</small>` : flow.source_type === "outlook" ? `CSV or Excel attachment<small>Original filename · default Inbox</small>` : flow.source_type === "file" ? `CSV or Excel file<small>${flow.local_file_worksheet ? `Worksheet: ${esc(flow.local_file_worksheet)} · ` : ""}Private snapshots · latest 3</small>` : `${esc(flow.download_mode === "one_per_period" || flow.download_mode === "one_per_week" ? `One ${((window._flowsState?.catalog?.asap_download_types || []).find(item => item.key === flow.asap_download_type)?.label || String(flow.file_format || "csv").toUpperCase())} every ${flow.window_weeks || 1} week(s)` : `${flow.export_views?.length || 1} ${((window._flowsState?.catalog?.asap_download_types || []).find(item => item.key === flow.asap_download_type)?.label || String(flow.file_format || "csv").toUpperCase())} export(s)`)}<small>${flow.period_strategy === "none" ? "No period prompt" : flow.period_strategy === "latest" ? "Start to latest available" : flow.period_strategy === "rolling" ? "Rolling window" : "Fixed start + end"}</small>`}${(flow.source_type === "python" && flow.python_run_mode === "run") || flow.html_report ? "" : `<small>${flow.output_mode === "direct_replace" ? "Direct files · exact-name replacement" : "Run folders · newest 3"}</small>`}${flow.html_report ? "" : `<small>${esc(row.to || "")}${flow.sql_handoff_enabled ? ` · SQL ${esc(flow.sql_mode)}` : ""}${flow.email_delivery?.enabled ? ` · Email ${flow.email_delivery.recipients?.length || 0} recipient(s)` : ""}</small>`}</td>
         <td>${["outlook", "file", "python"].includes(flow.source_type) ? "—" : `<select class="flow-inline-edit" data-id="${flow.id}" data-field="browser_mode" data-flow-focus="browser-${flow.id}" aria-label="Browser: ${esc(flow.name)}" ${locked}><option value="headless" ${flow.browser_mode !== "headed" ? "selected" : ""}>Headless</option><option value="headed" ${flow.browser_mode === "headed" ? "selected" : ""}>Headed</option></select>`}</td>
-        <td>${esc(_flowScheduleLabel(flow))}</td>
+        <td>${esc(_flowScheduleLabel(flow))}${_flowScheduleWaitHtml(flow)}</td>
         <td><div class="flow-last-run">${_flowLastRunHtml(activeRun || { status: flow.last_status, created_at: flow.last_run_at })}</div>${flow.sql_reconciliation_required && flow.sql_mode === "append" ? '<small class="flow-error">SQL reconciliation required</small>' : ""}</td>
         <td class="flow-row-actions">${button("flow-run", activeRun?.status === "queued" ? "Start now" : activeRun ? "Running" : "Run", `data-idle-label="Run" ${activeRun && activeRun.status !== "queued" ? "disabled" : ""}`)}<button class="btn-sm btn-outline btn-danger-outline flow-stop" type="button" data-id="${flow.id}" data-flow-focus="flow-stop-${flow.id}" ${activeRun ? "" : "hidden"}>Stop</button>${button("flow-edit", editable ? "Edit" : "View", editable ? "" : `aria-label="View ${esc(flow.name)} (read only)"`)}<details class="flow-row-menu"><summary aria-label="More actions: ${esc(flow.name)}" data-flow-focus="more-${flow.id}">More</summary><div>${button("flow-history", "Run history")}${button("flow-open-folder", "Open folder")}${flow.flow_folder ? button("flow-standalone-status", "Flow files") : ""}${editable ? button("flow-classification", (flow.classification || "production") === "draft" ? "Move to Production" : "Move to Draft", `data-classification="${(flow.classification || "production") === "draft" ? "production" : "draft"}"`) : ""}${editable && flow.sql_reconciliation_required && flow.sql_mode === "append" ? button('flow-sql-reconciled', 'Acknowledge SQL reconciliation') : ''}${editable ? `<button class="btn-sm btn-outline btn-danger-outline flow-delete" type="button" data-id="${flow.id}" data-flow-focus="flow-delete-${flow.id}">Delete</button>` : ""}</div></details></td>
     </tr>`;
@@ -8874,7 +8894,7 @@ function _flowHtmlRowHtml(flow, context) {
     return `<tr data-flow-id="${flow.id}">
         <td class="flow-path-cell"><strong>${esc(flow.name)}</strong>${report.repository_url ? `<small><a href="${esc(report.repository_url)}" target="_blank" rel="noopener noreferrer">${esc(report.repository_url)}</a></small>` : '<small class="flow-html-warning">No repository link. Remove this line and add the report again.</small>'}</td>
         <td>${esc(owner?.name || "Unassigned")}${ownerNote}</td>
-        <td>${report.damaged ? '<span class="flow-muted">—</span>' : _flowHtmlRefreshCell(flow, context.views, context.pending.get(flow.id), editable)}</td>
+        <td>${report.damaged ? '<span class="flow-muted">—</span>' : _flowHtmlRefreshCell(flow, context.views, context.pending.get(flow.id), editable)}${_flowScheduleWaitHtml(flow)}</td>
         <td class="flow-html-last">${_flowHtmlLastHtml(flow, run)}</td>
         <td class="flow-row-actions">${run ? `<button class="btn-sm btn-outline btn-danger-outline flow-stop" type="button" data-id="${flow.id}" data-flow-focus="flow-stop-${flow.id}">Stop</button>` : button("flow-html-run", "Run", ready ? "" : "disabled")}${button("flow-history", "Run history")}${_flowCanEdit(flow) ? `<button class="btn-sm btn-outline btn-danger-outline flow-delete" type="button" data-id="${flow.id}" data-flow-focus="flow-delete-${flow.id}">Remove</button>` : `<small>Only ${esc(owner?.name || "the host PC")}${owner ? " or the host PC" : ""} can change this line.</small>`}</td>
     </tr>`;
@@ -8994,7 +9014,7 @@ function _flowHtmlRedraw(savedId = null, unasked = false) {
         for (const row of [...body.children]) if (row !== held) row.remove();
         rows.slice(0, index).forEach(row => body.insertBefore(row, held));
         rows.slice(index + 1).forEach(row => body.appendChild(row));
-        for (const selector of [".flow-html-last", ".flow-row-actions", ".flow-html-saved"]) {
+        for (const selector of [".flow-html-last", ".flow-row-actions", ".flow-html-saved", ".flow-schedule-wait"]) {
             const from = twin.querySelector(selector), to = held.querySelector(selector);
             if (from && to && to.innerHTML !== from.innerHTML) to.innerHTML = from.innerHTML;
         }
@@ -9023,6 +9043,8 @@ async function _flowHtmlPoll() {
         const activity = await api("/api/flows/activity");
         if (state !== window._flowsState || state.view !== "html") return;
         state.activity = activity;
+        const latest = new Map(activity.latest_runs.map(run => [Number(run.flow_id), run]));
+        for (const flow of state.flows) _flowPatchScheduleWait(flow, latest.get(flow.id));
         const signature = JSON.stringify([activity.active_runs.map(run => [run.id, run.status]), activity.latest_runs.map(run => [run.id, run.status])]);
         // Also every 30 s or so: a skipped scheduled refresh changes a line without any run.
         state.htmlTick = (state.htmlTick || 0) + 1;
@@ -9810,6 +9832,7 @@ function _flowPatchActivity(activity) {
     for (const flow of flows) {
         const run = active.get(flow.id) || latest.get(flow.id);
         const before = _flowLastResult(flow);
+        _flowPatchScheduleWait(flow, latest.get(flow.id));
         flow.last_status = run?.status || null;
         flow.last_run_at = run?.created_at || null;
         if (["queued", "claimed", "running"].includes(flow.last_status)) { flow.last_result = before; continue; }
@@ -9884,8 +9907,8 @@ function _flowFollowFlows(state, activity) {
             const flow = known.get(item.id);
             if (!flow) return item;
             // The run fields stay as the activity snapshot left them: it is the newer of the two.
-            const {last_status, last_run_at, last_result} = flow;
-            return Object.assign(flow, item, {last_status, last_run_at, last_result});
+            const {last_status, last_run_at, last_result, schedule_wait_reason} = flow;
+            return Object.assign(flow, item, {last_status, last_run_at, last_result, schedule_wait_reason});
         });
         state.flowsSignature = signature;
         if (html() !== before) { state.flowsStale = true; draw(); }
@@ -10700,7 +10723,23 @@ function _bindFlowWorkspace() {
         const flow = state.flows.find(item => item.id === Number(button.dataset.id));
         if (flow) _flowDeleteDialog(flow);
     });
-    document.querySelectorAll(".flow-enabled-switch").forEach(input => input.onchange = async () => { const enabled = input.checked; input.disabled = true; try { const updated = await _flowWrite(state, () => apiPatch(`/api/flows/${input.dataset.id}/enabled`, { enabled })); const flow = state.flows.find(item => item.id === updated.id); Object.assign(flow, updated); input.disabled = false; toast(enabled ? "Flow activated" : "Flow paused"); } catch (err) { input.checked = !enabled; input.disabled = false; toast("Flow status not changed: " + err.message); } });
+    document.querySelectorAll(".flow-enabled-switch").forEach(input => input.onchange = async () => {
+        const enabled = input.checked;
+        input.disabled = true;
+        try {
+            const updated = await _flowWrite(state, () => apiPatch(`/api/flows/${input.dataset.id}/enabled`, { enabled }));
+            const flow = state.flows.find(item => item.id === updated.id);
+            Object.assign(flow, updated);
+            if (state === window._flowsState && state.view === "list") {
+                _flowPatchScheduleWait(flow, updated);
+                _flowRefreshActivity();
+            }
+            toast(enabled ? "Flow activated" : "Flow paused");
+        } catch (err) {
+            input.checked = !enabled;
+            toast("Flow status not changed: " + err.message);
+        } finally { input.disabled = false; }
+    });
     document.querySelectorAll(".flow-run").forEach(button => button.onclick = async () => { const flow = state.flows.find(item => item.id === Number(button.dataset.id)); button.disabled = true; button.dataset.busy = "true"; try { await apiPost(`/api/flows/${button.dataset.id}/run`); toast(flow?.source_type === "python" ? (flow.python_run_mode === "run" ? "Run queued. The scripts start in the signed-in Windows session, as they would from PowerShell." : "Run queued. The worker will run the Python scripts in order.") : flow?.source_type === "file" ? "Run queued. The worker will read the configured file and force a new snapshot." : flow?.source_type === "outlook" ? "Run queued. The worker will check the signed-in user's Outlook Inbox." : flow?.browser_mode === "headed" ? "Run queued. The selected browser is opening in the BI desktop." : "Run queued for the background worker"); } catch (err) { toast("Run not queued: " + err.message); button.disabled = false; } finally { delete button.dataset.busy; button.disabled = false; _flowRefreshActivity(); } });
     document.querySelectorAll(".flow-stop").forEach(button => button.onclick = async () => { button.disabled = true; button.dataset.busy = "true"; try { const result = await apiPost(`/api/flows/${button.dataset.id}/stop`); toast(result.message || "Run stopped"); } catch (err) { toast("Run not stopped: " + err.message); button.disabled = false; } finally { delete button.dataset.busy; button.disabled = false; _flowRefreshActivity(); } });
     document.querySelectorAll(".flow-retry-views").forEach(button => button.onclick = async () => { button.disabled = true; try { const result = await apiPost(`/api/flows/runs/${button.dataset.id}/retry-views`); toast(`View refresh queued - ${result.remaining_views} view(s) left; SQL insertion is not repeated`); } catch (err) { toast("View refresh not queued: " + err.message); button.disabled = false; return; } _flowReloadRunsAfter(button); });

@@ -56,6 +56,7 @@ ACTION_TYPE_LABELS = {
     "task_failed": "Scheduled task failed",
     "script_failed": "Script failed",
     "flow_failed": "Flow failed",
+    "flow_waiting": "Scheduled Flow waiting for its output",
 }
 
 PRIORITY_ORDER = {"high": 0, "medium": 1, "low": 2}

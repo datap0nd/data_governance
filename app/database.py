@@ -2149,6 +2149,8 @@ MIGRATIONS = [
         updated_by  TEXT,
         updated_at  TEXT
     )""",
+    # Keep the original next_run_at while another writer holds the output.
+    "ALTER TABLE flows ADD COLUMN schedule_wait_reason TEXT",
 ]
 
 
