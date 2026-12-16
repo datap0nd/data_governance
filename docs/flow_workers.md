@@ -27,6 +27,20 @@ Start visible workers also opens those windows explicitly. Windows use the
 signed-in BI desktop session and close after work ends and 60 seconds idle.
 Helpers stay available while a coordinator prepares the run or waits for SSO.
 
+## When another Flow holds the output
+
+If two scheduled Flows need the same SQL table, output file, direct output
+folder or HTML report, only one writer can start. The other keeps its original
+due time. **Waiting** on its row names the blocker. The scheduler checks every
+minute, oldest due time first, and queues the waiting Flow once the output is
+free. It rechecks the current configuration and credentials each time.
+
+After **Time allowed after a scheduled refresh** in Settings, the owner gets
+one Alert. It clears on the next scheduling check after the wait ends.
+Pausing the Flow or changing its schedule cancels the wait. Several triggers
+that pass while waiting count as one pending run. A trigger that arrives
+while the same Flow is already queued or running is still skipped.
+
 ## Download and render waits
 
 A worker never caps a transfer that is still moving. During a portal download it

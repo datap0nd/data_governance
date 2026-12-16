@@ -398,6 +398,7 @@ def _duplicates(files: list[dict]) -> list[dict]:
         shown = _names(names)
         findings.append({
             "check": DUPLICATE, "subject": " | ".join(sorted(item["subject"] for item in same))[:400],
+            "subjects": sorted(item["subject"] for item in same),
             "reason": f"{shown} are byte for byte the same file ({size_text(same[0]['file_size'])}). "
                       "Different periods or files should not have identical content.",
             "mark": shown, "remember": True, "value": float(len(same)), "file": same[0],
@@ -413,10 +414,10 @@ def _missing_files(files: list[dict], history_files: list[list[dict]]) -> list[d
         return []
     before = {item["subject"]: item["filename"] for item in history_files[0]}
     now = {item["subject"] for item in files}
-    missing = sorted(set(before) - now) if now <= set(before) else []
+    missing_subjects = sorted(set(before) - now) if now <= set(before) else []
     # A period names itself; a file without one is named by its file name.
     missing = [subject if any(item["subject"] == subject and item["period_alone"]
-                              for item in history_files[0]) else before[subject] for subject in missing]
+                              for item in history_files[0]) else before[subject] for subject in missing_subjects]
     named = f" Missing: {', '.join(missing[:10])}." if 0 < len(missing) <= 10 else ""
     facts = [
         {"label": "This run", "value": count_text(len(files), "file"), "suspect": True},
@@ -426,6 +427,7 @@ def _missing_files(files: list[dict], history_files: list[list[dict]]) -> list[d
         facts.append({"label": "Missing", "value": ", ".join(missing[:10]), "suspect": True})
     return [{
         "check": MISSING_FILES, "subject": "", "value": float(len(files)), "facts": facts,
+        "subjects": missing_subjects, "expected_count": counts[0],
         "visual": {"kind": "count", "have": len(files), "usual": counts[0]},
         "mark": f"This run produced {count_text(len(files), 'file')}",
         "reason": f"This run produced {count_text(len(files), 'file')}. "
@@ -466,7 +468,7 @@ def _volume(run, files: list[dict], history: list, history_files: dict, config: 
     measure = _volume_measure(run, files, history, history_files)
     if measure is None:
         return []
-    _name, noun, floor, this_run, last_runs, value, earlier = measure
+    name, noun, floor, this_run, last_runs, value, earlier = measure
     amounts = [amount for _row, amount in earlier]
     text = (lambda amount: count_text(amount, noun)) if noun else size_text
     short = (lambda amount: f"{int(amount):,}") if noun else None
@@ -481,6 +483,7 @@ def _volume(run, files: list[dict], history: list, history_files: dict, config: 
     usual = _range_text(amounts, text, short)
     return [{
         "check": check, "subject": "", "value": float(value), "mark": mark,
+        "measure": name, "bounds": [min(amounts) * share, max(amounts) / share],
         "reason": f"{mark}. {last_runs.format(len(amounts), usual)}.{note}",
         "facts": [
             {"label": "This run", "value": text(value), "suspect": True},
@@ -535,11 +538,11 @@ def reads_folders(run) -> bool:
             and not run["html_report_json"] and bool(_loads(run["python_scripts_json"], [])))
 
 
-def scan_script_folders(run) -> list[dict]:
-    """Files written under each script's folder while the run was going: name and size."""
+def scan_script_folders(run) -> tuple[list[dict], bool]:
+    """Return observed files and completeness. A partial scan can raise an issue, never clear one."""
     started, finished = _parse(run["started_at"]), _parse(run["finished_at"])
     if not started or not finished:
-        return []
+        return [], False
     window = (started - timedelta(seconds=5)).replace(tzinfo=timezone.utc).timestamp(), \
              (finished + timedelta(seconds=60)).replace(tzinfo=timezone.utc).timestamp()
     folders = []
@@ -547,7 +550,7 @@ def scan_script_folders(run) -> list[dict]:
         folder = Path(str(script)).parent
         if str(folder) not in {str(item) for item in folders}:
             folders.append(folder)
-    found, visited = [], 0
+    found, visited, complete = [], 0, True
     for root in folders:
         pending = [(root, 0)]
         while pending and visited < _SCAN_ENTRIES:
@@ -555,11 +558,12 @@ def scan_script_folders(run) -> list[dict]:
             try:
                 entries = list(os.scandir(folder))
             except OSError:
+                complete = False
                 continue
             for entry in entries:
                 visited += 1
                 if visited > _SCAN_ENTRIES:
-                    break
+                    return found, False
                 name = entry.name
                 try:
                     if entry.is_dir(follow_symlinks=False):
@@ -572,12 +576,15 @@ def scan_script_folders(run) -> list[dict]:
                         continue
                     stat = entry.stat(follow_symlinks=False)
                 except OSError:
+                    complete = False
                     continue
                 if window[0] <= stat.st_mtime <= window[1]:
                     found.append({"period_key": None, "file_path": entry.path, "filename": name,
                                   "file_size": stat.st_size, "checksum": None, "row_count": None,
                                   "folder": str(Path(entry.path).parent)})
-    return found
+        if pending:
+            complete = False
+    return found, complete
 
 
 def _scanned_findings(scanned: list[dict], config: dict) -> list[dict]:
@@ -633,18 +640,31 @@ def _keep(db, run, finding: dict, now: str) -> int | None:
         "facts": finding.get("facts") or [], "value": finding.get("value"),
         "folders": _folders(run, finding), "query": starter_query(run),
         "run_at": run["finished_at"], "mark": finding.get("mark") or "",
-        **{key: finding[key] for key in ("history", "previous_run", "visual") if key in finding},
+        **{key: finding[key] for key in ("history", "previous_run", "visual", "subjects", "expected_count",
+                                         "measure", "bounds") if key in finding},
     }
     title = TITLES[finding["check"]]
     last = db.execute(
-        """SELECT id, status, detail_json FROM flow_validation_issues
+        """SELECT id, status, detail_json, run_id FROM flow_validation_issues
             WHERE flow_id=? AND check_key=? AND subject=? ORDER BY id DESC LIMIT 1""",
         (run["flow_id"], finding["check"], finding["subject"]),
     ).fetchone()
     if last is not None and last["status"] in (OPEN, WRONG):
+        if last["run_id"] > run["id"]:
+            return None  # An older folder scan finished late.
+        # Recurrence updates the card, but must not lower the bar for closing it.
+        previous = _loads(last["detail_json"], {})
+        if finding["check"] == MISSING_FILES:
+            subjects = _missing_subjects(db, last, previous)
+            detail["subjects"] = (sorted(set(subjects) | set(detail["subjects"])) if subjects is not None else None)
+            detail["expected_count"] = max(previous.get("expected_count", 0), detail["expected_count"])
+        if finding["check"] in (VOLUME_DROP, VOLUME_SPIKE):
+            detail["baseline_run"] = previous.get("baseline_run", last["run_id"])
+            for key in ("measure", "bounds"):
+                detail[key] = previous.get(key)
         db.execute(
             """UPDATE flow_validation_issues
-                  SET run_id=?, title=?, reason=?, detail_json=?, seen_count=seen_count+1, updated_at=?
+                  SET run_id=?, title=?, reason=?, detail_json=?, seen_count=seen_count+1, updated_at=?, verified_run_id=NULL
                 WHERE id=?""",
             (run["id"], title, finding["reason"], json.dumps(detail), now, last["id"]),
         )
@@ -695,6 +715,116 @@ def find(db, run, config: dict, scanned: list[dict] | None = None) -> list[dict]
     return findings
 
 
+def _file_recovered(issue, detail, files, config, *, from_disk: bool) -> bool:
+    """Require the suspect file itself and enough comparable peers, even if detection stayed quiet."""
+    key, floor = ("file_size", _SIZE_FLOOR) if issue["check_key"] == SMALL_FILE else ("row_count", _ROWS_FLOOR)
+    if from_disk:
+        folder = next((f["path"] for f in detail.get("folders", []) if f["label"] == "Downloads"), None)
+        files = [item for item in files if item["folder"] == folder]
+    matches = [item for item in files
+               if (item["filename"].casefold() if from_disk else item["subject"]) == issue["subject"]]
+    if len(matches) != 1:
+        return False
+    item = matches[0]
+    value = item.get(key)
+    peers = [other[key] for other in files if other is not item and other["family"] == item["family"]
+             and other.get(key) is not None]
+    if value is None or not peers or len(peers) + 1 < config["min_files"]:
+        return False
+    typical = statistics.median(peers)
+    return (typical >= floor and value > detail["value"]
+            and value >= typical * config["small_percent"] / 100)
+
+
+def _missing_subjects(db, issue, detail):
+    if "subjects" in detail:
+        return detail["subjects"]
+    # Rebuild pre-upgrade cards from the last clean delivery, never from a truncated display label.
+    original = _run(db, issue["run_id"])
+    history = _history(db, original, _COUNT_RUNS, clean=True) if original else []
+    if not history:
+        return None
+    files = _files(db, [original["id"], history[0]["id"]])
+    before = {item["subject"] for item in files[history[0]["id"]]}
+    then = {item["subject"] for item in files[original["id"]]}
+    if len(before) != detail.get("visual", {}).get("usual") or len(then) != detail.get("value"):
+        return None
+    return sorted(before - then) if then <= before else []
+
+
+def _volume_recovered(db, issue, detail, run, files, config) -> bool:
+    # The absence of a row count cannot be made up for by a file of the usual size.
+    measure, bounds = detail.get("measure"), detail.get("bounds")
+    if not measure or not bounds:
+        # Pre-upgrade cards have no saved measure. Reconstruct it from the original run.
+        original = _run(db, detail.get("baseline_run", issue["run_id"]))
+        if not original:
+            return False
+        history = _history(db, original, config["history_runs"], clean=True)
+        recorded = _files(db, [original["id"], *(row["id"] for row in history)])
+        prior = _volume_measure(original, recorded[original["id"]], history, recorded)
+        if not prior:
+            return False
+        measure = prior[0]
+        amounts = [value for _, value in prior[-1]]
+        share = config["volume_percent"] / 100
+        bounds = (min(amounts) * share, max(amounts) / share)
+    read = next((entry[-1] for entry in _MEASURES if entry[0] == measure), None)
+    value = read(run, files) if read else None
+    return value is not None and bounds[0] <= value <= bounds[1]
+
+
+def _recovered(db, issue, run, files, config, *, from_disk: bool) -> bool:
+    check = issue["check_key"]
+    detail = _loads(issue["detail_json"], {})
+    if check in (SMALL_FILE, FEW_ROWS):
+        return _file_recovered(issue, detail, files, config, from_disk=from_disk)
+    if from_disk:
+        return False
+    if check in (VOLUME_DROP, VOLUME_SPIKE):
+        return _volume_recovered(db, issue, detail, run, files, config)
+    current = {item["subject"]: item["checksum"] for item in files}
+    if not current or len(current) != len(files):
+        return False
+    if check == MISSING_FILES:
+        expected = detail.get("expected_count") or detail.get("visual", {}).get("usual")
+        subjects = _missing_subjects(db, issue, detail)
+        return bool(expected and len(current) >= expected and subjects is not None and set(subjects) <= current.keys())
+    if check == DUPLICATE:
+        subjects = detail.get("subjects")
+        if not subjects:  # Older issues kept only the group's display name.
+            original = _files(db, [issue["run_id"]])[issue["run_id"]]
+            subjects = next((group["subjects"] for group in _duplicates(original)
+                             if group["subject"] == issue["subject"]), [])
+        sums = {current.get(subject) for subject in subjects}
+        return len(subjects) >= 2 and all(sums) and len(sums) == len(subjects)
+    if check == UNCHANGED:
+        original = _files(db, [issue["run_id"]])[issue["run_id"]]
+        before = {item["subject"]: item["checksum"] for item in original}
+        return (len(before) == len(original) and before.keys() == current.keys()
+                and all(before.values()) and all(current.values()) and before != current)
+    return False
+
+
+def _verify_outstanding(db, run, config, scanned, complete) -> None:
+    """The latest checked whole run must positively verify each outstanding finding."""
+    issues = db.execute(
+        """SELECT id, run_id, check_key, subject, detail_json FROM flow_validation_issues
+            WHERE flow_id=? AND status IN (?, ?) AND run_id<?""",
+        (run["flow_id"], OPEN, WRONG, run["id"])).fetchall()
+    if not issues:
+        return
+    # Folder scans may finish out of order. Never certify using a superseded scan.
+    if db.execute("SELECT 1 FROM flow_validation_runs WHERE flow_id=? AND run_id>? LIMIT 1",
+                  (run["flow_id"], run["id"])).fetchone():
+        return
+    files = scanned if scanned is not None else _files(db, [run["id"]])[run["id"]]
+    for issue in issues:
+        verified = complete and _recovered(db, issue, run, files, config, from_disk=scanned is not None)
+        db.execute("UPDATE flow_validation_issues SET verified_run_id=? WHERE id=?",
+                   (run["id"] if verified else None, issue["id"]))
+
+
 def check_run(run_id: int, *, scan: bool = True) -> list[int]:
     """Check one succeeded run once; returns the ids of the issues it raised or updated.
 
@@ -715,7 +845,7 @@ def check_run(run_id: int, *, scan: bool = True) -> list[int]:
     if from_disk and not scan:
         return []
     # Folders are read outside any transaction: a slow share must not hold the database.
-    scanned = scan_script_folders(run) if from_disk else None
+    scanned, complete = scan_script_folders(run) if from_disk else (None, True)
     now = _now()
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -724,6 +854,8 @@ def check_run(run_id: int, *, scan: bool = True) -> list[int]:
         findings = find(db, run, config, scanned)
         kept = [_keep(db, run, finding, now) for finding in findings]
         kept = [issue_id for issue_id in kept if issue_id is not None]
+        if run["trigger_type"] not in _PARTIAL:
+            _verify_outstanding(db, run, config, scanned, complete)
         db.execute(
             "INSERT INTO flow_validation_runs (run_id, flow_id, checked_at, issues) VALUES (?, ?, ?, ?)",
             (run["id"], run["flow_id"], now, len(kept)),
@@ -795,6 +927,7 @@ def _issue_out(row) -> dict:
         "visual": detail.get("visual"),
         "decided_by": row["decided_by"], "decided_at": row["decided_at"], "created_at": row["created_at"],
         "comment": row["comment"] or "", "fixed_run_id": row["fixed_run_id"],
+        "verification_pending": row["status"] == WRONG and row["verified_run_id"] is None,
     }
 
 
@@ -894,27 +1027,25 @@ def decide(issue_id: int, decision: str, actor: str, comment: str | None = None)
             raise ValueError(f"{row['decided_by'] or 'Someone'} already decided this one. Reload the list.")
         fixed_run = None
         if decision == "fixed":
-            # A sense check, so "fixed" is not a way to empty the list: the checks must have looked
-            # at a later run of the Flow. A run that still showed the problem would have moved the
-            # issue to that run, so a later checked one means they no longer find it. A run the
-            # checks pass over (an SQL or view-refresh retry, one with nothing new, a remote test)
-            # or have not finished reading is no evidence either way, and neither is a resumed
-            # run, which holds only the files the failed run left.
-            fixed_run = db.execute(
-                f"""SELECT MAX(v.run_id) FROM flow_validation_runs v JOIN flow_runs r ON r.id=v.run_id
-                     WHERE v.flow_id=? AND v.run_id>? AND r.trigger_type NOT IN ({",".join("?" * len(_PARTIAL))})""",
-                (row["flow_id"], row["run_id"], *_PARTIAL)).fetchone()[0]
-            if fixed_run is None:
-                if not limits()["enabled"]:
-                    raise ValueError("The checks are switched off, so no run can show that this is gone. Switch them "
-                                     "on in System > Settings > Dashboard > Data issues, run the Flow, then mark it fixed.")
+            if not limits()["enabled"]:
+                raise ValueError("The checks are switched off, so no run can show that this is gone. Switch them "
+                                 "on in System > Settings > Dashboard > Data issues, run the Flow, then mark it fixed.")
+            fixed_run = row["verified_run_id"]
+            if not fixed_run and db.execute(
+                    f"""SELECT 1 FROM flow_validation_runs v JOIN flow_runs r ON r.id=v.run_id
+                         WHERE v.flow_id=? AND v.run_id>? AND r.trigger_type NOT IN ({",".join("?" * len(_PARTIAL))})
+                         LIMIT 1""", (row["flow_id"], row["run_id"], *_PARTIAL)).fetchone():
+                raise ValueError("Verification pending. The latest check could not confirm this issue was corrected. "
+                                 "Check the affected data and run the full Flow again.")
+            if not fixed_run:
                 raise ValueError(f"No run of this Flow has been checked since run {row['run_id']}, which shows this. "
                                  "Run the Flow again, then mark it fixed.")
         db.execute(
             """UPDATE flow_validation_issues
-                  SET status=?, decided_by=?, decided_at=?, comment=?, fixed_run_id=?, updated_at=? WHERE id=?""",
+                  SET status=?, decided_by=?, decided_at=?, comment=?, fixed_run_id=?, updated_at=?,
+                      verified_run_id=CASE WHEN ? THEN NULL ELSE verified_run_id END WHERE id=?""",
             (status, None if status == OPEN else actor, None if status == OPEN else now,
-             comment if decision in COMMENTED else None, fixed_run, now, int(issue_id)),
+             comment if decision in COMMENTED else None, fixed_run, now, decision == "reopen", int(issue_id)),
         )
         return _issue_out(db.execute(f"{_SELECT} WHERE i.id=?", (int(issue_id),)).fetchone())
 

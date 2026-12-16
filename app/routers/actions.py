@@ -112,6 +112,8 @@ def _recommendation_for(action_type: str) -> str | None:
         return "Check the script log for errors. The linked scheduled task(s) may need to be re-run after fixing."
     if action_type == "flow_failed":
         return "Open the Flow, review its latest run error, and refresh it again after correcting the cause."
+    if action_type == "flow_waiting":
+        return "Check the run holding the output. The waiting Flow will retry automatically when it is free."
     if action_type == "changed_query":
         return "Open the saved query diff and confirm downstream usage is still correct."
     if action_type == "schedule_discrepancy":
@@ -133,6 +135,7 @@ TRIAGE_TYPE_WEIGHT = {
     "task_failed": 620,
     "script_failed": 620,
     "flow_failed": 720,
+    "flow_waiting": 700,
     "changed_query": 420,
     "data_quality": 850,
     "dependency_stale": 800,
@@ -150,6 +153,7 @@ def _issue_reason(action_type: str) -> str:
         "task_failed": "Scheduled task failed",
         "script_failed": "Script-linked refresh failed",
         "flow_failed": "Flow refresh failed",
+        "flow_waiting": "Scheduled Flow is still waiting for its output",
         "changed_query": "Source query changed",
         "data_quality": "Automated data-quality check failed",
         "dependency_stale": "Materialized view is behind upstream data",

@@ -57,6 +57,8 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext([
+    slice('function actionTypeBadge(', 'function _queryHistoryEndpointForAction('),
+    slice('function _flowScheduleWaitText(', 'function _flowRowModel('),
     slice('// --- HTML report refresh Flows', 'function _flowBuilderHtml('),
     slice('function _flowRunsHtml(runs)', 'async function renderFlows()'),
     slice("// True while redrawing the list would take", '// Scheduled days count from'),
@@ -85,6 +87,11 @@ assert.match(context._flowHtmlRefreshCell(report(4), [view], {when: 'view'}, tru
 const twice = {flows: [report(4), report(4), report(5)], people: [], htmlPending: new Map()};
 assert.equal(context._flowHtmlRowsHtml(twice).match(/<tr data-flow-id="4"/g).length, 1);
 assert.equal(context._flowHtmlRowsHtml(twice).match(/<tr data-flow-id=/g).length, 2);
+const blockedReport = report(4, {schedule_wait_reason: 'Output in use by <Finance> & QA'});
+const blockedRow = context._flowHtmlRowsHtml({flows: [blockedReport]});
+assert.match(blockedRow, /flow-html-refresh[\s\S]*Waiting · Output in use by &lt;Finance&gt; &amp; QA<\/div><\/td>/);
+assert.doesNotMatch(blockedRow, /<Finance>/);
+assert.match(context.actionTypeBadge('flow_waiting'), /badge-yellow">Flow Waiting<\/span>/);
 assert.match(source, /state\.flows = \[\.\.\.state\.flows\.filter\(item => item\.id !== flow\.id\), flow\];/,
     'An added report replaces a line the poll already brought in; it is never appended');
 assert.doesNotMatch(source, /state\.flows\.push\(/);
@@ -181,6 +188,23 @@ await settle();
 assert.equal(state.flows.length, 2);
 same(redraws, [[null, true]]);
 same(waiting(), [5000]);
+// No run starts or ends while a refresh waits. Only the note changes, leaving
+// the schedule control in use and both saved and pending edits alone.
+const waitNote = elements['flow-wait-4'] = {textContent: ''};
+const changes = {time: '09:45'};
+state.htmlPending.set(4, changes);
+for (const reason of ['Output in use by <Finance>', 'Output in use by QA', null]) {
+    fire(5000);
+    take('GET', '/api/flows/activity').resolve({...activity,
+        latest_runs: [{...activity.latest_runs[0], schedule_wait_reason: reason}]});
+    await settle();
+    assert.equal(waitNote.textContent, reason ? `Waiting · ${reason}` : '');
+    assert.equal(state.flows[0].schedule_wait_reason, reason);
+    assert.equal(state.htmlPending.get(4), changes);
+    assert.equal(requests.length, 0);
+    same(redraws, [[null, true]]);
+}
+delete elements['flow-wait-4'];
 // A hidden tab asks for nothing.
 context.document.hidden = true;
 fire(5000);
@@ -346,5 +370,31 @@ same([state.flowWrites, state.flowEdits], [0, 2], 'A refused save is counted out
 for (const call of ['apiPatch(`/api/flows/${flow.id}`, { [field]: value })', 'apiPatch(`/api/flows/${flow.id}`, {classification})', 'apiPatch(`/api/flows/${input.dataset.id}/enabled`, { enabled })']) {
     assert.ok(source.includes(`_flowWrite(state, () => ${call})`), call);
 }
+
+// A refused pause keeps the wait. A saved pause clears it immediately and
+// invalidates an older poll that could otherwise bring it back.
+const toggle = {dataset: {id: '1'}, checked: false};
+flowA.enabled = true;
+flowA.schedule_wait_reason = 'Output in use';
+const notice = elements['flow-wait-1'] = {textContent: 'Waiting · Output in use'};
+let refreshes = 0;
+context.document.querySelectorAll = selector => selector === '.flow-enabled-switch' ? [toggle] : [];
+context.apiPatch = (url, body) => request('PATCH', url, body);
+context._flowRefreshActivity = () => refreshes++;
+vm.runInContext('const state = window._flowsState;\n' +
+    slice('document.querySelectorAll(".flow-enabled-switch").forEach', 'document.querySelectorAll(".flow-run").forEach'), context);
+const refused = toggle.onchange();
+take('PATCH', '/api/flows/1/enabled').reject(new Error('Locked'));
+await refused;
+assert.equal(toggle.checked, true);
+assert.equal(notice.textContent, 'Waiting · Output in use');
+assert.equal(refreshes, 0);
+toggle.checked = false;
+const paused = toggle.onchange();
+take('PATCH', '/api/flows/1/enabled').resolve({id: 1, enabled: false, schedule_wait_reason: null});
+await paused;
+assert.equal(toggle.disabled, false);
+assert.equal(notice.textContent, '');
+assert.equal(refreshes, 1);
 
 console.log('Flows live state checks passed');

@@ -137,6 +137,12 @@ const wrong = issueHtml(issue(3, {status: 'wrong', decided_by: 'Omar Haddad', de
 assert.match(wrong, /Valid issue · Omar Haddad · 14 Dec, 10:00/);
 assert.match(wrong, /data-decision="reopen">Back to review<.*data-decision="fixed">Fixed</s);
 assert.doesNotMatch(wrong, /data-decision="invalid"|data-decision="valid"/);
+const waiting = issueHtml(issue(3, {status: 'wrong', verification_pending: true}));
+assert.match(waiting, /Verification pending.*Run the full Flow again/);
+assert.match(waiting, /data-decision="reopen">Back to review<.*data-decision="fixed" disabled>Fixed</s);
+const verified = issueHtml(issue(3, {status: 'wrong', verification_pending: false}));
+assert.doesNotMatch(verified, /Verification pending/);
+assert.match(verified, /data-decision="fixed">Fixed</);
 assert.match(wrong, /data-folder="0".*Run log.*data-copy-query/s, 'a card to fix keeps the folder, the run log and the query to work with');
 const invalid = issueHtml(issue(4, {status: 'accepted', decided_by: 'Ana Costa', decided_at: '2026-12-14T06:00:00', comment: 'Week 17 is a <short> week'}));
 assert.match(invalid, /Invalid issue · Ana Costa · 14 Dec, 10:00<\/div><p class="dv-comment">Week 17 is a &lt;short&gt; week<\/p>.*data-decision="reopen">Reopen</s,

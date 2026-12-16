@@ -2149,6 +2149,10 @@ MIGRATIONS = [
         updated_by  TEXT,
         updated_at  TEXT
     )""",
+    # Keep the original next_run_at while another writer holds the output.
+    "ALTER TABLE flows ADD COLUMN schedule_wait_reason TEXT",
+    # A rerun that verified this specific issue, before the person marks it fixed.
+    "ALTER TABLE flow_validation_issues ADD COLUMN verified_run_id INTEGER",
 ]
 
 

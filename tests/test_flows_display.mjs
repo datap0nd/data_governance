@@ -56,7 +56,7 @@ for (const [config, label] of [
     [{ schedule_type: "weekly", schedule_days: ["monday"] }, "Mondays"],
     [{ schedule_type: "weekly", schedule_days: ["wednesday", "monday"] }, "Mondays and Wednesdays"],
     [{ schedule_type: "monthly", schedule_day: 15 }, "Monthly · day 15"],
-]) assert.match(render({ ...config, next_run_at: "hidden-next" }), new RegExp(`<td>${label}</td>`));
+]) assert.match(render({ ...config, next_run_at: "hidden-next" }), new RegExp(`<td>${label}<div id="flow-wait-2"[^>]*></div></td>`));
 // The Scheduled filter offers "Next 3 days"; the list itself shows no next-run label.
 const unscheduled = render({ next_run_at: "hidden-next" });
 assert.doesNotMatch(unscheduled, /hidden-next/);

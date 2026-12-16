@@ -35,6 +35,7 @@ from app.freshness import (
     flow_freshness,
     flow_today,
     flow_trigger_rules,
+    grace_period,
     host_timezone,
     iso_utc,
     localize_wall_time,
@@ -2507,7 +2508,7 @@ def _skip_due_flow(db, row, exc: Exception, now_text: str) -> None:
     """Skip one due Flow the scheduler could not queue, and say why on the Flow.
 
     The caller has already rolled back that Flow's own writes. The occurrence
-    is skipped exactly as a 409 skips it: the schedule moves on to its next
+    is skipped as for a configuration error: the schedule moves on to its next
     run. A saved schedule that cannot be read has no next run until the Flow
     is saved again, instead of failing the same way every minute.
     """
@@ -2521,9 +2522,34 @@ def _skip_due_flow(db, row, exc: Exception, now_text: str) -> None:
         next_run = None
         reason += " Save the Flow again to restore its schedule."
     db.execute(
-        "UPDATE flows SET next_run_at=?, last_error=?, updated_at=? WHERE id=?",
+        "UPDATE flows SET next_run_at=?, schedule_wait_reason=NULL, last_error=?, updated_at=? WHERE id=?",
         (next_run, f"The scheduled run was skipped: {reason}"[:2000], now_text, row["id"]),
     )
+
+
+def _wait_for_output(db, row, exc: HTTPException, now_text: str) -> None:
+    """Undo this attempt, including advancing the schedule. Oldest due wins the next tick."""
+    db.execute("ROLLBACK TO due_flow")
+    reason = str(exc.detail)[:2000]
+    if row["schedule_wait_reason"] != reason:
+        db.execute("UPDATE flows SET schedule_wait_reason=?, updated_at=? WHERE id=?",
+                   (reason, now_text, row["id"]))
+
+
+def _sync_schedule_waits(db, now: datetime) -> None:
+    """Use the existing Flow grace period. Waiting is distinct from a failed run."""
+    overdue = db.execute(
+        """SELECT f.id, f.name, f.schedule_wait_reason, p.name AS owner_name
+             FROM flows f LEFT JOIN people p ON p.id=f.owner_person_id
+            WHERE f.enabled=1 AND f.schedule_wait_reason IS NOT NULL AND f.next_run_at<=?""",
+        (_iso(now - grace_period()),),
+    )
+    findings = [{
+        "fingerprint": f"flow_waiting:{row['id']}",
+        "flow_id": row["id"], "assigned_to": row["owner_name"],
+        "notes": f"{row['name']} is waiting for its scheduled run. {row['schedule_wait_reason']}",
+    } for row in overdue]
+    sync_managed_actions(db, "flow_waiting", findings, _iso(now))
 
 
 def queue_due_flows() -> dict:
@@ -2563,6 +2589,7 @@ def queue_due_flows() -> dict:
                 except HTTPException as exc:
                     if exc.status_code != 409:
                         raise
+                    _wait_for_output(db, row, exc, now_text)
                     continue
                 active = db.execute(
                     "SELECT id FROM flow_runs WHERE flow_id=? AND status IN ('queued','claimed','running') LIMIT 1",
@@ -2570,7 +2597,7 @@ def queue_due_flows() -> dict:
                 ).fetchone()
                 next_run = _rules_next(flow_trigger_rules(row))
                 db.execute(
-                    "UPDATE flows SET next_run_at=?, updated_at=? WHERE id=?",
+                    "UPDATE flows SET next_run_at=?, schedule_wait_reason=NULL, updated_at=? WHERE id=?",
                     (_iso(next_run), now_text, row["id"]),
                 )
                 if active:
@@ -2596,6 +2623,7 @@ def queue_due_flows() -> dict:
                 except HTTPException as exc:
                     if exc.status_code != 409:
                         raise
+                    _wait_for_output(db, row, exc, now_text)
                     continue
                 mode = job["execution"]["browser_mode"]
                 cursor = db.execute(
@@ -2611,6 +2639,15 @@ def queue_due_flows() -> dict:
                 _skip_due_flow(db, row, exc, now_text)
             finally:
                 db.execute("RELEASE due_flow")
+        # An alert failure must not undo queued jobs or stop their workers.
+        db.execute("SAVEPOINT schedule_alerts")
+        try:
+            _sync_schedule_waits(db, now)
+        except Exception:
+            db.execute("ROLLBACK TO schedule_alerts")
+            logging.getLogger(__name__).exception("Could not update scheduled Flow wait alerts")
+        finally:
+            db.execute("RELEASE schedule_alerts")
     workers = [launch_local_worker(mode) for mode in sorted(modes)]
     if not workers:
         worker = {"status": "not_needed", "mode": "local"}
@@ -2883,7 +2920,7 @@ def flow_activity():
     with get_db() as db:
         db.execute("BEGIN")
         latest = db.execute(
-            """SELECT f.id AS flow_id, r.id, f.name AS flow_name, r.status,
+            """SELECT f.id AS flow_id, r.id, f.name AS flow_name, f.schedule_wait_reason, r.status,
                        r.created_at, r.claimed_at, r.started_at, r.finished_at, r.live_json
                 FROM flows f LEFT JOIN flow_runs r ON r.id=(
                     SELECT id FROM flow_runs WHERE flow_id=f.id ORDER BY id DESC LIMIT 1)
@@ -4479,6 +4516,12 @@ def update_flow(flow_id: int, body: FlowWrite, request: Request):
             body.schedule_type, body.schedule_time, body.schedule_days, body.schedule_day,
         )
         new_rules = [new_rule, *additional_trigger_rules(body.additional_triggers)] if new_rule else []
+        # Editing a name or owner must not discard an already due occurrence.
+        wait_reason = None
+        if (body.enabled and before["schedule_wait_reason"]
+                and {rule_key(rule) for rule in old_rules} == {rule_key(rule) for rule in new_rules}):
+            next_run = before["next_run_at"]
+            wait_reason = before["schedule_wait_reason"]
         freshness_baseline = existing["freshness_effective_from_at"]
         if body.enabled and (
             not existing["enabled"]
@@ -4491,7 +4534,7 @@ def update_flow(flow_id: int, body: FlowWrite, request: Request):
                local_file_path=?, local_file_worksheet=?, local_file_last_identity=?, local_file_config_revision=?,
                export_views_json=?, download_links_json=?, enabled=?, selections_json=?,
                download_mode=?, period_strategy=?, window_weeks=?, file_format=?, asap_download_type=?, export_report_title=?, export_filter_details=?, excel_trim=?, start_week=?, end_week=?, browser_mode=?, target_folder=?, filename_template=?, output_mode=?,
-               schedule_type=?, schedule_time=?, schedule_days=?, schedule_day=?, next_run_at=?,
+               schedule_type=?, schedule_time=?, schedule_days=?, schedule_day=?, next_run_at=?, schedule_wait_reason=?,
                transform_enabled=?, transform_script_path=?,
                sql_handoff_enabled=?, sql_mode=?, sql_uppercase=?, sql_database=?, sql_schema=?, sql_table=?, sql_target_source_id=?, owner_person_id=?, updated_at=?, freshness_effective_from_at=? WHERE id=?""",
             (body.name, body.source_type, body.site_id, body.report_id,
@@ -4502,7 +4545,7 @@ def update_flow(flow_id: int, body: FlowWrite, request: Request):
              body.asap_download_type, body.export_report_title, body.export_filter_details,
              body.excel_trim, body.start_week, body.end_week, body.browser_mode, body.target_folder,
              body.filename_template, body.output_mode, body.schedule_type, body.schedule_time,
-             _json(body.schedule_days), body.schedule_day, next_run,
+             _json(body.schedule_days), body.schedule_day, next_run, wait_reason,
              body.transform_enabled, body.transform_script_path,
              body.sql_handoff_enabled, body.sql_mode, body.sql_uppercase,
              body.sql_database, body.sql_schema, body.sql_table, sql_target_source_id,
@@ -4622,7 +4665,7 @@ def set_flow_enabled(flow_id: int, body: FlowEnabledWrite, request: Request):
         next_run = _iso(_rules_next(flow_trigger_rules(flow))) if body.enabled else None
         baseline = iso_utc(utc_now()) if body.enabled else flow["freshness_effective_from_at"]
         db.execute(
-            """UPDATE flows SET enabled=?, next_run_at=?,
+            """UPDATE flows SET enabled=?, next_run_at=?, schedule_wait_reason=NULL,
                freshness_effective_from_at=?, updated_at=? WHERE id=?""",
             (body.enabled, next_run, baseline, now, flow_id),
         )

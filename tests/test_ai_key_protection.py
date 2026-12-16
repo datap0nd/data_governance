@@ -80,7 +80,8 @@ def test_a_key_saved_before_protection_is_encrypted_at_start_up(ai_db, windows, 
     assert runtime_config.protect_stored_api_key() is False  # nothing left to do
 
 
-def test_where_windows_protection_is_absent_the_key_is_stored_as_before(ai_db):
+def test_where_windows_protection_is_absent_the_key_is_stored_as_before(ai_db, monkeypatch):
+    monkeypatch.setattr(runtime_config.platform, "system", lambda: "Linux")
     _save(api_key=KEY)
     assert _stored()[0] == KEY
     assert runtime_config.load_runtime_settings().api_key == KEY

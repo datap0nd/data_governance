@@ -19,7 +19,7 @@ TABLES = {'flows', 'flow_sites', 'flow_reports', 'flow_report_filters',
 # report made workers time out waiting for the reply.
 RUN_STATE_COLUMNS = frozenset({
     'last_run_at', 'last_success_at', 'last_execution_success_at', 'last_status',
-    'last_error', 'next_run_at', 'updated_at', 'outlook_last_identity',
+    'last_error', 'next_run_at', 'schedule_wait_reason', 'updated_at', 'outlook_last_identity',
     'outlook_last_received_at', 'outlook_last_attachment_name', 'outlook_last_subject',
     'local_file_last_identity'})
 _LOCK = threading.RLock()

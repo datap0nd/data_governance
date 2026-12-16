@@ -1109,6 +1109,19 @@ def test_direct_flows_share_a_folder_lock_even_with_different_sql_targets(
         ).fetchall()
     assert [row["flow_id"] for row in active] == [first_run["flow_id"]]
 
+    # A scheduled writer waits for this same folder, even with a different SQL table.
+    with database.get_db() as db:
+        db.execute("UPDATE flows SET next_run_at='2020-01-01T08:00:00' WHERE id=?", (second["id"],))
+    assert flows.queue_due_flows()["count"] == 0
+    latest = {item["flow_id"]: item for item in flows.flow_activity()["latest_runs"]}
+    assert "Direct Flow output folder" in latest[second["id"]]["schedule_wait_reason"]
+    paused = flows.set_flow_enabled(second["id"], flows.FlowEnabledWrite(enabled=False), _request())
+    assert not paused["schedule_wait_reason"] and paused["next_run_at"] is None
+    flows.stop_run(first["id"], _request())
+    assert flows.queue_due_flows()["count"] == 0
+    with database.get_db() as db:
+        assert not db.execute("SELECT 1 FROM actions WHERE type='flow_waiting' AND status='open'").fetchone()
+
 
 def test_resume_is_blocked_when_output_storage_mode_changed(flow_db):
     site, report = _seed_catalog()
@@ -3764,6 +3777,13 @@ def test_manual_runs_block_cross_flow_target_using_frozen_job_snapshot(
 
 
 def test_scheduler_queues_only_one_flow_per_physical_sql_target(flow_db, monkeypatch):
+    from datetime import timedelta
+    from app import flow_handover, flow_sql, freshness
+
+    # Both weekly schedules are due at 08:00 Dubai time on Monday.
+    now = datetime(2026, 10, 12, 3, 59)
+    monkeypatch.setattr(flows, "_now", lambda: now)
+    monkeypatch.setattr(freshness, "_grace", timedelta(hours=1))
     monkeypatch.setattr(pipelines, "UPLOAD_PGHOST", "warehouse.example.test")
     monkeypatch.setattr(flows, "UPLOAD_PGHOST", "warehouse.example.test")
     monkeypatch.setattr(
@@ -3787,15 +3807,21 @@ def test_scheduler_queues_only_one_flow_per_physical_sql_target(flow_db, monkeyp
     first = flows.create_flow(
         _flow(site["id"], report["id"], name="First schedule", **common), _request()
     )
-    second = flows.create_flow(
-        _flow(site["id"], report["id"], name="Second schedule", **common), _request()
-    )
     with database.get_db() as db:
-        db.execute(
-            "UPDATE flows SET next_run_at='2020-01-01T08:00:00' WHERE id IN (?, ?)",
-            (first["id"], second["id"]),
-        )
+        owner = db.execute(
+            "INSERT INTO people(name,role,sql_username) VALUES ('Dana','BI','dana_sql')"
+        ).lastrowid
+    monkeypatch.setenv(flow_sql.person_password_setting(owner), "fictional-password")
+    second = flows.create_flow(
+        _flow(site["id"], report["id"], name="Second schedule", owner_person_id=owner, **common), _request()
+    )
+    assert first["next_run_at"] == second["next_run_at"] == "2026-10-12T04:00:00"
+    with database.get_db() as db:
+        db.execute("UPDATE flows SET last_error='Previous failure' WHERE id=?", (second["id"],))
 
+    now = datetime(2026, 10, 12, 4, 0)
+    refreshes = []
+    monkeypatch.setattr(flow_handover, "synchronize", lambda path, **kw: refreshes.append(path) or {})
     result = flows.queue_due_flows()
 
     assert result["count"] == 1
@@ -3805,6 +3831,39 @@ def test_scheduler_queues_only_one_flow_per_physical_sql_target(flow_db, monkeyp
                WHERE status IN ('queued','claimed','running') ORDER BY id"""
         ).fetchall()
     assert [row["flow_id"] for row in active] == [first["id"]]
+
+    now += timedelta(minutes=59)
+    assert flows.queue_due_flows()["count"] == 0
+    waiting = flows.get_flow(second["id"])
+    assert waiting["next_run_at"] == second["next_run_at"]
+    assert waiting["last_error"] == "Previous failure"
+    assert first["name"] in waiting["schedule_wait_reason"]
+    assert f"#{result['queued'][0]}" in waiting["schedule_wait_reason"]
+    with database.get_db() as db:
+        assert not db.execute("SELECT 1 FROM actions WHERE type='flow_waiting'").fetchone()
+
+    # Repeated ticks after the grace period must keep just one Alert.
+    for _ in range(2):
+        now += timedelta(minutes=2)
+        assert flows.queue_due_flows()["count"] == 0
+    with database.get_db() as db:
+        alert, = db.execute("SELECT * FROM actions WHERE type='flow_waiting'")
+    assert alert["status"] == "open"
+    assert alert["flow_id"] == second["id"]
+    assert alert["assigned_to"] == "Dana"
+
+    assert not refreshes, "A scheduler tick must not rewrite every Flow folder."
+    flows.stop_run(first["id"], _request())
+    assert flows.queue_due_flows()["count"] == 1
+    assert flows.queue_due_flows()["count"] == 0
+    released = flows.get_flow(second["id"])
+    assert released["next_run_at"] == "2026-10-19T04:00:00"
+    assert not released["schedule_wait_reason"]
+    assert released["last_error"] == "Previous failure"
+    with database.get_db() as db:
+        run, = db.execute("SELECT * FROM flow_runs WHERE flow_id=?", (second["id"],))
+        assert run["status"] == "queued" and run["trigger_type"] == "scheduled"
+        assert db.execute("SELECT status FROM actions WHERE id=?", (alert["id"],)).fetchone()[0] == "resolved"
 
 
 def test_terminal_run_can_retry_sql_without_browser_or_download(flow_db, tmp_path, monkeypatch):

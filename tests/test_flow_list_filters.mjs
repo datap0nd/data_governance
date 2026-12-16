@@ -59,6 +59,9 @@ assert.match(html, /<span><strong>6<\/strong> production flows<\/span>/);
 assert.match(html, /id="flow-filters-clear" hidden>/);
 for (const label of ['Source', 'Active', 'Last run', 'Scheduled', 'Database']) assert(html.includes(`<span>${label}</span><select`));
 assert.match(html, /<option value="next3" >Next 3 days<\/option>/);
+const held = context._flowListHtml([{...flows[0], schedule_wait_reason: 'Output in use by <Finance'}], [], {});
+assert.match(held, /<td>Daily<div id="flow-wait-1"[^>]*>Waiting · Output in use by &lt;Finance<\/div><\/td>/);
+assert.doesNotMatch(held, /<Finance/);
 
 // Filtering says how many are hidden and offers a way back.
 context.window._flowFilterMemory = {source: 'ASAP'};
@@ -94,7 +97,19 @@ context.window._flowsState = {flows: watched, classification: 'production', view
 context.window._flowFilterMemory = {result: 'failed'};
 const activity = runs => ({latest_runs: runs, active_runs: runs.filter(run => ['queued', 'claimed', 'running'].includes(run.status)), workers: {online: 1}});
 const listed = () => [...context._flowVisibleFlows().map(flow => flow.id)];
+// A schedule may wait without producing a new run. The reason belongs to
+// latest_runs even if an older run of that Flow is still active.
+const note = {textContent: ''};
+context.document.getElementById = id => id === 'flow-wait-1' ? note : null;
+const activeRun = {flow_id: 1, status: 'running'};
+const blocker = 'Output in use by <Finance>';
+context._flowPatchActivity({active_runs: [activeRun], latest_runs: [{...activeRun, schedule_wait_reason: blocker},
+    {flow_id: 2, status: 'succeeded'}], workers: {online: 1}});
+assert.equal(note.textContent, 'Waiting · Output in use by <Finance>');
+assert.equal(watched[0].schedule_wait_reason, blocker);
 context._flowPatchActivity(activity([{flow_id: 1, status: 'running'}, {flow_id: 2, status: 'succeeded'}]));
+assert.equal(note.textContent, '');
+assert.equal(watched[0].schedule_wait_reason, null);
 assert.deepEqual(shown, []);
 assert.deepEqual(listed(), [1]);
 context._flowPatchActivity(activity([{flow_id: 1, status: 'succeeded'}, {flow_id: 2, status: 'succeeded'}]));
