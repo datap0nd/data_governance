@@ -37,11 +37,20 @@ asks **Why is this not an issue?** and is not saved without a few words (five
 characters at least). The same finding is not raised again unless it gets clearly
 worse.
 
-**Fixed**: asks **How did you fix it?**, again required, and is taken only when
-the checks have looked at a later run of the Flow than the one that showed the
-issue. Each run is checked as it ends: if the rerun still shows the issue the
-card stays in To fix on the new run, and Fixed is refused with the run it is
-waiting on. So Fixed cannot be used to empty the list. Runs the checks pass over
+**Fixed** asks **How did you fix it?** and records the full run that verified
+the correction. **Verification pending** keeps the issue in **To fix** until
+the latest checked full run supplies evidence for this particular issue.
+
+- Unchanged downloads need the same set of files with complete checksums and
+  changed content. A duplicate group needs distinct checksums for every member.
+- A small file or row count must recover against comparable files. An incomplete
+  script scan cannot confirm a fix. A short delivery needs the expected number
+  of files and any specifically identified missing periods.
+- A volume drop or spike needs the original measure back within its bounds.
+  For instance, file size cannot verify how many rows were loaded.
+
+A further full check can put the card back into **Verification pending**.
+Older open issues need a fresh check after upgrading. Runs the checks pass over
 do not count: a failed run, an SQL or view-refresh retry, a run that found
 nothing new, a remote test, a resumed run (it holds only the files the failed
 run left), and a run whose files are still being read. With the checks switched

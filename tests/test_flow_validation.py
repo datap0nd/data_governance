@@ -686,6 +686,166 @@ def test_fixed_is_taken_only_once_the_flow_has_run_again_without_showing_it(flow
     assert (counts["fixed"], counts["fixed_recently"]) == (1, 0), "fixed more than a day ago"
 
 
+def _assert_verification_pending(issue_id):
+    with pytest.raises(ValueError):
+        validation.decide(issue_id, "fixed", "Ana Costa", "Reran the export")
+    [issue] = _issues("wrong")
+    assert issue["id"] == issue_id and issue["verification_pending"] is True
+    assert issue["fixed_run_id"] is None
+
+
+def _assert_recovery_verified(issue_id, run_id):
+    [issue] = _issues("wrong")
+    assert issue["id"] == issue_id and issue["verification_pending"] is False
+    fixed = validation.decide(issue_id, "fixed", "Ana Costa", "Reran the export")
+    assert (fixed["status"], fixed["fixed_run_id"]) == ("fixed", run_id)
+    assert fixed["verification_pending"] is False
+
+
+def test_fixed_requires_changed_content_for_the_same_complete_set_of_files(flow_db):
+    flow = _make_flow()
+    prices = _file("prices.csv", 2 * MB, checksum="prices")
+
+    def stock(checksum):
+        return _file("stock.csv", 6 * MB, checksum=checksum)
+
+    for day, checksum in enumerate("ABCDD"):
+        _run(flow, [stock(checksum), prices], day=day)
+    [issue] = _issues()
+    assert issue["check"] == validation.UNCHANGED
+    validation.decide(issue["id"], "valid", "Ana Costa")
+
+    # A third D no longer triggers the detector because the history now includes a repeat.
+    for day, files in enumerate((
+        [stock("D"), prices],
+        [stock("E"), _file("prices.csv", 2 * MB)],
+        [stock("E"), _file("sales.csv", 2 * MB, checksum="sales")],
+        [stock("E")],
+    ), start=5):
+        _run(flow, files, day=day)
+        _assert_verification_pending(issue["id"])
+    recovered = _run(flow, [stock("E"), prices], day=9)
+    _assert_recovery_verified(issue["id"], recovered)
+    validation.decide(issue["id"], "reopen", "Ana Costa")
+    validation.decide(issue["id"], "valid", "Ana Costa")
+    _assert_verification_pending(issue["id"])
+
+
+def test_fixed_requires_the_previously_small_file_to_be_present(flow_db):
+    flow = _make_flow()
+    _run(flow, _weeks(10, w3=20 * KB))
+    [issue] = _issues()
+    validation.decide(issue["id"], "valid", "Ana Costa")
+    _run(flow, [item for item in _weeks(10) if item["period_key"] != "2026-W03"], day=1)
+    _assert_verification_pending(issue["id"])
+    recovered = _run(flow, _weeks(10), day=2)
+    _assert_recovery_verified(issue["id"], recovered)
+
+
+def test_fixed_requires_a_new_row_count_for_the_affected_file(flow_db):
+    flow = _make_flow()
+    files = _weeks(10, rows=40_000)
+    files[2]["row_count"] = 12
+    _run(flow, files)
+    [issue] = _issues()
+    assert issue["check"] == validation.FEW_ROWS
+    validation.decide(issue["id"], "valid", "Ana Costa")
+    files[2]["row_count"] = None
+    _run(flow, files, day=1)
+    _assert_verification_pending(issue["id"])
+    recovered = _run(flow, _weeks(10, rows=40_000), day=2)
+    _assert_recovery_verified(issue["id"], recovered)
+
+
+def test_fixed_requires_distinct_checksums_for_every_original_duplicate(flow_db):
+    flow = _make_flow()
+    files = _weeks(6)
+    files[1]["checksum"] = files[2]["checksum"] = files[0]["checksum"]
+    _run(flow, files)
+    [issue] = _issues()
+    assert issue["check"] == validation.DUPLICATE
+    validation.decide(issue["id"], "valid", "Ana Costa")
+    _run(flow, _weeks(6, first=2), day=1)  # first member missing
+    _assert_verification_pending(issue["id"])
+    files[2]["checksum"] = "changed"  # two members still identical
+    _run(flow, files, day=2)
+    _assert_verification_pending(issue["id"])
+    files[1]["checksum"] = None
+    _run(flow, files, day=3)
+    _assert_verification_pending(issue["id"])
+    recovered = _run(flow, _weeks(6), day=4)
+    _assert_recovery_verified(issue["id"], recovered)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_fixed_requires_the_missing_week_even_when_the_file_count_recovers(flow_db, legacy):
+    flow = _make_flow()
+    for day in range(3):
+        _run(flow, _weeks(8), day=day, check=False)
+    _run(flow, _weeks(7), day=3)
+    [issue] = _issues()
+    assert issue["check"] == validation.MISSING_FILES
+    validation.decide(issue["id"], "valid", "Ana Costa")
+    if legacy:
+        with database.get_db() as db:
+            db.execute("UPDATE flow_validation_issues SET detail_json=json_remove(detail_json,'$.subjects','$.expected_count')")
+    # A short rerun that includes a new week must not erase the original missing week.
+    _run(flow, _weeks(6) + _weeks(1, first=9), day=4)
+    _run(flow, _weeks(7) + _weeks(1, first=9), day=5)
+    _assert_verification_pending(issue["id"])
+    recovered = _run(flow, _weeks(8), day=6)
+    _assert_recovery_verified(issue["id"], recovered)
+
+
+@pytest.mark.parametrize("check, anomalous, opposite", [
+    (validation.VOLUME_DROP, 10_000, 300_000),
+    (validation.VOLUME_SPIKE, 300_000, 10_000),
+])
+def test_fixed_requires_the_original_volume_measure_to_recover(flow_db, check, anomalous, opposite):
+    flow = _make_flow()
+    files = [_file("stock.csv", 6 * MB, rows=100_000)]
+    for day in range(3):
+        _run(flow, files, rows_written=100_000, day=day, check=False)
+    _run(flow, files, rows_written=anomalous, day=3)
+    [issue] = _issues()
+    assert issue["check"] == check
+    validation.decide(issue["id"], "valid", "Ana Costa")
+    _run(flow, [_file("stock.csv", 6 * MB, rows=anomalous)], day=4)
+    _run(flow, files, day=5)  # rows in the file say nothing about rows loaded
+    _assert_verification_pending(issue["id"])
+    _run(flow, files, rows_written=opposite, day=6)
+    _assert_verification_pending(issue["id"])
+    recovered = _run(flow, files, rows_written=100_000, day=7)
+    _assert_recovery_verified(issue["id"], recovered)
+
+
+def test_fixed_requires_a_readable_script_folder_with_the_recovered_file(flow_db, tmp_path, monkeypatch):
+    flow, project = _script_flow(tmp_path)
+    folder = project / "downloads"
+    scandir = os.scandir
+
+    def unreadable(path):
+        if os.fspath(path) == str(folder):
+            raise PermissionError("Downloads unavailable")
+        return scandir(path)
+
+    def export(day):
+        for index in range(12):
+            size = 3 * KB if day == 0 and index == 7 else 2 * MB
+            _write(folder / f"export_{index}.csv", size, START + timedelta(days=day, minutes=10))
+        return _run(flow, day=day)
+
+    export(0)
+    [issue] = _issues()
+    validation.decide(issue["id"], "valid", "Ana Costa")
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", unreadable)
+        export(1)
+    _assert_verification_pending(issue["id"])
+    recovered = export(2)
+    _assert_recovery_verified(issue["id"], recovered)
+
+
 def test_fixed_in_the_last_day_is_counted_for_the_owner_shown(flow_db):
     _people_and_issues()
     ana = api.issues(owner="1")["issues"][0]

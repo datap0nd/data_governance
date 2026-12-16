@@ -33,11 +33,12 @@ window.DataValidation = (() => {
     }
 
     function actionsHtml(issue) {
-        const button = (decision, label, cls) =>
-            `<button type="button" class="${cls}" data-decision="${decision}">${label}</button>`;
+        const button = (decision, label, cls, disabled = false) =>
+            `<button type="button" class="${cls}" data-decision="${decision}"${disabled ? " disabled" : ""}>${label}</button>`;
         // As on a swipe card: no on the left, yes on the right.
         if (issue.status === "open") return button("invalid", "Invalid issue", "dv-no") + button("valid", "Valid issue", "dv-yes");
-        if (issue.status === "wrong") return button("reopen", "Back to review", "dv-plain") + button("fixed", "Fixed", "dv-yes");
+        if (issue.status === "wrong") return button("reopen", "Back to review", "dv-plain")
+            + button("fixed", "Fixed", "dv-yes", issue.verification_pending);
         return button("reopen", "Reopen", "dv-plain");
     }
 
@@ -108,6 +109,7 @@ window.DataValidation = (() => {
                 <p class="dv-reason">${reasonHtml(issue)}</p>
                 <div class="dv-links">${folders}<a class="dv-chip" href="/flow-runs/${Number(issue.run_id)}" target="_blank" rel="noopener">Run log</a>${query}</div>
                 ${decided}
+                ${issue.verification_pending ? '<p class="dv-comment"><strong>Verification pending.</strong> Run the full Flow again so the checks can confirm the affected data has recovered.</p>' : ""}
             </div>
             <div class="dv-error" role="alert"></div>
             ${asking ? askHtml(issue, asking) : `<div class="dv-buttons">${actionsHtml(issue)}</div>`}
@@ -252,7 +254,7 @@ window.DataValidation = (() => {
         const issue = issueOf(card);
         state.busy.add(id);
         card.classList.add("dv-leaving");
-        const controls = [...card.querySelectorAll("button, textarea")];
+        const controls = [...card.querySelectorAll("button, textarea")].filter(control => !control.disabled);
         controls.forEach(control => { control.disabled = true; });
         card.querySelector(".dv-error").textContent = "";
         try {
