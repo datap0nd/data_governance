@@ -1117,7 +1117,7 @@ def test_direct_flows_share_a_folder_lock_even_with_different_sql_targets(
     assert "Direct Flow output folder" in latest[second["id"]]["schedule_wait_reason"]
     paused = flows.set_flow_enabled(second["id"], flows.FlowEnabledWrite(enabled=False), _request())
     assert not paused["schedule_wait_reason"] and paused["next_run_at"] is None
-    flows.stop_run(first_run["id"], _request())
+    flows.stop_run(first["id"], _request())
     assert flows.queue_due_flows()["count"] == 0
     with database.get_db() as db:
         assert not db.execute("SELECT 1 FROM actions WHERE type='flow_waiting' AND status='open'").fetchone()
@@ -3778,7 +3778,7 @@ def test_manual_runs_block_cross_flow_target_using_frozen_job_snapshot(
 
 def test_scheduler_queues_only_one_flow_per_physical_sql_target(flow_db, monkeypatch):
     from datetime import timedelta
-    from app import flow_sql, freshness
+    from app import flow_handover, flow_sql, freshness
 
     # Both weekly schedules are due at 08:00 Dubai time on Monday.
     now = datetime(2026, 10, 12, 3, 59)
@@ -3820,6 +3820,8 @@ def test_scheduler_queues_only_one_flow_per_physical_sql_target(flow_db, monkeyp
         db.execute("UPDATE flows SET last_error='Previous failure' WHERE id=?", (second["id"],))
 
     now = datetime(2026, 10, 12, 4, 0)
+    refreshes = []
+    monkeypatch.setattr(flow_handover, "synchronize", lambda path, **kw: refreshes.append(path) or {})
     result = flows.queue_due_flows()
 
     assert result["count"] == 1
@@ -3850,6 +3852,7 @@ def test_scheduler_queues_only_one_flow_per_physical_sql_target(flow_db, monkeyp
     assert alert["flow_id"] == second["id"]
     assert alert["assigned_to"] == "Dana"
 
+    assert not refreshes, "A scheduler tick must not rewrite every Flow folder."
     flows.stop_run(first["id"], _request())
     assert flows.queue_due_flows()["count"] == 1
     assert flows.queue_due_flows()["count"] == 0
