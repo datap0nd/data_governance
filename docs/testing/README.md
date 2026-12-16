@@ -8,6 +8,7 @@ templates and the result vocabulary.
 
 | Release | What to test | Results |
 | --- | --- | --- |
+| 2026-12-16 Windows checks, scheduled outputs and data issues | [Test plan](releases/2026-12-16-windows-flow-verification/test-plan.md) | [Test report](releases/2026-12-16-windows-flow-verification/test-report.md) |
 | 2026-12-15: One "data up to" query per table or view, and a Dashboard tab in Settings | [Test plan](releases/2026-12-15-data-up-to-queries-and-dashboard-settings/test-plan.md) | [Test report](releases/2026-12-15-data-up-to-queries-and-dashboard-settings/test-report.md) |
 | 2026-12-15: Power BI removed from Metronome | [Test plan](releases/2026-12-15-power-bi-removed/test-plan.md) | [Test report](releases/2026-12-15-power-bi-removed/test-report.md) |
 | 2026-12-15: Dashboard lists that open with red counts; data issues decided as valid, invalid or fixed | [Test plan](releases/2026-12-15-dashboard-lists-and-valid-invalid-issues/test-plan.md) | [Test report](releases/2026-12-15-dashboard-lists-and-valid-invalid-issues/test-report.md) |
