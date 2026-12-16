@@ -160,10 +160,11 @@ rejects failed, cancelled, missing or unexpectedly skipped selected work. The PR
 must contain current `main`, and its testing section must record the final run
 URL and tested head SHA before a head-pinned merge.
 
-Application PRs run the full Ubuntu Python collection in six isolated runner
-jobs, plus a small Windows verifier contract job. Pushes to main retain the
-full Windows regression, also in six runners; scheduled/manual runs retain both
-platforms. Within each runner tests remain sequential, and all tests in a file
+Application PRs run the full Python collection on Ubuntu and Windows, with six
+isolated runners per platform. The small Windows verifier job gives early
+feedback on installer changes. Pushes to main run the full Windows regression.
+Scheduled and manual runs cover both platforms. Within each runner tests remain
+sequential, and all tests in a file
 stay together. Assignment gives every runner about the same minutes of tests,
 using the seconds each file took in a recorded run
 (`tools/ci/test_durations.json`); a file never timed counts each of its tests

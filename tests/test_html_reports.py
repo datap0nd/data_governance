@@ -530,20 +530,27 @@ def test_worker_console_lines_reach_the_timeline(flow_db, tmp_path, queue):
 
 
 def test_a_completion_without_its_start_is_placed_by_its_duration(monkeypatch):
-    # The work PC runs in Dubai time; stored instants stay UTC (AGENTS.md).
-    monkeypatch.setenv("TZ", "Asia/Dubai")
-    time.tzset()
+    # Exercise both worker clocks everywhere. On Unix, also set the host to
+    # Dubai so a conversion through local time cannot pass on a UTC runner.
+    tzset = getattr(time, "tzset", None)
     try:
-        state = html_reports.apply_lines(
-            html_reports.empty_state(),
-            [{"line_no": 1, "stream": "stdout", "text": _event("Publish", "succeeded", 30), "at": "2026-11-17T08:01:00Z"}],
-            KEY, received_at=datetime(2026, 11, 17, 9, 0),
-        )
+        with monkeypatch.context() as clock:
+            if tzset:
+                clock.setenv("TZ", "Asia/Dubai")
+                tzset()
+            for at in ("2026-11-17T08:01:00Z", "2026-11-17T12:01:00+04:00"):
+                state = html_reports.apply_lines(
+                    html_reports.empty_state(),
+                    [{"line_no": 1, "stream": "stdout", "text": _event("Publish", "succeeded", 30), "at": at}],
+                    KEY, received_at=datetime(2026, 11, 17, 9, 0),
+                )
+                stage = state["stages"][0]
+                assert stage["started_at"] == "2026-11-17T08:00:30.000"
+                assert stage["finished_at"] == "2026-11-17T08:01:00.000"
+                assert stage["start_inferred"] is True
     finally:
-        monkeypatch.undo()
-        time.tzset()
-    stage = state["stages"][0]
-    assert stage["started_at"] == "2026-11-17T08:00:30.000" and stage["start_inferred"] is True
+        if tzset:
+            tzset()
     # An unreadable capture time falls back to when the server received the line.
     state = html_reports.apply_lines(
         html_reports.empty_state(),

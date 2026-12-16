@@ -1,4 +1,5 @@
 import json
+import platform
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -125,7 +126,14 @@ def test_settings_round_trip_normalizes_endpoint_and_never_returns_or_logs_key(
         event = db.execute(
             "SELECT detail FROM event_log WHERE entity_name='AI settings' ORDER BY id DESC"
         ).fetchone()
-    assert key_row["value"] == secret
+    stored = key_row["value"]
+    if platform.system() == "Windows":
+        assert stored.startswith(runtime_config.PROTECTED_PREFIX)
+        assert secret not in stored
+    else:
+        assert stored == secret
+    assert runtime_config.reveal_api_key(stored) == secret
+    assert runtime_config.load_runtime_settings().api_key == secret
     assert secret not in event["detail"]
     assert json.loads(event["detail"])["api_key"] == "configured"
 
@@ -133,6 +141,7 @@ def test_settings_round_trip_normalizes_endpoint_and_never_returns_or_logs_key(
     kept = _put_qwen(client, api_key="", model="Qwen/updated-27B")
     assert kept.status_code == 200
     assert kept.json()["api_key_configured"] is True
+    assert runtime_config.load_runtime_settings().api_key == secret
     monkeypatch.setattr(config, "AI_API_KEY", "environment-key-must-not-resurrect")
     cleared = client.put("/api/ai/settings", json={"clear_api_key": True})
     assert cleared.status_code == 200

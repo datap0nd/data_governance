@@ -214,6 +214,16 @@ def test_workflow_names_one_shard_count_in_all_three_places():
     assert run_count >= 4, "fewer runners makes every pull request wait longer"
 
 
+def test_pr_matrix_and_merge_audit_require_both_platforms():
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    matrix = next(line.strip() for line in workflow.splitlines() if line.strip().startswith("os: "))
+    audit_line = next(line.strip() for line in workflow.splitlines() if line.strip().startswith("--platforms "))
+    assert matrix == """os: ${{ fromJSON(github.event_name == 'push' && '["windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}"""
+    assert audit_line == "--platforms ${{ github.event_name == 'push' && 'win32' || 'linux win32' }}"
+    with pytest.raises(ValueError):
+        audit(manifests("linux"), platforms=["linux", "win32"], count=2, revision="abc")
+
+
 def test_the_recorded_run_splits_evenly_across_the_workflows_runners():
     durations = load_durations(DURATIONS_FILE)
     assert len(durations) > 100 and sum(durations.values()) > 600

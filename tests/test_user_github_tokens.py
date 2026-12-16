@@ -25,7 +25,7 @@ def settings_file(flow_db, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(user_identity, "resolve_hostname", lambda ip: None)
     user_identity.clear_cache()
     path = tmp_path / ".env"
-    path.write_text("# Metronome settings\r\nDG_UPLOAD_PGUSER=loader\r\n", encoding="utf-8")
+    path.write_bytes(b"# Metronome settings\r\nDG_UPLOAD_PGUSER=loader\r\n")
     monkeypatch.setattr(config, "ENV_FILE", path)
     return path
 
