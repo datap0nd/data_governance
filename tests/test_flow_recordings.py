@@ -55,11 +55,28 @@ def definition(url='http://localhost/report'):
     return value
 
 
+def recorded_draft(name, site_id, report_url=None):
+    """A recorded portal Flow as one was saved before new Flows became Python-only.
+
+    The route that created these now refuses (tests/test_flow_python_only.py),
+    so the tests of what such a Flow still does - recording again, templates,
+    replay - build one the way that route did.
+    """
+    with database.get_db() as db:
+        site = db.execute('SELECT base_url, auth_url FROM flow_sites WHERE id=?', (site_id,)).fetchone()
+    report = flows.create_report(flows.ReportWrite(
+        site_id=site_id, name=name + ' recording', report_url=report_url or site['base_url'] or site['auth_url'],
+        automation={'kind': 'recorded_route'}), _request())
+    return flows.create_flow(flows.FlowWrite(
+        name=name, site_id=site_id, report_id=report['id'], execution_method='recorded', period_strategy='none',
+        file_format='xlsx', filename_template='{report}_{index}.xlsx', browser_mode='headed'), _request())
+
+
 def draft_job(url='http://localhost/report', adapter='asap_portal', *, wait_seconds=1):
     with database.get_db() as db:
         db.execute("DELETE FROM app_settings WHERE key='flows_browser_channel'")
     site = flows.create_site(flows.SiteWrite(name='Recorded Portal', adapter=adapter, base_url=url, auth_url=url),_request())
-    saved = routes.create_draft(routes.RecordingDraft(name='Portable sales',site_id=site['id'],report_url=url),_request())
+    saved = recorded_draft('Portable sales', site['id'], url)
     with database.get_db() as db:
         job = flows._build_job(db,saved['id'],recording_draft=True)
     # Unrelated download/portable scenarios use the shortest supported pacing.

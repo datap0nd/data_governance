@@ -31,13 +31,6 @@ def recording_control(worker_id: str, scan_id: int):
                 'cancel_requested': bool(job.get('cancel_requested'))}
 
 
-class RecordingDraft(BaseModel):
-    name: str = Field(min_length=1, max_length=160)
-    site_id: int
-    report_id: int | None = None
-    report_url: str | None = None
-
-
 class RevisionWrite(BaseModel):
     definition: dict
 
@@ -151,22 +144,9 @@ def _require_edit(flow_id: int, request) -> dict:
 
 
 @router.post('/recordings/draft')
-def create_draft(body: RecordingDraft, request: Request):
-    with get_db() as db:
-        site = db.execute('SELECT * FROM flow_sites WHERE id=? AND enabled=1', (body.site_id,)).fetchone()
-        if not site or site['adapter'] not in {'asap_portal', 'gscm_portal'}:
-            raise HTTPException(400, 'Choose an enabled ASAP or GSCM website.')
-        url = body.report_url or site['base_url'] or site['auth_url']
-    report_id = body.report_id
-    if not report_id:
-        # Manual route registration needs no successful catalog scan.
-        report = flows.create_report(flows.ReportWrite(site_id=body.site_id,
-            name=body.name + ' recording', report_url=url,
-            automation={'kind': 'recorded_route'}), request)
-        report_id = report['id']
-    return flows.create_flow(flows.FlowWrite(name=body.name, site_id=body.site_id,
-        report_id=report_id, execution_method='recorded', period_strategy='none',
-        file_format='xlsx', filename_template='{report}_{index}.xlsx', browser_mode='headed'), request)
+def create_draft():
+    """Recording a new portal Flow ended when new Flows became Python-only."""
+    raise HTTPException(400, flows.NEW_FLOW_PYTHON_ONLY)
 
 
 @router.get('/{flow_id}/recordings')

@@ -1,5 +1,10 @@
 # Python-script Flows
 
+Python is the only kind of Flow that can be created: **Create flow** offers
+**Python scripts** and **HTML report** (a Python Flow that runs a repository's
+script), and `POST /api/flows` refuses any other source type with HTTP 400.
+Website, Outlook and file Flows saved earlier keep running and stay editable.
+
 Choose **Create flow > Python scripts** to run one or more Python scripts in
 order on the Flows worker. (**Flows > HTML Reports** uses the same run-only machinery: Metronome pulls a
 report's repository and runs its script; see [html_reports.md](html_reports.md).) New Flows offer **Just run the scripts** by default;

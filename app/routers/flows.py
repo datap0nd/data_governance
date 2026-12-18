@@ -76,6 +76,12 @@ FILE_FORMATS = {"csv", "xlsx", "html", "txt"}
 # every workbook with a blank first column and a title first row.
 EXCEL_TRIMS = {"none", "first_row_and_column"}
 SOURCE_TYPES = {"portal", "outlook", "file", "python"}
+# New Flows are Python Flows. The other source types remain for the Flows saved
+# before that rule: they keep running and can still be edited.
+NEW_FLOW_PYTHON_ONLY = (
+    "New Flows are created from Python scripts. Existing website, Outlook and "
+    "file Flows keep running and can still be edited."
+)
 SQL_MODES = {"append", "replace"}
 SCHEDULE_TYPES = {"manual", "daily", "weekly", "monthly"}
 SCAN_MODES = {"full", "partial"}
@@ -4048,6 +4054,18 @@ def refresh_sql_catalog_now(request: Request):
 
 
 @router.post("")
+def create_flow_request(body: FlowWrite, request: Request):
+    """Create a Flow over HTTP: Python scripts only (an HTML report refresh is one).
+
+    Website, Outlook and file Flows saved earlier keep running and stay
+    editable, so `create_flow` still understands them; only this entry point,
+    the one a browser or another client reaches, refuses to add more.
+    """
+    if body.source_type != "python":
+        raise HTTPException(400, NEW_FLOW_PYTHON_ONLY)
+    return create_flow(body, request)
+
+
 def create_flow(body: FlowWrite, request: Request):
     _assign_owner(body, request, new_flow=True)
     # Destinations are owned by Metronome, including requests from older clients.

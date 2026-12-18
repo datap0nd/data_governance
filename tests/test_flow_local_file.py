@@ -437,7 +437,9 @@ def test_local_file_sql_retry_uses_only_csv_and_preserves_adapter(
 
 def test_file_builder_exposes_conditional_sheet_and_portal_only_controls():
     source = Path("app/static/app.js").read_text(encoding="utf-8")
-    assert 'id="flow-source-file"' in source
+    # New Flows are Python-only, so Create flow no longer offers a file card;
+    # the builder below still opens the file Flows saved before that.
+    assert 'id="flow-source-file"' not in source
     assert 'id="flow-local-file-path"' in source
     # Excel now uses the shared optional selector. Its default-off, CSV toggle,
     # and exact-name save behavior are exercised in test_flow_excel_ui.py.

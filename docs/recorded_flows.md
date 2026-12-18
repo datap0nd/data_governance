@@ -19,10 +19,13 @@ work PC before comparing success rates.
 
 ## Authoring
 
-Choose **Create flow → Record a portal flow**, select ASAP or GSCM and optionally
-supply a known report URL. A successful catalog scan is not required. In Edit
-Flow, **Record my actions** is the default for new ASAP/GSCM flows; **Use detected
-controls** remains available. Existing flows retain their method.
+New Flows are Python Flows: **Create flow** no longer offers **Record a portal
+flow**, and `POST /api/flows/recordings/draft` refuses with the reason. What
+follows applies to the recorded Flows saved before that, which keep running and
+stay editable: open one from the Flows list to record it again, edit its
+actions or copy a recording from a template. In Edit Flow, **Record my actions**
+and **Use detected controls** both remain available; existing flows retain
+their method.
 
 1. Open **Review recording** from Edit Flow. It opens a full-page view and keeps
    your pending setup intact. **Back to Edit Flow** returns to those values.

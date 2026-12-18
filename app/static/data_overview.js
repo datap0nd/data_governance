@@ -5,7 +5,7 @@
 // belongs to the person using this browser; the Owner box shows someone else's,
 // or everything.
 window.DataOverview = (() => {
-    const state = { data: null, sort: "flag", down: false, text: "", timer: null, busy: false, seen: "", opened: null, reading: new Set(), note: "" };
+    const state = { data: null, sort: "flag", down: false, text: "", timer: null, busy: false, seen: "", opened: null, reading: new Set(), note: "", readsOpen: new Set() };
     const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dubai", day: "numeric", month: "short", year: "numeric" });
     const clock = new Intl.DateTimeFormat("en-GB", {
         timeZone: "Asia/Dubai", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
@@ -149,11 +149,27 @@ window.DataOverview = (() => {
         return `${value}${age}${failed}<button type="button" class="ov-read" data-read="${item.source_id}"${busy ? " disabled" : ""} title="Run its query now" aria-label="Read data up to for ${esc(item.name)} now">${busy ? "Reading…" : "Read"}</button>`;
     }
 
+    // A report that reads many tables names the first three; the rest open on request, and
+    // on their own when what is searched for is among them.
+    const READS_SHOWN = 3;
+    function readsHtml(item) {
+        const all = item.reads || [];
+        if (!all.length) return "";
+        const more = all.length - READS_SHOWN;
+        const sought = needle() !== "" && all.slice(READS_SHOWN).some(name => name.toLowerCase().includes(needle()));
+        const open = state.readsOpen.has(item.id) || sought;
+        const names = more > 0 && !open ? all.slice(0, READS_SHOWN) : all;
+        const button = more > 0 && !sought
+            ? ` <button type="button" class="ov-more" data-more="${Number(item.id)}" aria-expanded="${open}">${open ? "Show fewer" : `and ${more} more`}</button>`
+            : "";
+        return `<span class="ov-reads">Reads ${esc(names.join(", "))}${button}</span>`;
+    }
+
     function rowHtml(item) {
         const cell = (value, source) => value
             ? `${esc(shown(value))}<span class="ov-age"${source ? ` title="${esc(source)}"` : ""}>${esc(ago(value))}</span>`
             : '<span class="ov-dim">Not known</span>';
-        const reads = item.reads && item.reads.length ? `<span class="ov-reads">Reads ${esc(item.reads.join(", "))}</span>` : "";
+        const reads = readsHtml(item);
         return `<tr class="${flagged(item) ? "ov-flagged" : ""}">
             <td class="ov-name${item.kind === "report" ? " ov-report" : ""}">${esc(item.name)}${reads}</td>
             <td>${cell(item.last_refreshed, item.refreshed_from)}</td>
@@ -240,8 +256,10 @@ window.DataOverview = (() => {
         // A heading that had the keyboard keeps it.
         const active = document.activeElement;
         const held = active && el("ov-table").contains(active) ? active.dataset.toggle : "";
+        const more = active && el("ov-table").contains(active) ? active.dataset.more : "";
         el("ov-table").innerHTML = groupsHtml(state.data);
         if (held) document.querySelector(`[data-toggle="${held}"]`)?.focus();
+        if (more) document.querySelector(`[data-more="${more}"]`)?.focus();
         el("ov-notes").innerHTML = noteHtml(objects);
         el("ov-checked").textContent = checkedText(objects);
         el("ov-refresh").hidden = !anyQuery(objects);
@@ -421,6 +439,13 @@ window.DataOverview = (() => {
             if (group) { toggle(group.dataset.toggle); return; }
             const reason = event.target.closest("[data-reason]");
             if (reason) { openReason(reason); return; }
+            const more = event.target.closest("[data-more]");
+            if (more) {
+                const id = Number(more.dataset.more);
+                if (state.readsOpen.has(id)) state.readsOpen.delete(id); else state.readsOpen.add(id);
+                redraw();
+                return;
+            }
             if (!sort) return;
             state.down = state.sort === sort.dataset.sort ? !state.down : false;
             state.sort = sort.dataset.sort;

@@ -37,6 +37,13 @@
 .ov-reason + .ov-reason { margin-top: 2px; }
 .ov-table td.ov-name.ov-report { font-family: inherit; font-size: .84rem; font-weight: 600; }
 .ov-reads { display: block; font-family: ui-monospace, Consolas, monospace; font-size: .74rem; font-weight: 400; color: var(--text-muted); }
+/* Names, Flows and reasons wrap inside their column, so a long one makes its row taller instead of
+   the table wider. The dates stay on one line. */
+.ov-table td.ov-name, .ov-table td:nth-child(4), .ov-table td.ov-reasons { white-space: normal; overflow-wrap: anywhere; }
+.ov-table td.ov-name { min-width: 14rem; }
+.ov-table td:nth-child(4) { min-width: 8rem; }
+.ov-more { padding: 0; background: transparent; color: var(--accent); font-family: inherit; font-size: .76rem; font-weight: 600; white-space: nowrap; }
+.ov-more:hover { text-decoration: underline; filter: none; }
 
 /* Each list under a heading that opens and closes it */
 .ov-group { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; margin-bottom: var(--space-sm); overflow: hidden; }

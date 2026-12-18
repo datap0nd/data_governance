@@ -13,7 +13,7 @@ from playwright.sync_api import sync_playwright
 
 from app import database, flow_capacity, flow_local_runner, flow_recorder_worker as recorder, flow_recordings
 from app.routers import flows, flow_recordings as routes
-from test_flow_recordings import CODEGEN, definition, draft_job
+from test_flow_recordings import CODEGEN, definition, draft_job, recorded_draft
 from test_flows import flow_db, _request
 
 
@@ -32,7 +32,7 @@ def test_recording_launches_and_pins_one_slot_not_the_headed_pool(flow_db, monke
     with database.get_db() as db:
         save_setting(db, flow_capacity.HEADED_CAPACITY_KEY, '5')
     first = routes.start_recording(saved['id'], _request())
-    another = routes.create_draft(routes.RecordingDraft(name='Second recording', site_id=job['site']['id']), _request())
+    another = recorded_draft('Second recording', job['site']['id'])
     second = routes.start_recording(another['id'], _request())
     assert launches == [('headed', 1), ('headed', 2)]
     # An old worker cannot steal a recording requiring Finish/Cancel support.
@@ -57,7 +57,7 @@ def test_launch_failure_is_visible_and_does_not_leave_a_stuck_session(flow_db, m
 def test_recording_reservation_does_not_start_an_unrelated_queued_run(flow_db, monkeypatch):
     monkeypatch.setattr(flow_local_runner, 'launch_local_worker', lambda *a, **k: {'status': 'starting'})
     saved, job = draft_job()
-    unrelated = routes.create_draft(routes.RecordingDraft(name='Other work', site_id=job['site']['id']), _request())
+    unrelated = recorded_draft('Other work', job['site']['id'])
     with database.get_db() as db:
         queued = db.execute("INSERT INTO flow_runs(flow_id,trigger_type,status,job_json,created_at) VALUES (?,'manual','queued',?,'2000-01-01')",
             (unrelated['id'], json.dumps({'execution': {'browser_mode': 'headed'}, 'flow': {'source_type': 'file'}}))).lastrowid
