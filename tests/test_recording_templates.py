@@ -8,11 +8,11 @@ from fastapi import HTTPException
 from app import database, flow_recording
 from app.routers import flows, flow_recordings as routes
 from test_flows import flow_db, _request
-from test_flow_recordings import definition, draft_job
+from test_flow_recordings import definition, draft_job, recorded_draft
 
 
 def _second_flow(site_id, name='Second flow'):
-    return routes.create_draft(routes.RecordingDraft(name=name, site_id=site_id, report_url='http://localhost/other'), _request())
+    return recorded_draft(name, site_id, 'http://localhost/other')
 
 
 def _save(flow_id, value):
@@ -48,7 +48,7 @@ def test_templates_list_only_same_module_flows_with_recordings_and_default_to_ac
     assert [t['name'] for t in routes.list_templates(gscm['id'])['templates']] == []
     assert [t['name'] for t in routes.list_templates(destination['id'], site_id=gscm_site['id'])['templates']] == ['GSCM flow']
     with pytest.raises(HTTPException, match='GSCM'):
-        routes.list_templates(routes.create_draft(routes.RecordingDraft(name='Other', site_id=flows.create_site(flows.SiteWrite(name='Other', adapter='web_export', base_url='http://localhost/x'), _request())['id']), _request())['id'])
+        routes.list_templates(recorded_draft('Other', flows.create_site(flows.SiteWrite(name='Other', adapter='web_export', base_url='http://localhost/x'), _request())['id'])['id'])
 
 
 def test_preview_and_copy_create_independent_draft_with_provenance_and_no_evidence(flow_db):

@@ -94,8 +94,10 @@ def open_step(page, key):
 
 def test_python_builder_list_and_run_history_walkthrough(preview):
     page, evidence, _ = preview
-    # Source picker: the Python card sits with the other sources and opens the Python builder.
-    expect(page.locator(".flow-source-card")).to_have_count(6)
+    # Source picker: new Flows are Python-only, so it offers Python scripts and the HTML
+    # report refresh (which runs a repository's script) and nothing else.
+    expect(page.locator(".flow-source-card")).to_have_count(2)
+    expect(page.locator("#flow-source-python")).to_contain_text("Python scripts")
     expect(page.locator("#flow-source-html")).to_contain_text("HTML report")
     shot(page, evidence, "picker")
     page.locator("#flow-source-python").click()

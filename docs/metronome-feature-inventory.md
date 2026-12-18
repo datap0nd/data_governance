@@ -25,7 +25,7 @@ The corresponding page registrations are in
 | --- | --- | --- |
 | Main | Dashboard / `#dashboard` | Failed production Flows, data issues to review, issues fixed in the last 24 hours, and owner-filtered lists of HTML reports, materialized views and tables. |
 | Main | Pipelines / `#lineage` | Report selector and graphical lineage from an HTML report to its sources; connected upstream systems, Flows, files, SQL relations and materialized views; lineage recheck, materialized-view refresh and connection explanations. |
-| Main | Flows / `#flows` | File, Outlook, Python-script and website acquisition; recorded and catalog-based flows; schedules, owners, transformations, SQL insertion, downstream materialized-view refresh and emailing the final file to configured recipients. Tabs: Flows, Catalog, Run history, Settings. |
+| Main | Flows / `#flows` | Python-script Flows and HTML report refreshes (the only kinds that can be created); file, Outlook and website Flows saved earlier, recorded and catalog-based, which keep running; schedules, owners, transformations, SQL insertion, downstream materialized-view refresh and emailing the final file to configured recipients. Tabs: Flows, Catalog, Run history, Settings. |
 | Data | Reports / `#reports` | HTML report catalog, owners, health/freshness, schedule and last refresh, documentation and archive controls. |
 | Data | Sources / `#sources` | Source catalog, freshness and probe results, ownership, upstream relationships and archive controls. |
 | Tools | Create Artifacts / `#create` | **Assets** tab creates a Data Source or Upstream System. **People** tab adds/deletes BI and Business profiles. Also shows manual-entry history. |

@@ -7537,43 +7537,24 @@ function _flowStatusBadge(status) {
 }
 
 function _flowEmptyState(catalog) {
-    const hasSites = catalog.sites.some(site => site.enabled);
-    const hasReports = catalog.reports.some(report => report.enabled);
-    const action = `<button class="btn-primary" id="flow-create-empty">Create flow</button>${!hasSites
-        ? '<button class="btn-secondary" id="flow-add-site-empty">Add website</button>'
-        : !hasReports ? '<button class="btn-secondary" id="flow-scan-empty">Scan the catalog</button>' : ''}`;
-    const copy = !hasSites
-        ? "Start from Outlook or an existing CSV/Excel file now, or add a website for authenticated report downloads."
-        : !hasReports
-            ? "Outlook and file sources are ready now. Scan the website catalog before creating a website-report flow."
-            : "Choose Outlook, an existing file, or a discovered website report, then configure scheduling and SQL.";
     return `
         <div class="flow-empty">
             <h2>Build the first data flow</h2>
-            <p>${copy} Configuration stays in this machine's SQLite database.</p>
-            <div class="flow-empty-actions">${action}</div>
+            <p>Run Python scripts on a schedule, or refresh an HTML report from its repository. Configuration stays in this machine's SQLite database.</p>
+            <div class="flow-empty-actions"><button class="btn-primary" id="flow-create-empty">Create flow</button></div>
         </div>`;
 }
 
+// New Flows are Python Flows: scripts, or an HTML report refresh, which runs a
+// repository's script. Website, Outlook and file Flows saved earlier keep
+// running and open in their own builders from the list.
 function _flowSourcePickerHtml(catalog) {
-    const portalReady = catalog.sites.some(site => site.enabled)
-        && catalog.reports.some(report => report.enabled && !report.stale && report.automation?.kind !== "recorded_route");
     return `
         <div class="flow-form-section">
-            <div class="flow-section-head"><h2>Choose a flow source</h2><p>The source controls how Metronome acquires the data. Storage, transformation, scheduling, and SQL handoff stay consistent.</p></div>
+            <div class="flow-section-head"><h2>Choose what the flow runs</h2><p>New flows run Python. Existing website, Outlook and file flows keep running and can still be edited from the list.</p></div>
             <div class="flow-source-grid">
-                <button type="button" class="flow-source-card" id="flow-source-outlook">
-                    <strong>Outlook</strong><span>Find the newest matching Inbox email and process its single CSV or Excel workbook attachment.</span>
-                </button>
-                <button type="button" class="flow-source-card" id="flow-source-file">
-                    <strong>From file</strong><span>Read one exact CSV or Excel path on the worker, keep private snapshots, and process it on a schedule.</span>
-                </button>
                 <button type="button" class="flow-source-card" id="flow-source-python"><strong>Python scripts</strong><span>Run scripts on a schedule, or have them produce a final CSV or Excel file or SQL table.</span></button>
                 <button type="button" class="flow-source-card" id="flow-source-html"><strong>HTML report</strong><span>Opens the HTML Reports tab: paste a report's repository link, then choose when it refreshes.</span></button>
-                <button type="button" class="flow-source-card" id="flow-source-record"><strong>Record a portal flow</strong><span>Record a report in ASAP or GSCM, review its actions, then validate and schedule it.</span></button>
-                <button type="button" class="flow-source-card" id="flow-source-portal" ${portalReady ? "" : "disabled"}>
-                    <strong>Website report</strong><span>${portalReady ? "Download a discovered ASAP report or GSCM bookmark." : "Add and scan a website before creating this category."}</span>
-                </button>
             </div>
             <div class="flow-builder-actions"><button type="button" class="btn-secondary" id="flow-source-cancel">Cancel</button></div>
         </div>`;
@@ -7596,7 +7577,12 @@ function _flowListHtml(flows, workers, catalog, runs = []) {
         <button type="button" role="tab" data-flow-classification="production" aria-selected="${classification === "production"}" class="${classification === "production" ? "active" : ""}">Production <span>${productionCount}</span></button>
         <button type="button" role="tab" data-flow-classification="draft" aria-selected="${classification === "draft"}" class="${classification === "draft" ? "active" : ""}">Draft flows <span>${draftCount}</span></button>
     </div>`;
-    const toolbar = `<div class="flow-list-toolbar">${classificationTabs}${ownerControl}${filterControls}</div>`;
+    // Draft flows can be cleared in one step: every draft shown that this user may delete.
+    const draftsDeletable = classification === "draft" ? classified.filter(flow => _flowCanEdit(flow)).length : 0;
+    const draftsDeleteLabel = draftsDeletable < classified.length ? "Delete my draft flows"
+        : narrowed || ownerFilter !== "all" ? "Delete shown draft flows" : "Delete all draft flows";
+    const draftsDelete = draftsDeletable ? `<button type="button" class="btn-sm btn-outline btn-danger-outline" id="flow-drafts-delete">${draftsDeleteLabel}</button>` : "";
+    const toolbar = `<div class="flow-list-toolbar">${classificationTabs}${ownerControl}${filterControls}${draftsDelete}</div>`;
     if (!classified.length) {
         const kind = classification === "draft" ? "draft" : "production";
         const person = (window._flowsState?.people || []).find(item => String(item.id) === ownerFilter);
@@ -9695,7 +9681,7 @@ async function renderFlows() {
         try { sessionStorage.setItem("metronome.flowGroups", JSON.stringify([...opened])); } catch (_) {}
     }
     return `
-        <div class="page-header flow-page-header"><div><h1>Flows</h1><p class="subtitle">Acquire data from files, Outlook, Python scripts, or website reports, and refresh HTML reports, on the authenticated BI desktop.</p></div><button class="btn-primary" id="flow-create">Create flow</button></div>
+        <div class="page-header flow-page-header"><div><h1>Flows</h1><p class="subtitle">Run Python scripts and refresh HTML reports on the authenticated BI desktop. Earlier website, Outlook and file flows keep running.</p></div><button class="btn-primary" id="flow-create">Create flow</button></div>
         <div class="flow-tabs" role="tablist" aria-label="Flow views"><button id="flow-tab-list" class="active" role="tab" aria-selected="true" aria-controls="flow-workspace" data-flow-view="list">Flows</button><button id="flow-tab-html" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="html">HTML Reports</button><button id="flow-tab-catalog" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="catalog">Catalog</button><button id="flow-tab-runs" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="runs">Run history</button><button id="flow-tab-settings" role="tab" aria-selected="false" aria-controls="flow-workspace" data-flow-view="settings">Settings</button></div>
         <div id="flow-workspace" role="tabpanel" aria-labelledby="flow-tab-list">${_flowListHtml(flows.filter(flow => !flow.html_report), workers, catalog, runs)}</div>`;
 }
@@ -10036,6 +10022,92 @@ function _flowDeleteDialog(flow) {
             submit.disabled = Boolean(blockedReason) || input.value !== flow.name;
             input.focus();
         }
+    };
+}
+
+// Every draft Flow shown, in one confirmed step. Each one goes through the same
+// pause-then-delete requests as a single delete, so the server's guards (owner,
+// active run, recording in progress, pipeline lock) still decide each Flow.
+function _flowDraftsDeleteDialog(flows) {
+    const restoreFocus = document.activeElement;
+    const runs = window._flowsState?.activity?.active_runs || window._flowsState?.runs || [];
+    const running = new Set(runs.filter(run => ["queued", "claimed", "running"].includes(run.status)).map(run => Number(run.flow_id)));
+    const kept = flows.filter(flow => running.has(Number(flow.id)));
+    const targets = flows.filter(flow => !running.has(Number(flow.id)));
+    if (!targets.length) {
+        toast(flows.length ? "Every draft flow shown has an active run. Stop the runs before deleting them." : "There is no draft flow to delete.");
+        return;
+    }
+    const plural = count => `${count} draft flow${count === 1 ? "" : "s"}`;
+    const active = targets.filter(flow => flow.enabled).length;
+    const word = "DELETE";
+    const overlay = document.createElement("div");
+    overlay.className = "task-modal-overlay";
+    overlay.innerHTML = `<div class="task-modal flow-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="flow-drafts-delete-title">
+        <h2 id="flow-drafts-delete-title">Delete ${plural(targets.length)}?</h2>
+        <div class="flow-delete-warning" role="note"><strong>This cannot be undone.</strong><span>Each flow's configuration and all its recorded run history will be permanently deleted. Flow folders, downloaded files and scripts will stay on disk.</span></div>
+        <ul class="flow-drafts-delete-list" aria-label="Draft flows to delete">${targets.map(flow => `<li>${esc(flow.name)}</li>`).join("")}</ul>
+        ${kept.length ? `<p class="flow-delete-blocked">${kept.length === 1 ? "1 draft flow has" : `${kept.length} draft flows have`} an active run and will be kept: ${esc(kept.map(flow => flow.name).join(", "))}.</p>` : ""}
+        ${active ? `<p class="flow-delete-pause-note">${active === 1 ? "1 of these flows is active. Metronome will pause it" : `${active} of these flows are active. Metronome will pause them`} immediately before deletion.</p>` : ""}
+        <form id="flow-drafts-delete-form">
+            <label for="flow-drafts-delete-confirmation">Type <strong>${word}</strong> to confirm</label>
+            <input id="flow-drafts-delete-confirmation" autocomplete="off" spellcheck="false" aria-describedby="flow-drafts-delete-match">
+            <small id="flow-drafts-delete-match" class="flow-delete-match">Capital letters, exactly as shown.</small>
+            <p class="flow-drafts-delete-progress" role="status"></p>
+            <div class="flow-form-error" role="alert"></div>
+            <div class="task-modal-actions"><button type="button" class="flow-dialog-cancel">Cancel</button><button type="submit" class="btn-danger" disabled>Permanently delete ${plural(targets.length)}</button></div>
+        </form>
+    </div>`;
+    document.body.appendChild(overlay);
+    const close = _flowBindDialog(overlay, restoreFocus);
+    const form = overlay.querySelector("#flow-drafts-delete-form");
+    const input = overlay.querySelector("#flow-drafts-delete-confirmation");
+    const submit = form.querySelector('button[type="submit"]');
+    const cancel = overlay.querySelector(".flow-dialog-cancel");
+    const progress = overlay.querySelector(".flow-drafts-delete-progress");
+    let busy = false;
+    // Escape must not hide the dialog while Flows are still being deleted.
+    overlay.addEventListener("keydown", event => {
+        if (busy && event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); }
+    }, true);
+    input.addEventListener("input", () => { submit.disabled = input.value !== word; });
+    form.onsubmit = async event => {
+        event.preventDefault();
+        if (busy || input.value !== word) return;
+        busy = true;
+        submit.disabled = input.disabled = cancel.disabled = true;
+        const failures = [];
+        let deleted = 0;
+        for (const [index, flow] of targets.entries()) {
+            progress.textContent = `Deleting ${index + 1} of ${targets.length}: ${flow.name}`;
+            try {
+                if (flow.enabled) {
+                    await apiPatch(`/api/flows/${flow.id}/enabled`, { enabled: false });
+                    flow.enabled = false;
+                }
+                await apiDelete(`/api/flows/${flow.id}`, { confirmation: flow.name });
+                deleted += 1;
+            } catch (err) {
+                failures.push(`${flow.name}: ${err.message}`);
+            }
+        }
+        busy = false;
+        progress.textContent = "";
+        if (!failures.length) close();
+        // The list is read again and stays on Draft flows, where the user was.
+        await navigate("flows");
+        if (window._flowsState) { window._flowsState.classification = "draft"; _flowShowView("list"); }
+        if (!failures.length) {
+            toast(`${plural(deleted)} deleted; files on disk were kept.`);
+            return;
+        }
+        // What could not be deleted stays on screen with its reason.
+        overlay.querySelector(".flow-form-error").textContent = `${deleted} of ${targets.length} deleted. Not deleted: ${failures.join("; ")}`;
+        input.closest("form").querySelectorAll("label, input, small").forEach(element => { element.hidden = true; });
+        submit.hidden = true;
+        cancel.disabled = false;
+        cancel.textContent = "Close";
+        cancel.focus();
     };
 }
 
@@ -10633,16 +10705,10 @@ function _bindFlowWorkspace() {
             catch (_) { window.prompt("Copy this path and open it on the worker PC:", result.path); }
         } catch (err) { toast(err.message); }
     }));
-    $("#flow-add-site-empty")?.addEventListener("click", () => _flowSiteDialog());
-    $("#flow-scan-empty")?.addEventListener("click", async () => { const site = state.catalog.sites.find(item => item.enabled); if (!site) return; try { await apiPost(`/api/flows/sites/${site.id}/scan`); toast("Catalog discovery queued"); await navigate("flows"); } catch (err) { toast("Scan not queued: " + err.message); } });
     $("#flow-create-empty")?.addEventListener("click", () => _flowShowView("source-picker"));
-    $("#flow-source-outlook")?.addEventListener("click", () => _flowShowView("builder", { _source_type: "outlook" }));
-    $("#flow-source-file")?.addEventListener("click", () => _flowShowView("builder", { _source_type: "file" }));
     $("#flow-source-python")?.addEventListener("click", () => _flowShowView("builder", { _source_type: "python" }));
     $("#flow-source-html")?.addEventListener("click", () => _flowShowView("html"));
-    $("#flow-source-record")?.addEventListener("click", () => FlowRecordings.create());
     $("#flow-record-review")?.addEventListener("click", () => FlowRecordings.open(Number($("#flow-builder-form").dataset.id), _flowCollectBuilder()));
-    $("#flow-source-portal")?.addEventListener("click", () => _flowShowView("builder"));
     $("#flow-source-cancel")?.addEventListener("click", () => _flowShowView("list"));
     $("#flow-add-site")?.addEventListener("click", () => _flowSiteDialog());
     // Discovered-report groups: remember which topics the user opened so the
@@ -10723,6 +10789,9 @@ function _bindFlowWorkspace() {
         const flow = state.flows.find(item => item.id === Number(button.dataset.id));
         if (flow) _flowDeleteDialog(flow);
     });
+    // HTML report refreshes are not in this list, so they are never part of it.
+    const draftsDelete = $("#flow-drafts-delete");
+    if (draftsDelete) draftsDelete.onclick = () => _flowDraftsDeleteDialog(_flowVisibleFlows().filter(flow => !flow.html_report && _flowCanEdit(flow)));
     document.querySelectorAll(".flow-enabled-switch").forEach(input => input.onchange = async () => {
         const enabled = input.checked;
         input.disabled = true;

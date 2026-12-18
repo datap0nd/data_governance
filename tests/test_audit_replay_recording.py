@@ -189,7 +189,7 @@ def test_f02_worker_does_not_replay_another_filter_selection(tmp_path, monkeypat
 from app import database, flow_recording  # noqa: E402
 from app.routers import flow_recordings as recording_routes  # noqa: E402
 from test_flows import flow_db, _request  # noqa: E402,F401
-from test_flow_recordings import definition as plain_definition, draft_job  # noqa: E402
+from test_flow_recordings import definition as plain_definition, draft_job, recorded_draft  # noqa: E402
 
 _DOWNLOAD_STEP = {
     "id": "download", "action": "download", "page": "page", "locator": [],
@@ -261,8 +261,7 @@ def _stored_definition(revision_id):
 
 
 def _destination_flow(site_id, name="Second flow"):
-    return recording_routes.create_draft(recording_routes.RecordingDraft(
-        name=name, site_id=site_id, report_url="http://localhost/other"), _request())
+    return recorded_draft(name, site_id, "http://localhost/other")
 
 
 @pytest.mark.parametrize(("build", "version", "action"), [

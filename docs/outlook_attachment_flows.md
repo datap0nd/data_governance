@@ -1,6 +1,11 @@
 # Outlook attachment flows
 
-Choose **Create flow > Outlook** to acquire emailed flat files through the
+> New Flows are Python Flows: **Create flow** offers **Python scripts** and
+> **HTML report** only, and the server refuses any other source. This page
+> describes the Outlook Flows saved before that; they keep running on their
+> schedules and can still be edited, paused and deleted.
+
+An Outlook Flow acquires emailed flat files through the
 signed-in user's desktop Outlook profile. The flow stores a free-text subject
 substring, an automatically created managed folder, an optional transformation, the existing
 daily/weekly/monthly schedule, and the normal optional SQL handoff.

@@ -123,6 +123,23 @@ assert.match(marked, /data-reason="review" data-flow-owner="">2 data issues to r
 const reportRow = rowHtml(report('Inflow <outflow>', {reads: ['reporting.mv_a', 'staging.b'], attention: [review('Sales weekly')]}));
 assert.match(reportRow, /<td class="ov-name ov-report">Inflow &lt;outflow&gt;<span class="ov-reads">Reads reporting\.mv_a, staging\.b<\/span><\/td>/, 'a report says what it reads');
 assert.match(reportRow, /14 Dec, 06:00<span class="ov-age" title="Last refresh that published the report">/);
+// A report that reads many tables names the first three, so the list stays as wide as the page;
+// the rest open on request, and on their own when what is searched for is among them.
+const many = ['a.t1', 'a.t2', 'a.t3', 'a.t4', 'a.t5'];
+const wide = report('Wide <one>', {id: 7, reads: many});
+assert.match(rowHtml(wide), /<span class="ov-reads">Reads a\.t1, a\.t2, a\.t3 <button type="button" class="ov-more" data-more="7" aria-expanded="false">and 2 more<\/button><\/span>/);
+assert.doesNotMatch(rowHtml(wide), /a\.t4|a\.t5/, 'the fourth and fifth wait behind the button');
+assert.match(rowHtml(report('Four', {id: 8, reads: many.slice(0, 4)})), /a\.t3 <button[^>]*>and 1 more<\/button>/);
+assert.doesNotMatch(rowHtml(report('Three', {id: 9, reads: many.slice(0, 3)})), /ov-more/, 'three are named as they are');
+state.readsOpen.add(7);
+assert.match(rowHtml(wide), /Reads a\.t1, a\.t2, a\.t3, a\.t4, a\.t5 <button type="button" class="ov-more" data-more="7" aria-expanded="true">Show fewer<\/button><\/span>/, 'opened, every table is named');
+assert.doesNotMatch(rowHtml(report('Other', {id: 8, reads: many})), /a\.t4/, 'opening one report leaves the others as they were');
+state.readsOpen.clear();
+state.text = 'T5';
+assert.match(rowHtml(wide), /Reads a\.t1, a\.t2, a\.t3, a\.t4, a\.t5<\/span>/, 'a search that matches a table behind the button shows it');
+state.text = 't2';
+assert.match(rowHtml(wide), /a\.t3 <button[^>]*>and 2 more<\/button>/, 'a match among the first three leaves the rest closed');
+state.text = '';
 assert.match(reportRow, /<td class="ov-upto">12 Dec 2026<\/td>\s*<td>Inflow &lt;outflow&gt; refresh<\/td>/);
 assert.match(reportRow, /1 data issue to review · Sales weekly</, 'the Flow run succeeded, and there is still a data issue behind the report');
 assert.match(rowHtml(report('Price watch', {attention: [failed('Price watch', 2, true)]})), /data-reason="failed" data-flow-owner="2" data-report="1">Flow failed · Price watch</,

@@ -51,6 +51,12 @@ the list holds for the owner shown and, in red, how many **need attention**.
 Typing in the search box opens the lists that hold a match: by name, by Flow, by
 what a report reads, or by the Flow behind a reason.
 
+Under its name a report says what it **Reads**. The first three tables or views
+are named; **and N more** opens the rest and **Show fewer** closes them again.
+A search that matches a table behind **and N more** shows the whole list. Names,
+Flows and reasons wrap inside their column, so a long row gets taller and the
+list stays as wide as the page.
+
 A row needs attention when a production Flow behind it
 
 - failed on its last finished run (**Flow failed**),

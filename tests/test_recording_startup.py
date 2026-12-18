@@ -6,7 +6,7 @@ import pytest
 
 from app import database, flow_capacity, flow_local_runner, flow_paths, flow_recordings
 from app.routers import flow_recordings as routes, flows
-from test_flow_recordings import definition, draft_job
+from test_flow_recordings import definition, draft_job, recorded_draft
 from test_flows import flow_db, _request
 
 
@@ -64,7 +64,7 @@ def test_task_start_success_without_worker_fails_and_retry_preserves_actions(sta
 @pytest.mark.parametrize('reason', ['worker', 'headed_capacity', 'global_capacity', 'portal_capacity'])
 def test_busy_time_does_not_expire_startup_and_fresh_allowance_follows(startup, reason):
     saved, job, _, scan_id, _ = startup
-    other = routes.create_draft(routes.RecordingDraft(name='Other work', site_id=job['site']['id']), _request())
+    other = recorded_draft('Other work', job['site']['id'])
     identity = flow_capacity.worker_id(1, 'headed')
     blocker_identity = identity if reason == 'worker' else 'other-worker'
     blocker_mode = 'headless' if reason == 'global_capacity' else 'headed'
@@ -101,7 +101,7 @@ def test_busy_time_does_not_expire_startup_and_fresh_allowance_follows(startup, 
 
 def test_earlier_recording_reservation_wait_is_not_a_startup_failure(startup):
     saved, job, _, first, _ = startup
-    other = routes.create_draft(routes.RecordingDraft(name='Next recording', site_id=job['site']['id']), _request())
+    other = recorded_draft('Next recording', job['site']['id'])
     with database.get_db() as db:
         flow_paths.save_setting(db, flow_capacity.HEADED_CAPACITY_KEY, '1')
     second = routes.start_recording(other['id'], _request())['scan_id']
