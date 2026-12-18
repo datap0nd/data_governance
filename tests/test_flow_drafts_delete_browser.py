@@ -195,3 +195,27 @@ def test_a_flow_the_server_refuses_is_reported_with_its_reason_and_the_rest_are_
     expect(page.locator(f'tr[data-flow-id="{refused}"]')).to_have_count(1)
     expect(page.get_by_role("button", name="Delete all draft flows", exact=True)).to_be_visible()
     assert _names() == ["Orders daily", "Trial inbox"]
+
+
+def test_escape_closes_the_dialog_before_deleting_and_not_while_flows_are_being_deleted(ui):
+    page, seeded, _ = ui
+    dialog = open_dialog(page)
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    assert len(_names()) == 4
+    # Hold the first delete so the dialog can be tried while the work is under way.
+    held = []
+    page.route(f"**/api/flows/{seeded['outlook']['id']}", lambda route: held.append(route)
+               if route.request.method == "DELETE" else route.continue_())
+    dialog = open_dialog(page)
+    dialog.get_by_label("Type DELETE to confirm").fill("DELETE")
+    dialog.get_by_role("button", name="Permanently delete 3 draft flows").click()
+    expect(dialog.get_by_role("status")).to_have_text("Deleting 1 of 3: Trial inbox")
+    expect(dialog.get_by_role("button", name="Cancel")).to_be_disabled()
+    expect(dialog.get_by_role("button", name="Permanently delete 3 draft flows")).to_be_disabled()
+    dialog.dispatch_event("keydown", {"key": "Escape"})
+    expect(dialog).to_be_visible()
+    held[0].continue_()
+    expect(page.locator("#fixture-toast")).to_have_text("3 draft flows deleted; files on disk were kept.")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    assert _names() == ["Orders daily"]
